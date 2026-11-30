@@ -59,6 +59,8 @@ Taps are found through `uiautomator dump`, matching either UI text or a content 
 
 Playback is confirmed by the picture changing, not by the play/pause label: two screenshots are hashed 0.6 s apart, and Play is tapped again only when they match. Tapping on the label alone led to double taps that paused the replay a moment after it started.
 
+Every take is checked by `take_health`, which rejects a take whose frame timestamps have a gap larger than 1.5 s, then retries up to three times. A take that passes still needs a manual watch before publishing.
+
 The compare screen is landscape only, so beat 04 pins the display with `user_rotation 1` before opening the reference and restores portrait afterwards. On a portrait-locked display the app is letterboxed into a scaled window and every landscape tap lands somewhere else. The Telemetry tab is also visited once before recording, since a cold switch takes about two seconds to lay out the map and the charts.
 
 There is no manual picker step. Both laps already have clips. Beat 01 sits on the Record screen with a live stream. Beat 02 plays the primary lap at 2x from the start line for four seconds, pauses, then steps back through the corner with the ruler. Beat 04 picks the reference, jumps to the first brake point, plays for four seconds and switches to the Telemetry tab.
@@ -83,6 +85,20 @@ The compare segment is trimmed automatically: `conform.sh` finds the frame where
 The audio track is silent unless `--music` is given. Speech and music are added in the edit, never recorded from the device.
 
 Intermediates are kept in `tools/demo/.build/` for debugging.
+
+## Which build to run against
+
+`capture.sh` drives the installed app, not a build from this checkout. `debug` shares `applicationId` with `stable`, so a debug build cannot install over a release-signed install. Use the already-installed preview package:
+
+```sh
+APP_PKG=io.github.jlai403.lapcraft.preview ./tools/demo/capture.sh --beat all
+```
+
+If the preview package is missing, install a signed APK from the `preview-latest` release instead of rebuilding. Release keys live only in the GitHub `android` environment, so there is no local signed build to make.
+
+## Device side effects
+
+`preflight` turns on stay-awake, extends the screen-off timeout, enables DND, shows touches when `--touches on`, and pins rotation for beat 04. These are snapshotted before the first change and restored through an `EXIT` trap, so the phone returns to its previous settings even when a take fails or the script is interrupted. `--stills` captures screenshots in a separate pass: running `adb screencap` while scrcpy records over a wireless link stalls the video stream, which is what froze beat 04 in the 11-28 run.
 
 ## Checks before publishing
 
