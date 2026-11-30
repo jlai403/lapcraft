@@ -194,13 +194,6 @@ internal fun DriverPickerRow(
                                 onOpenLink(DriverProfileLinks.gridStats(driverPsnId))
                             },
                         )
-                        DropdownMenuItem(
-                            text = { Text("GTSH-Rank") },
-                            onClick = {
-                                menuOpen = false
-                                onOpenLink(DriverProfileLinks.gtshRank(driverPsnId))
-                            },
-                        )
                     }
                 }
             }

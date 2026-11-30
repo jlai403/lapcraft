@@ -334,10 +334,6 @@ fun LibraryScreen(
                             profileMenu = false
                             owner?.let { openLink(DriverProfileLinks.gridStats(it.psnId)) }
                         },
-                        onGtshRank = {
-                            profileMenu = false
-                            owner?.let { openLink(DriverProfileLinks.gtshRank(it.psnId)) }
-                        },
                         onEdit = {
                             profileMenu = false
                             onOpenSettings()
@@ -935,7 +931,6 @@ private fun DriverChip(
     onOpenMenu: () -> Unit,
     onDismissMenu: () -> Unit,
     onGridStats: () -> Unit,
-    onGtshRank: () -> Unit,
     onEdit: () -> Unit,
 ) {
     if (profile == null) {
@@ -955,7 +950,6 @@ private fun DriverChip(
         )
         DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
             DropdownMenuItem(text = { Text("GT GridStats") }, onClick = onGridStats)
-            DropdownMenuItem(text = { Text("GTSH-Rank") }, onClick = onGtshRank)
             DropdownMenuItem(text = { Text("Edit profile") }, onClick = onEdit)
         }
     }

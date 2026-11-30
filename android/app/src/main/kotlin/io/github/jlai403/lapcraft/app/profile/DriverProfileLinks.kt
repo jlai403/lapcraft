@@ -8,8 +8,6 @@ object DriverProfileLinks {
 
     fun gridStats(psnId: String): String = "https://gt-gridstats.com/player/${encode(psnId)}"
 
-    fun gtshRank(psnId: String): String = "https://gtsh-rank.com/profile/?id=${encode(psnId)}"
-
     private fun encode(value: String): String =
         URLEncoder.encode(value.trim(), StandardCharsets.UTF_8.toString()).replace("+", "%20")
 }
