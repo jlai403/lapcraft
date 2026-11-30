@@ -8,6 +8,11 @@ class DriverProfileLinksTest {
     fun `grid stats home link`() {
         assertEquals("https://gt-gridstats.com", DriverProfileLinks.gridStatsHome)
     }
+
+    @Test
+    fun `gran turismo home link`() {
+        assertEquals("https://www.gran-turismo.com", DriverProfileLinks.granTurismoHome)
+    }
     @Test
     fun `grid stats link uses the player path`() {
         assertEquals(
