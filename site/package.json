@@ -3,13 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "astro dev",
+    "dev": "astro dev --host",
     "build": "astro build",
     "preview": "astro preview",
     "check": "tsc --noEmit -p tsconfig.check.json",
     "audit": "bun audit",
     "verify": "bun run check && bun run build",
-    "test": "bun run build && playwright test"
+    "test": "bun run build && playwright test",
+"shots": "node tools/shots.mjs"
   },
   "dependencies": {
     "astro": "7.4.13",

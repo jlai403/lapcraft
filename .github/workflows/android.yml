@@ -34,6 +34,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  tools:
+    name: tools-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Check shell scripts
+        run: |
+          set -e
+          for f in $(find tools -name '*.sh' -type f); do
+            bash -n "$f"
+          done
+          shellcheck --exclude=SC1087,SC2086 tools/**/*.sh
+      - name: Check Python scripts
+        run: python3 -m py_compile tools/demo/demo.py
+
   test:
     name: android-test
     runs-on: ubuntu-latest

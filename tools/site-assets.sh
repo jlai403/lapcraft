@@ -90,6 +90,22 @@ if [ "$CHECK" -eq 0 ]; then
     fi
   fi
 
+  # og.png: 1200x630 social card, dark canvas + app icon + caption
+  OG="$ROOT/public/og.png"
+  if [ "$FORCE" -eq 1 ] || [ ! -f "$OG" ]; then
+    echo "og.png"
+    ICON="$ROOT/../android/app/src/main/res/drawable-xxxhdpi/splash_icon.webp"
+    FONT="$ROOT/../android/app/src/main/res/font/geist_medium.ttf"
+    OGTEXT="$(mktemp)"
+    printf 'Find the tenth.' > "$OGTEXT"
+    ffmpeg -y -hide_banner -loglevel error \
+      -f lavfi -i "color=c=0x0D1114:s=1200x630:r=1" \
+      -i "$ICON" \
+      -filter_complex "[1:v]scale=320:320[icon];[0:v][icon]overlay=(W-w)/2:(H-h)/2-60[withicon];[withicon]drawtext=fontfile=${FONT}:textfile=${OGTEXT}:fontsize=48:fontcolor=0x34D399:x=(w-text_w)/2:y=(h/2)+120[final]" \
+      -map "[final]" -frames:v 1 "$OG"
+    rm -f "$OGTEXT"
+  fi
+
   # icon exports
   ICON="$ROOT/../docs/branding/ic_launcher_playstore.png"
   for spec in "512:icon-512.png" "128:icon-128.png" "180:apple-touch-icon.png" "32:favicon-32.png"; do
@@ -112,6 +128,11 @@ if [ "$CHECK" -eq 1 ]; then
   for f in "$ASSETS"/*.png; do
     s=$(sz "$f"); echo "  $(basename $f): $s bytes (max 800000)"; [ "$s" -le 800000 ] || fail=1
   done
+  if [ -f "$ROOT/public/og.png" ]; then
+    dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$ROOT/public/og.png")
+    echo "  og.png: $dims (expect 1200,630)"
+    [ "$dims" = "1200,630" ] || fail=1
+  fi
   total=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$MEDIA/scrub-portrait.mp4")
   keys=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 -skip_frame nokey "$MEDIA/scrub-portrait.mp4")
   echo "  scrub-portrait frames: $total, keyframes: $keys"; [ "$total" = "$keys" ] || fail=1

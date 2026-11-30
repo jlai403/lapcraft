@@ -76,6 +76,37 @@ set_touches() {
   run adb shell settings put system show_touches "$touch_value"
 }
 
+snapshot_device() {
+  DEVICE_SNAPSHOT_FILE="${DEVICE_SNAPSHOT_FILE:-$(mktemp -t capture-device.XXXXXX)}"
+  {
+    printf 'show_touches=%s\n' "$(adb shell settings get system show_touches 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+    printf 'pointer_location=%s\n' "$(adb shell settings get system pointer_location 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+    printf 'stay_awake=%s\n' "$(adb shell settings get global stay_awake 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+    printf 'screen_off_timeout=%s\n' "$(adb shell settings get system screen_off_timeout 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+    printf 'accelerometer_rotation=%s\n' "$(adb shell settings get system accelerometer_rotation 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+    printf 'user_rotation=%s\n' "$(adb shell settings get system user_rotation 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+    printf 'zen_mode=%s\n' "$(adb shell settings get global zen_mode 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+  } > "$DEVICE_SNAPSHOT_FILE"
+  true
+}
+
+restore_device() {
+  [[ -n "${DEVICE_SNAPSHOT_FILE:-}" && -f "$DEVICE_SNAPSHOT_FILE" ]] || return 0
+  while IFS='=' read -r key value; do
+    [[ -z "$key" ]] && continue
+    case "$key" in
+      show_touches) adb shell settings put system show_touches "${value:-0}" >/dev/null 2>&1 || true ;;
+      pointer_location) adb shell settings put system pointer_location "${value:-0}" >/dev/null 2>&1 || true ;;
+      stay_awake) adb shell settings put global stay_awake "${value:-0}" >/dev/null 2>&1 || true ;;
+      screen_off_timeout) adb shell settings put system screen_off_timeout "${value:-30000}" >/dev/null 2>&1 || true ;;
+      accelerometer_rotation) adb shell settings put system accelerometer_rotation "${value:-1}" >/dev/null 2>&1 || true ;;
+      user_rotation) adb shell settings put system user_rotation "${value:-0}" >/dev/null 2>&1 || true ;;
+      zen_mode) adb shell settings put global zen_mode "${value:-0}" >/dev/null 2>&1 || true ;;
+    esac
+  done < "$DEVICE_SNAPSHOT_FILE"
+  rm -f "$DEVICE_SNAPSHOT_FILE"
+}
+
 preflight() {
   if [[ -z "${ADB:-}" ]]; then
     ADB="$(command -v adb || true)"
@@ -87,6 +118,8 @@ preflight() {
     [[ -z "${ADB_SERIAL:-}" ]] && export ADB_SERIAL="$CONNECT"
   fi
   export SDL_VIDEODRIVER=dummy
+  snapshot_device
+  trap restore_device EXIT
   run adb shell input keyevent 224
   run adb shell wm dismiss-keyguard
   run adb shell am start -n ${APP_PKG:-io.github.jlai403.lapcraft}/io.github.jlai403.lapcraft.app.MainActivity
