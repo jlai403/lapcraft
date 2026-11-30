@@ -147,7 +147,7 @@ Defined in `ui/Components.kt` unless noted.
 | `LapCard` | flat feed row, no radius or surface box: leading 32 dp flag column, name and short date, track, hero lap time, car and replay state; tap opens, swipe edits or deletes, long press and custom actions repeat both |
 | Swipe actions | full-height action background under the card, Gmail-style; horizontal drag clamped to 60% of the card width; Edit pinned left on a right swipe, Delete pinned right on a left swipe; below the 35% threshold the card springs back to zero, and it always returns to the default state; never dismisses the card |
 | `PullToRefreshBox` | library list gesture; the spinner follows the refresh state |
-| `DriverPickerRow` | flag, nickname, PSN with `DR/SR · updated` when cached, Change menu; pass `onOpenLink` to add GT GridStats and GTSH-Rank, `onRemoveProfile` for a per-driver `×` |
+| `DriverPickerRow` | flag, nickname, PSN with `DR/SR · updated` when cached, Change menu; pass `onOpenLink` to add GT GridStats, `onRemoveProfile` for a per-driver `×` |
 | `EditLapSheet` | modal bottom sheet for track, event, driver, replay and data, built from `EditRow`; edits commit immediately and the footer is `Done` |
 | `TyreBadge` | filled circle carrying a two-letter GT7 compound code, coloured by hardness tier (hard white, medium yellow, soft red, intermediate green, wet blue, dirt tan, snow ice) with a content description; hidden when the lap is untagged |
 | `SetupRow` / `SetupPickerDialog` | one-line label, value, and `Set` / `Change` pill for traction control and brake balance; the picker lists the allowed levels with `Current` and `Clear` |
@@ -161,7 +161,7 @@ Dialogs use Material 3 `AlertDialog`. Destructive confirmation labels are red; c
 
 ### Library
 
-- Header: `Library` with subtitle `N laps · M tracks · Best M:SS.mmm`, hidden when the library is empty or previewing. The owner chip (`🇬🇧 Nickname ▾`) opens GT GridStats, GTSH-Rank, and Edit profile. A profile is optional; without one the chip reads `Add GT profile`.
+- Header: `Library` with subtitle `N laps · M tracks · Best M:SS.mmm`, hidden when the library is empty or previewing. The owner chip (`🇬🇧 Nickname ▾`) opens GT GridStats and Edit profile. A profile is optional; without one the chip reads `Add GT profile`.
 - Toolbar: an equal-width kind tab row (`All · Daily · Time Trial · World Series`). The tab font shrinks from 14 to 11 sp until the longest label fits, then falls back to a scrollable row at large font scales. Selecting a tab sets `EventFilter.Kind`; All resets it. Next come `All tracks ▾` and `All cars ▾`, each with a funnel icon, inside a horizontally scrolling row, then a 44 dp circular sort button (sort glyph, current order in its accessibility label) and `Clear` while a filter is active, both outside that scroll, so a long car name can never push either off screen. There is no event pill: kind is in the tabs and a single event is in the feed's group headers. A pinned
 view button (tune glyph, `library-view`) opens a menu with `Group by` (Event/Track) and `Sort by`
 (Newest/Fastest/Track/Event); `Track` sort is hidden in track mode. Grouping defaults to Event and is

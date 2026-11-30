@@ -17,14 +17,6 @@ class DriverProfileLinksTest {
     }
 
     @Test
-    fun `gtsh link uses the profile query`() {
-        assertEquals(
-            "https://gtsh-rank.com/profile/?id=GT_Skino",
-            DriverProfileLinks.gtshRank("GT_Skino"),
-        )
-    }
-
-    @Test
     fun `ids are encoded for a url`() {
         assertEquals(
             "https://gt-gridstats.com/player/a%20b%2Bc",

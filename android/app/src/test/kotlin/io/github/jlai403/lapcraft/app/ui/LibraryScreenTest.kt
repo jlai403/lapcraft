@@ -446,7 +446,7 @@ class LibraryScreenTest {
 
         compose.onNodeWithTag("library-profile-menu").performClick()
         compose.onNodeWithText("GT GridStats").assertExists()
-        compose.onNodeWithText("GTSH-Rank").assertExists()
+        compose.onNodeWithText("GTSH-Rank").assertDoesNotExist()
         compose.onNodeWithText("Edit profile").assertExists()
     }
 
