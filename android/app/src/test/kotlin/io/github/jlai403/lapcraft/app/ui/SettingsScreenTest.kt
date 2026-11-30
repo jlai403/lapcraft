@@ -61,6 +61,7 @@ class SettingsScreenTest {
         }
 
         compose.onNodeWithTag("ack-gridstats").performScrollTo().assertExists()
+        compose.onNodeWithTag("ack-gt7").performScrollTo().assertExists()
         compose.onNodeWithTag("about-expand").performScrollTo().assertExists()
     }
 

@@ -360,7 +360,7 @@ fun SettingsScreen(
                 BuildRow("Build number", BuildConfig.BUILD_NUMBER)
                 BuildRow("Commit", BuildConfig.GIT_SHA)
             }
-            AcknowledgementsRow()
+            DataSourcesBlock()
         }
     }
 
@@ -479,28 +479,67 @@ private fun UpdatesContent(
 }
 
 @Composable
-private fun AcknowledgementsRow() {
+private fun DataSourcesBlock() {
     val context = LocalContext.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DriverProfileLinks.gridStatsHome))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { context.startActivity(intent) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionLabel("Data sources")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DriverProfileLinks.gridStatsHome))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                }
+                .testTag("ack-gridstats"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("GT GridStats ↗", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Driver profiles, DR/SR ratings, Daily Race and Time Trial data, and the car catalogue.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            .testTag("ack-gridstats"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("GT GridStats ↗", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Driver profiles, DR/SR, daily races, time trials, and car names.",
-                style = MaterialTheme.typography.bodySmall,
+                "gt-gridstats.com",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DriverProfileLinks.granTurismoHome))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                }
+                .testTag("ack-gt7"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Gran Turismo 7 ↗", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "World Series championship schedule.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "gran-turismo.com",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            "LapCraft is an independent project, not affiliated with GT GridStats, Polyphony Digital, or Sony Interactive Entertainment.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

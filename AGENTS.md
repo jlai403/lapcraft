@@ -170,7 +170,7 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
   `PastEventsHeader` collapse row. Wrap each lazy row in `key(lap.lapId.value)` and avoid
   `Modifier.padding`/extra conditionals before `LapCard`: both trigger a Compose closure hoist that
   makes every row's `onOpen` use the last lap. The event label is gone from `LapCard`; the header owns it.
-- Acknowledgements: always-visible row at the bottom of Settings (in the About card) links to GT GridStats (DriverProfileLinks.gridStatsHome).
+- Acknowledgements (now a `Data sources` block): always-visible block at the bottom of Settings (in the About card) crediting GT GridStats (driver profiles, DR/SR, Daily Races, Time Trials, car catalogue) and the official Gran Turismo 7 site (World Series schedule), with a disclaimer that LapCraft is an independent project, not affiliated with GT GridStats, Polyphony Digital, or Sony. Rows `ack-gridstats` and `ack-gt7` open the two source sites.
 - Build: `org.gradle.caching` and configuration cache are on; app unit tests run with 2 forks and a
   1 GB heap (`android/app/build.gradle.kts`). Inner loop is `:app:assembleDebug` (~3 s) plus targeted
   `--tests`; `:app:lintDebug` (~25 s) is CI/pre-merge only.
