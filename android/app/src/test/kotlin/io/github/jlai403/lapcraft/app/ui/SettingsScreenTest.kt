@@ -50,6 +50,7 @@ class SettingsScreenTest {
         EventCache(context).save(EventCacheFile())
         SettingsStore(context).previewEmptyLibrary = false
         SettingsStore(context).developerTools = false
+        SettingsStore(context).analyticsInternal = false
         SettingsStore(context).hapticsEnabled = true
         SettingsStore(context).replayPreset = ReplayPreset.Balanced
     }
@@ -339,6 +340,34 @@ class SettingsScreenTest {
 
         compose.onNodeWithText("Enter a valid IPv4 address").assertExists()
         assertEquals("192.168.1.50", SettingsStore(context).ps5Ip)
+    }
+
+    @Test
+    fun `stable hides developer tools until the version row is tapped seven times`() {
+        compose.setContent {
+            LapCraftTheme { SettingsScreen(stableChannel = true) }
+        }
+
+        compose.onNodeWithTag("dev-developer-tools").assertDoesNotExist()
+
+        repeat(6) { compose.onNodeWithTag("about-expand").performScrollTo().performClick() }
+        compose.onNodeWithTag("dev-developer-tools").assertDoesNotExist()
+
+        compose.onNodeWithTag("about-expand").performScrollTo().performClick()
+        compose.onNodeWithTag("dev-developer-tools").assertExists()
+        assertTrue(SettingsStore(context).developerTools)
+    }
+
+    @Test
+    fun `internal device toggle persists the analytics marker`() {
+        SettingsStore(context).developerTools = true
+        compose.setContent {
+            LapCraftTheme { SettingsScreen(update = UpdateManager.State.UpToDate) }
+        }
+
+        compose.onNodeWithTag("dev-analytics-internal").performScrollTo().performClick()
+
+        assertTrue(SettingsStore(context).analyticsInternal)
     }
 
     private companion object {

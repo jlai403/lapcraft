@@ -18,6 +18,8 @@ import io.github.jlai403.lapcraft.app.settings.SettingsStore
  * on. No network call happens while disabled.
  */
 object Telemetry {
+    private const val PROP_INTERNAL = "is_internal"
+
     @Volatile
     private var enabled: Boolean = false
 
@@ -44,7 +46,9 @@ object Telemetry {
             host = BuildConfig.POSTHOG_HOST,
         ).apply {
             captureApplicationLifecycleEvents = true
-            personProfiles = PersonProfiles.NEVER
+            // Identified-only keeps other installs anonymous while letting the
+            // internal device carry a person property for PostHog filtering.
+            personProfiles = PersonProfiles.IDENTIFIED_ONLY
             disableGeoIp = true
             // Capture uncaught exceptions only for non-Play installs, which
             // have no Play Console vitals coverage. Play installs already get
@@ -55,6 +59,17 @@ object Telemetry {
         }
         PostHogAndroid.setup(context.applicationContext, config)
         enabled = true
+        applyInternal(context)
+    }
+
+    private fun applyInternal(context: Context) {
+        val internal = SettingsStore(context).analyticsInternal
+        PostHog.setPersonProperties(mapOf(PROP_INTERNAL to internal))
+    }
+
+    fun setInternal(context: Context, value: Boolean) {
+        SettingsStore(context).analyticsInternal = value
+        if (enabled) PostHog.setPersonProperties(mapOf(PROP_INTERNAL to value))
     }
 
     private fun disable() {
