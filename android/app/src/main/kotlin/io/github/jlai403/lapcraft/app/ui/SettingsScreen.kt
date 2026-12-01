@@ -24,6 +24,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,6 +63,7 @@ fun SettingsScreen(
     update: UpdateManager.State = UpdateManager.State.Idle,
     onCheckUpdate: () -> Unit = {},
     lookupProfile: (suspend (String) -> DriverProfile)? = null,
+    stableChannel: Boolean = BuildConfig.UPDATE_CHANNEL == "stable",
 ) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context) }
@@ -92,6 +95,9 @@ fun SettingsScreen(
     var replayResolution by remember { mutableStateOf(settings.replayResolution) }
     var replayCodec by remember { mutableStateOf(settings.replayCodec) }
     var aboutExpanded by rememberSaveable { mutableStateOf(false) }
+    var analyticsInternal by remember { mutableStateOf(settings.analyticsInternal) }
+    var versionTaps by remember { mutableIntStateOf(0) }
+    var tapsStartMs by remember { mutableLongStateOf(0L) }
 
     Column(
         modifier = Modifier
@@ -294,7 +300,7 @@ fun SettingsScreen(
             )
         }
 
-        if (BuildConfig.UPDATE_CHANNEL != "stable") {
+        if (!stableChannel || developerTools) {
             SectionCard(title = "Developer") {
                 SettingToggleRow(
                     label = "Developer tools",
@@ -312,6 +318,15 @@ fun SettingsScreen(
                 ) {
                     previewEmpty = it
                     settings.previewEmptyLibrary = it
+                }
+                SettingToggleRow(
+                    label = "Mark this device as internal",
+                    supporting = "Tags this install so your own usage can be filtered out in PostHog.",
+                    checked = analyticsInternal,
+                    modifier = Modifier.testTag("dev-analytics-internal"),
+                ) {
+                    analyticsInternal = it
+                    Telemetry.setInternal(context, it)
                 }
                 if (developerTools) {
                     SectionLabel("Updates")
@@ -350,7 +365,33 @@ fun SettingsScreen(
                 label = "Version",
                 value = "${BuildConfig.VERSION_NAME} · ${BuildConfig.UPDATE_CHANNEL}",
                 modifier = Modifier.testTag("about-expand"),
-                onClick = { aboutExpanded = !aboutExpanded },
+                onClick = {
+                    aboutExpanded = !aboutExpanded
+                    if (stableChannel && !developerTools) {
+                        val now = System.currentTimeMillis()
+                        if (now - tapsStartMs > TAP_WINDOW_MS) {
+                            versionTaps = 0
+                            tapsStartMs = now
+                        }
+                        versionTaps++
+                        when {
+                            versionTaps >= TAPS_TO_UNLOCK -> {
+                                versionTaps = 0
+                                developerTools = true
+                                settings.developerTools = true
+                                Toast.makeText(context, "Developer tools enabled", Toast.LENGTH_SHORT).show()
+                            }
+                            versionTaps >= 4 -> {
+                                val remaining = TAPS_TO_UNLOCK - versionTaps
+                                Toast.makeText(
+                                    context,
+                                    "$remaining more tap${if (remaining == 1) "" else "s"}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }
+                },
                 trailing = { Chevron(expanded = aboutExpanded) },
             )
             if (aboutExpanded) {
@@ -428,6 +469,9 @@ fun SettingsScreen(
         )
     }
 }
+
+private const val TAPS_TO_UNLOCK = 7
+private const val TAP_WINDOW_MS = 3_000L
 
 @Composable
 private fun ChevronDown() {

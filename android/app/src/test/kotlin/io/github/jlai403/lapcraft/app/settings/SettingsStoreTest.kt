@@ -3,6 +3,7 @@ package io.github.jlai403.lapcraft.app.settings
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.github.jlai403.lapcraft.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -88,5 +89,18 @@ class SettingsStoreTest {
 
         store.currentTcs = null
         assertNull(store.currentTcs)
+    }
+
+    @Test
+    fun `internal marker defaults to the build type and persists once set`() {
+        val store = SettingsStore(context)
+
+        assertEquals(BuildConfig.DEBUG, store.analyticsInternal)
+
+        store.analyticsInternal = false
+        assertFalse(SettingsStore(context).analyticsInternal)
+
+        store.analyticsInternal = true
+        assertTrue(SettingsStore(context).analyticsInternal)
     }
 }

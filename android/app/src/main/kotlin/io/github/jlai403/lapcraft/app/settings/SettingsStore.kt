@@ -1,6 +1,7 @@
 package io.github.jlai403.lapcraft.app.settings
 
 import android.content.Context
+import io.github.jlai403.lapcraft.BuildConfig
 import io.github.jlai403.lapcraft.core.network.Ipv4
 import io.github.jlai403.lapcraft.core.tire.TyreCompound
 
@@ -110,6 +111,14 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_ANALYTICS_PROMPT_SHOWN, false)
         set(value) = prefs.edit().putBoolean(KEY_ANALYTICS_PROMPT_SHOWN, value).apply()
 
+    var analyticsInternal: Boolean
+        get() = if (prefs.contains(KEY_ANALYTICS_INTERNAL)) {
+            prefs.getBoolean(KEY_ANALYTICS_INTERNAL, false)
+        } else {
+            BuildConfig.DEBUG
+        }
+        set(value) = prefs.edit().putBoolean(KEY_ANALYTICS_INTERNAL, value).apply()
+
     var currentTyre: TyreCompound?
         get() = runCatching { enumValueOf<TyreCompound>(prefs.getString(KEY_CURRENT_TYRE, null).orEmpty()) }.getOrNull()
         set(value) = prefs.edit().putString(KEY_CURRENT_TYRE, value?.name).apply()
@@ -154,6 +163,7 @@ class SettingsStore(context: Context) {
     const val KEY_OPEN_EDIT_AFTER_CAPTURE = "open_edit_after_capture"
     const val KEY_ANALYTICS_ENABLED = "analytics_enabled"
     const val KEY_ANALYTICS_PROMPT_SHOWN = "analytics_prompt_shown"
+    const val KEY_ANALYTICS_INTERNAL = "analytics_internal"
         const val KEY_CURRENT_TYRE = "current_tyre"
         const val KEY_CURRENT_TCS = "current_tcs"
         const val KEY_CURRENT_BRAKE_BALANCE = "current_brake_balance"
