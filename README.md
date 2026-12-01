@@ -44,10 +44,10 @@ A 26 second cut of the lap workflow, without voice. The portrait version for the
 Requires Android 10 or later.
 
 - **Preview build.** Every push to `main` replaces the `preview-latest` release with `LapCraft-preview.apk`. Install from [Releases](https://github.com/jlai403/lapcraft/releases), or with [Obtainium](https://github.com/ImranR98/Obtainium) using the direct APK link `https://github.com/jlai403/lapcraft/releases/download/preview-latest/LapCraft-preview.apk`. A repo-level Obtainium entry also picks up the per-build tags, and a tag that gets promoted carries the stable APK beside its preview, so the rolling release is the source that keeps working. Preview builds check the `preview-latest` channel.
-- **Stable build.** Tagged releases carry `LapCraft-<tag>.apk`. Install from [Releases](https://github.com/jlai403/lapcraft/releases/latest), or point Obtainium at the direct APK link `https://github.com/jlai403/lapcraft/releases/latest/download/LapCraft.apk`.
+- **Stable build.** Tagged releases carry `LapCraft-<version>-<versionCode>-release.apk` plus the direct-link alias `LapCraft.apk`. Install from [Releases](https://github.com/jlai403/lapcraft/releases/latest), or point Obtainium at `https://github.com/jlai403/lapcraft/releases/latest/download/LapCraft.apk`.
 - **Sideloading.** Android shows its unknown-source prompt and Play Protect scans the APK. That is the browser and the system, not LapCraft. The app never downloads or installs an update itself; it opens the release page in the browser. Preview and stable are separate packages, so both can be installed side by side.
 
-Every release APK is signed with the project's release key, never the Android debug key. The certificate fingerprint is recorded in [AGENTS.md](AGENTS.md). Checks are skipped when the app was installed by F-Droid or Play.
+Every release APK is signed with the project's release key, never the Android debug key. The certificate fingerprint is recorded in [AGENTS.md](AGENTS.md). Checks are skipped when the app was installed by F-Droid, Play, or Obtainium.
 
 ## How it works
 
@@ -59,19 +59,22 @@ Every release APK is signed with the project's release key, never the Android de
 5. Open the lap, **Add replay**, **Files**. The playhead starts at the clip's end with a suggested lap start. Drag the timeline or the frame ruler, or frame-step back to the line, then **Use this frame**.
 6. Check the finish frame, preview, save, and review. The trimmed clip is one lap; the imported original is deleted.
 
-The phone records no video and no audio. Telemetry uses UDP 33739/33740; the only other network calls are update checks and the optional profile lookup.
+The phone records no video and no audio. Telemetry uses UDP 33739/33740; the only other network calls are update checks, the optional profile and event-tag lookups, and PostHog when you opt in.
 
 ## What you get
 
-- **Lap feed.** Flat list, no card boxes, lap time as the hero number, per-track fastest lap marker or delta, the lap's driver with flag, swipe to edit or delete, hairline dividers, pull to refresh. Filters for event kind, event, and track.
-- **Edit sheet.** Track name (with candidates for unknown laps), driver, and replay actions (Add, Replace, Resume sync).
-- **Driver book.** New captures default to the owner; the lap screen's Driver card selects a cached driver, adds one by PSN (with manual name and country fallback), or clears it.
-- **Replay sync.** End-of-clip start with a suggested anchor, timeline scrubber, frame ruler (6 dp per frame, optional haptics), play and plus or minus 10 s, plus or minus 1 frame, track percent, preview, hard block for short clips. Lossless MP4 trim with keyframe alignment and stored lead-in.
-- **Lap player.** Media3 video with the same playback controls, a lap-only slider and frame ruler, brake, throttle, speed, RPM, and gear charts on a track progress axis, plus a track map.
-- **Compare, landscape.** Two same-track laps under one playback control, split into a Video tab (both replays, HUDs, and a pedal, tyre, and steering strip) and a Telemetry tab (shared track map plus brake, throttle, speed, RPM, and gear charts). The reference lap follows the primary by track progress, frame exact and muted. The library offers a compare mode and the lap player's Compare pill picks the reference.
+- **Lap feed.** Flat list, no card boxes, lap time as the hero number, per-track fastest lap marker or delta, the lap's driver with flag and rating, swipe to edit or delete, hairline dividers, pull to refresh. Filter by event kind, track, and car; group by event (default) or track and sort from the view menu.
+- **Edit sheet.** Track name (with candidates for unknown laps), event tag, driver, tyre compound, traction control, and brake balance, replay actions (Add a replay, Replace, Resume sync, Remove), and the lap's data sizes.
+- **Driver book.** New captures default to the owner; the edit sheet picks a cached driver, adds one by PSN (with manual name and country fallback), or clears it.
+- **Replay sync.** End-of-clip start with a suggested anchor, timeline scrubber, frame ruler (6 dp per frame, optional haptics), play and plus or minus 10 s, plus or minus 1 frame, track percent, preview, hard block for short clips. Lossless MP4 trim with keyframe alignment and stored lead-in, then compacted with the replay profile you pick (HEVC by default); a failed compaction keeps the trimmed original.
+- **Lap player.** Media3 video with the same playback controls, a lap-only slider and frame ruler, a telemetry HUD over the video, brake, throttle, speed, RPM, and gear charts in a +/- 5 s window around the cursor, plus a track map.
+- **Compare, landscape.** Two same-track laps under one playback control, split into a Video tab (both replays, HUDs, and a pedal, tyre, and steering strip) and a Telemetry tab (shared track map plus brake, throttle, speed, RPM, and gear charts in the same +/- 5 s window). The reference lap follows the primary by track progress, frame exact and muted. The library offers a compare mode and the lap player's Compare pill picks the reference.
 - **Compact playback footer.** One row in compare, and the taller time, ruler, and transport layout in the single-lap player.
 - **CSV export and MP4 sharing.**
 - **Library backup.** Multi-select lap export to a zip and merge-only import, from Settings or the empty library. The empty library also offers Import a backup.
+- **Lap metadata.** Tyre compound, traction control, and brake balance are manual per lap, shown as badges beside the speed.
+- **Event tags.** Optional, auto-detected from the GT championship schedule and GridStats; the library groups current and past events, with a manual tag fallback.
+- **Replay compression.** Per-lap profile override and live size estimate on the sync screen; settings control the defaults.
 
 ## Your data
 
@@ -118,6 +121,4 @@ LapCraft is licensed under GPLv3. Contributions are accepted under the project's
 
 ## Acknowledgements
 
-## Acknowledgements
-
-GT GridStats provides the optional driver profile and car catalogue data. See `DriverProfileLinks` in the app for the project link.
+Settings, About, Data sources credits GT GridStats (driver profiles, DR/SR, Daily Races, Time Trials, car catalogue) and the official Gran Turismo 7 site (World Series schedule), with a note that LapCraft is an independent project, not affiliated with GT GridStats, Polyphony Digital, or Sony.
