@@ -63,7 +63,6 @@ fun SettingsScreen(
     update: UpdateManager.State = UpdateManager.State.Idle,
     onCheckUpdate: () -> Unit = {},
     lookupProfile: (suspend (String) -> DriverProfile)? = null,
-    stableChannel: Boolean = BuildConfig.UPDATE_CHANNEL == "stable",
 ) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context) }
@@ -300,7 +299,7 @@ fun SettingsScreen(
             )
         }
 
-        if (!stableChannel || developerTools) {
+        if (developerTools) {
             SectionCard(title = "Developer") {
                 SettingToggleRow(
                     label = "Developer tools",
@@ -367,7 +366,7 @@ fun SettingsScreen(
                 modifier = Modifier.testTag("about-expand"),
                 onClick = {
                     aboutExpanded = !aboutExpanded
-                    if (stableChannel && !developerTools) {
+                    if (!developerTools) {
                         val now = System.currentTimeMillis()
                         if (now - tapsStartMs > TAP_WINDOW_MS) {
                             versionTaps = 0
@@ -385,7 +384,7 @@ fun SettingsScreen(
                                 val remaining = TAPS_TO_UNLOCK - versionTaps
                                 Toast.makeText(
                                     context,
-                                    "$remaining more tap${if (remaining == 1) "" else "s"}",
+                                    "$remaining more tap${if (remaining == 1) "" else "s"} to unlock developer tools",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }

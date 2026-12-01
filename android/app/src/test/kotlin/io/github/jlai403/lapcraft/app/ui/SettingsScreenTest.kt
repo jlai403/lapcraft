@@ -292,6 +292,7 @@ class SettingsScreenTest {
 
     @Test
     fun `developer toggle previews the empty library`() {
+        SettingsStore(context).developerTools = true
         compose.setContent {
             LapCraftTheme { SettingsScreen() }
         }
@@ -343,9 +344,9 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun `stable hides developer tools until the version row is tapped seven times`() {
+    fun `developer tools stay hidden until the version row is tapped seven times`() {
         compose.setContent {
-            LapCraftTheme { SettingsScreen(stableChannel = true) }
+            LapCraftTheme { SettingsScreen() }
         }
 
         compose.onNodeWithTag("dev-developer-tools").assertDoesNotExist()
