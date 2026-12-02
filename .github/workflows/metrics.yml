@@ -1,0 +1,104 @@
+name: Metrics
+
+on:
+  # GitHub cron is UTC only. Alberta is MST (UTC-7) or MDT (UTC-6), so midnight
+  # is 07:00 or 06:00 UTC; both are scheduled and the clock step keeps the one
+  # that is local midnight.
+  schedule:
+    - cron: '0 6,7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: metrics-write
+  cancel-in-progress: false
+
+env:
+  METRICS_TZ: America/Edmonton
+
+jobs:
+  downloads:
+    name: release-downloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The script is copied out of the main checkout and every later step runs
+      # /tmp/rdl.sh. Nothing from the metrics branch is ever executed: that
+      # branch is unprotected and holds data only.
+      - name: Fetch today's counts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cp tools/release-downloads.sh /tmp/rdl.sh
+          /tmp/rdl.sh fetch > /tmp/today.csv
+
+      - name: Stage the metrics branch
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code origin metrics >/dev/null 2>&1; then
+            git clone --quiet --depth=1 --branch metrics \
+              "https://github.com/${GITHUB_REPOSITORY}.git" /tmp/mw
+          else
+            mkdir -p /tmp/mw
+            git -C /tmp/mw init --quiet -b metrics
+          fi
+          git -C /tmp/mw config user.name 'github-actions[bot]'
+          git -C /tmp/mw config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      # Runs at local midnight, or later if that fire was delayed, skipped, or
+      # this is the first run. The other fire exits here in seconds.
+      - name: Is it midnight in Alberta?
+        id: clock
+        run: |
+          set -euo pipefail
+          date=$(TZ=$METRICS_TZ date +%F)
+          hour=$(TZ=$METRICS_TZ date +%H)
+          run=false
+          if [ "$GITHUB_EVENT_NAME" = 'workflow_dispatch' ]; then
+            run=true
+          elif [ "$hour" = '00' ]; then
+            run=true
+          elif ! grep -q "^${date}," /tmp/mw/downloads.csv 2>/dev/null; then
+            run=true
+          fi
+          if [ "$run" = 'false' ]; then
+            echo "Local hour $hour on $date, already recorded." >>"$GITHUB_STEP_SUMMARY"
+          fi
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+      - name: Merge today's snapshot
+        if: steps.clock.outputs.run == 'true'
+        run: /tmp/rdl.sh merge /tmp/mw/downloads.csv < /tmp/today.csv
+
+      - name: Commit and push
+        if: steps.clock.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd /tmp/mw
+          git add downloads.csv
+          if git diff --cached --quiet; then
+            echo 'No download counts changed today.' >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git commit --quiet -m "metrics: $(TZ=$METRICS_TZ date +%F)"
+          git push --quiet \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:metrics
+
+      - name: Summary
+        if: steps.clock.outputs.run == 'true'
+        run: |
+          {
+            echo '```'
+            /tmp/rdl.sh summary /tmp/mw/downloads.csv
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
