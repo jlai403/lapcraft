@@ -1,0 +1,82 @@
+[
+  {
+    "file": "frame1080_4772.jpg",
+    "clipMs": 4772,
+    "timerMs": 3450,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_9526.jpg",
+    "clipMs": 9526,
+    "timerMs": 8200,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_15232.jpg",
+    "clipMs": 15232,
+    "timerMs": 13900,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_24742.jpg",
+    "clipMs": 24742,
+    "timerMs": 23400,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_29496.jpg",
+    "clipMs": 29496,
+    "timerMs": 28150,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_35202.jpg",
+    "clipMs": 35202,
+    "timerMs": 33850,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_50417.jpg",
+    "clipMs": 50417,
+    "timerMs": 49050,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_55172.jpg",
+    "clipMs": 55172,
+    "timerMs": 53800,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_64682.jpg",
+    "clipMs": 64682,
+    "timerMs": 63301,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  },
+  {
+    "file": "frame1080_70387.jpg",
+    "clipMs": 70387,
+    "timerMs": 69000,
+    "lapTimeMs": 78422,
+    "spanMs": 78500,
+    "leadInMs": 1318
+  }
+]

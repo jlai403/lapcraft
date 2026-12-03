@@ -251,6 +251,57 @@ class HudGlyphReaderTest {
     }
 
     @Test
+    fun `reads clean 1080p frames and recovers the start`() {
+        val glyphs = atlas()
+        val text = HudGlyphReader::class.java.getResourceAsStream("/hud1080/frames.json")
+            ?: error("missing /hud1080/frames.json")
+        val fixtures = Json.decodeFromString<List<FrameFixture>>(text.bufferedReader().readText())
+        assertTrue(fixtures.size >= 8)
+
+        var cal: HudGlyphReader.Calibration? = null
+        for (f in fixtures) {
+            val image = ImageIO.read(
+                HudGlyphReader::class.java.getResourceAsStream("/hud1080/${f.file}")
+                    ?: error("missing ${f.file}"),
+            )
+            cal = HudGlyphReader.calibrate(gray(image), image.width, image.height)
+            if (cal != null) break
+        }
+        assertNotNull(cal, "could not calibrate any 1080p frame")
+
+        val reads = ArrayList<HudReadFixture>()
+        for (f in fixtures) {
+            val image = ImageIO.read(
+                HudGlyphReader::class.java.getResourceAsStream("/hud1080/${f.file}")
+                    ?: error("missing ${f.file}"),
+            )
+            val prep = HudGlyphReader.prepare(
+                gray(image), image.width, image.height, cal!!.box, cal.slots,
+            )
+            assertNotNull(prep, "could not prepare ${f.file}")
+            val read = HudGlyphReader.read(
+                prep!!, glyphs, f.lapTimeMs, f.spanMs, f.clipMs, startMaxMs = 2_000L,
+            )
+            assertNotNull(read, "could not read ${f.file}")
+            assertTrue(
+                abs(read!!.timerMs - f.timerMs) <= 15,
+                "${f.file}: ${read.timerMs} vs ${f.timerMs}",
+            )
+            reads.add(HudReadFixture(f.clipMs, read.timerMs, f.timerMs))
+        }
+
+        val vote = io.github.jlai403.lapcraft.core.clip.HudSync.vote(
+            reads.map { io.github.jlai403.lapcraft.core.clip.HudRead(it.clipMs, it.timerMs) },
+            fixtures.first().lapTimeMs,
+            fixtures.first().spanMs,
+            startMaxMs = 2_000.0,
+        )
+        assertNotNull(vote, "vote failed on 1080p")
+        val err = abs(vote!!.startMs - fixtures.first().leadInMs)
+        assertTrue(err <= 25, "start ${vote.startMs} vs ${fixtures.first().leadInMs} ($err ms)")
+    }
+
+    @Test
     fun `reads real frames and recovers the lap start`() {
         val glyphs = atlas()
         val text = HudGlyphReader::class.java.getResourceAsStream("/hud/frames.json")

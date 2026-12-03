@@ -77,7 +77,10 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
   normalization uses Pillow's BILINEAR (triangle prefilter, horizontal pass first) and
   `HudGlyphReader.resizeAntialias` mirrors it, so the app resamples exactly like the atlas build.
   The 720p `seed-laps.zip` is HEVC at ~0.9 Mbps and understates accuracy badly; real screenshare
-  captures are 1080p and read cleanly, so use a real clip when judging the reader.
+  captures are 1080p and read cleanly, so use a real clip when judging the reader. The 1080p
+  regression fixture is `core/src/test/resources/hud1080`: band-only frames pasted onto a neutral
+  1920x1080 canvas (the timer band is all the reader uses, and the driver name is outside it), read by
+  `HudGlyphReaderTest` at full resolution. Regenerate it from a clean screenshare clip, not the seed.
   Rebuild the atlas with `tools/hud/hud-glyphs.sh --build --export-atlas ...`; validate on the
   held-out lap with `--e2e` (random probe sets, start-recovery pass rate). `--export-frames` writes the
   core test frames, and `--export-conformance` writes `conformance.json` (band size, ink, box, cell
