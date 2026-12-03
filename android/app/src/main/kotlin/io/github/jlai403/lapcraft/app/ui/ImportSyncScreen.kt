@@ -52,6 +52,8 @@ import androidx.media3.ui.PlayerView
 import io.github.jlai403.lapcraft.app.Diagnostics
 import io.github.jlai403.lapcraft.app.telemetry.Telemetry
 import io.github.jlai403.lapcraft.app.replay.ClipTrimmer
+import io.github.jlai403.lapcraft.app.replay.HudSyncResult
+import io.github.jlai403.lapcraft.app.replay.HudTimerReader
 import io.github.jlai403.lapcraft.app.replay.TrimFailureReason
 import io.github.jlai403.lapcraft.app.replay.TrimOutcome
 import io.github.jlai403.lapcraft.app.replay.trimFailureMessage
@@ -76,6 +78,7 @@ import io.github.jlai403.lapcraft.core.session.LapView
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.toLapView
 import io.github.jlai403.lapcraft.app.catalog.lapStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -153,6 +156,10 @@ fun ImportSyncScreen(
     var hadClip by remember { mutableStateOf(false) }
     var lapStartSuggested by remember { mutableStateOf(false) }
     var started by remember { mutableStateOf(false) }
+    var userTouchedStart by remember { mutableStateOf(false) }
+    var autoSyncProgress by remember { mutableStateOf(-1) }
+    var autoSyncResult by remember { mutableStateOf<HudSyncResult?>(null) }
+    var autoSyncFailed by remember { mutableStateOf(false) }
     var tipsOpen by remember { mutableStateOf(false) }
     var scrubTargetMs by remember { mutableStateOf<Long?>(null) }
     var scrubbing by remember { mutableStateOf(false) }
@@ -207,6 +214,10 @@ fun ImportSyncScreen(
         positionMs = 0L
         renderedUs = -1L
         started = false
+        userTouchedStart = false
+        autoSyncProgress = -1
+        autoSyncResult = null
+        autoSyncFailed = false
         val record = withContext(Dispatchers.IO) { store.load(lapId) }
         if (record == null) {
             error = "Lap not found."
@@ -278,6 +289,35 @@ fun ImportSyncScreen(
         lapStartSuggested = true
         withContext(Dispatchers.Main) { seekTo(snapped) }
         started = true
+    }
+
+    LaunchedEffect(started, sourceFile, lap, userTouchedStart) {
+        if (!started || userTouchedStart) return@LaunchedEffect
+        val activeLap = lap ?: return@LaunchedEffect
+        val file = sourceFile ?: return@LaunchedEffect
+        if (activeLap.lapTimeMs <= 0 || durationMs <= 0L) return@LaunchedEffect
+        autoSyncProgress = 0
+        val result = try {
+            HudTimerReader.sync(file, activeLap.lapTimeMs, activeLap.lapSpanMs, durationMs) { done, total ->
+                withContext(Dispatchers.Main) {
+                    autoSyncProgress = (done * 100 / total.coerceAtLeast(1)).coerceIn(0, 100)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (userTouchedStart) return@LaunchedEffect
+        if (result != null) {
+            lapStartMs = result.startMs
+            lapStartSuggested = false
+            autoSyncResult = result
+            withContext(Dispatchers.Main) { seekTo(result.startMs) }
+        } else {
+            autoSyncFailed = true
+        }
+        autoSyncProgress = 100
     }
 
     LaunchedEffect(player) {
@@ -520,6 +560,32 @@ fun ImportSyncScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     MetricLine("Lap start", lapStartMs?.let(::formatMillis) ?: "Not set")
+                    if (autoSyncProgress in 0..99 && !userTouchedStart) {
+                        Text(
+                            "Reading the lap timer ($autoSyncProgress%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    autoSyncResult?.let { result ->
+                        val agreed = if (result.inliers >= result.total) {
+                            "All ${result.total} frames agreed."
+                        } else {
+                            "${result.inliers} of ${result.total} frames agreed."
+                        }
+                        Text(
+                            "Lap start read from the HUD timer. $agreed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (autoSyncFailed && autoSyncResult == null && !userTouchedStart) {
+                        Text(
+                            "Could not read the HUD timer. Set the lap start by hand.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (lapStartSuggested) {
                         Text(
                             "The app picked this frame one lap back from the clip end. Check the HUD timer has just restarted, or set the lap start again.",
@@ -529,7 +595,10 @@ fun ImportSyncScreen(
                     }
                     OutlinedTextField(
                         value = offsetText,
-                        onValueChange = { offsetText = it },
+                        onValueChange = {
+                            userTouchedStart = true
+                            offsetText = it
+                        },
                         label = { Text("Timer on this frame (optional)") },
                         singleLine = true,
                         supportingText = {
@@ -572,6 +641,7 @@ fun ImportSyncScreen(
                     PrimaryPill(
                         text = "Use this frame",
                         onClick = {
+                            userTouchedStart = true
                             lapStartMs = displayedMs
                             lapStartSuggested = false
                         },
@@ -603,6 +673,18 @@ fun ImportSyncScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     when (val result = check) {
+                        is SyncCheck.StartAfterLine -> Text(
+                            "The start is %.1f s before the clip. Move the lap start later in the clip."
+                                .format(result.missingMs / 1_000.0),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        is SyncCheck.EndBeforeLine -> Text(
+                            "The clip is %.1f s short of a full lap from this frame. Record past the finish line."
+                                .format(result.missingMs / 1_000.0),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         is SyncCheck.ClipTooShort -> Text(
                             "The clip is %.1f s short of a full lap from this frame. Record past the finish line."
                                 .format(result.missingMs / 1_000.0),

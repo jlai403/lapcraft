@@ -1,0 +1,232 @@
+package io.github.jlai403.lapcraft.app.replay
+
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import io.github.jlai403.lapcraft.core.clip.HudRead
+import io.github.jlai403.lapcraft.core.clip.HudSync
+import io.github.jlai403.lapcraft.core.hud.HudGlyphReader
+import io.github.jlai403.lapcraft.core.hud.HudGlyphs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+data class HudSyncResult(
+    val startMs: Long,
+    val inliers: Int,
+    val total: Int,
+)
+
+/**
+ * Reads the GT7 replay lap timer on a handful of frames and recovers the lap
+ * start from the timer's known slope.
+ *
+ * Frames are decoded at the source resolution (capped at 1080p): downscaling a
+ * 1080p capture to 720p destroys the millisecond strokes.
+ */
+object HudTimerReader {
+    const val READ_MAX_WIDTH = 1920
+    const val READ_MAX_HEIGHT = 1080
+    const val FALLBACK_WIDTH = 1280
+    const val FALLBACK_HEIGHT = 720
+    const val PROBES = 20
+    const val CALIBRATION_FRAMES = 6
+    const val STRATA = 4
+    const val VERIFY_SLACK_MS = 30
+    const val VERIFY_KEEP_MS = 10
+
+    private val atlas: HudGlyphs by lazy {
+        val stream = HudGlyphs::class.java.getResourceAsStream("/hud/atlas.bin")
+            ?: error("hud atlas missing from the classpath")
+        HudGlyphs.fromBinary(stream.readBytes())
+    }
+
+    suspend fun sync(
+        file: File,
+        lapTimeMs: Int,
+        spanMs: Int,
+        clipDurationMs: Long,
+        probes: Int = PROBES,
+        onProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): HudSyncResult? = withContext(Dispatchers.IO) {
+        if (lapTimeMs <= 0 || spanMs <= 0 || clipDurationMs <= 0) return@withContext null
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val size = readSize(retriever)
+            val startMax = maxOf(1_200L, clipDurationMs - spanMs + 600L)
+            val glyphs = atlas
+            val calibration = calibrate(retriever, size, clipDurationMs)
+            var box: HudGlyphReader.Box? = calibration?.box
+            val reads = ArrayList<HudRead>(probes)
+            val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(probes)
+            val total = probes.coerceAtLeast(1)
+            val positions = probePositions(clipDurationMs, spanMs, total)
+            for ((index, clipMs) in positions.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val frame = frameGray(retriever, clipMs, size) ?: continue
+                val prep = if (calibration != null) {
+                    HudGlyphReader.prepare(
+                        frame.gray, frame.width, frame.height,
+                        calibration.box, calibration.slots,
+                    )
+                } else {
+                    HudGlyphReader.prepare(frame.gray, frame.width, frame.height, box)
+                        ?.also { if (box == null) box = it.box }
+                } ?: continue
+                val read = HudGlyphReader.read(
+                    prep, glyphs, lapTimeMs, spanMs, clipMs, startMax,
+                ) ?: continue
+                reads.add(HudRead(clipMs, read.timerMs, read.margin))
+                prepared.add(clipMs to prep)
+                onProgress(index + 1, total)
+            }
+            if (reads.size < 3) return@withContext null
+            var vote = HudSync.vote(
+                reads, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
+            ) ?: return@withContext null
+            if (vote.inliers < 3) return@withContext null
+
+            // Second pass: the first vote places the timer within a frame, so
+            // re-read each probe in a narrow window and vote again.
+            val ratio = lapTimeMs.toDouble() / spanMs
+            val refined = ArrayList<HudRead>(prepared.size)
+            for ((clip, prep) in prepared) {
+                val center = ((clip - vote.startMs) * ratio).roundToInt()
+                val r = HudGlyphReader.readNear(prep, glyphs, center, VERIFY_SLACK_MS) ?: continue
+                if (abs(r.timerMs - center) <= VERIFY_KEEP_MS) {
+                    refined.add(HudRead(clip, r.timerMs, r.margin))
+                }
+            }
+            if (refined.size >= 3) {
+                val second = HudSync.vote(
+                    refined, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
+                )
+                if (second != null && second.inliers >= 3) vote = second
+            }
+            if (vote.startMs < 0 || vote.startMs > clipDurationMs - spanMs + 2_000L) {
+                return@withContext null
+            }
+            HudSyncResult(vote.startMs, vote.inliers, vote.total)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private class Frame(val gray: IntArray, val width: Int, val height: Int)
+
+    private data class FrameSize(val width: Int, val height: Int)
+
+    /**
+     * Probe positions spread over four strata of the lap window. The lead-in
+     * and the tail after the line never show a running timer, and spreading
+     * the probes keeps one frozen capture segment from taking the pool.
+     */
+    internal fun probePositions(clipDurationMs: Long, spanMs: Int, count: Int): List<Long> {
+        if (count <= 0) return emptyList()
+        val lapStart = maxOf(0L, clipDurationMs - spanMs)
+        val lapEnd = minOf(clipDurationMs, lapStart + spanMs)
+        val strata = minOf(STRATA, count)
+        val stratumMs = (lapEnd - lapStart).toDouble() / strata
+        val slots = (count + strata - 1) / strata
+        val out = ArrayList<Long>(count)
+        for (i in 0 until count) {
+            val stratum = i * strata / count
+            val within = i % slots.coerceAtLeast(1)
+            val frac = if (slots <= 1) 0.5 else 0.1 + 0.8 * within / (slots - 1)
+            val ms = lapStart + (stratum + frac) * stratumMs
+            out.add(ms.roundToLong().coerceIn(0L, (clipDurationMs - 1).coerceAtLeast(0L)))
+        }
+        return out
+    }
+
+    private fun readSize(retriever: MediaMetadataRetriever): FrameSize {
+        val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toIntOrNull() ?: 0
+        val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toIntOrNull() ?: 0
+        if (w <= 0 || h <= 0) return FrameSize(FALLBACK_WIDTH, FALLBACK_HEIGHT)
+        val scale = minOf(1.0, READ_MAX_WIDTH.toDouble() / w, READ_MAX_HEIGHT.toDouble() / h)
+        return FrameSize(
+            (w * scale).roundToInt().coerceAtLeast(1),
+            (h * scale).roundToInt().coerceAtLeast(1),
+        )
+    }
+
+    /**
+     * Calibrates the timer box and the eight slots from several frames. A single
+     * frame can pick the wrong HUD row or split a digit, so the median across
+     * candidates is used.
+     */
+    private fun calibrate(
+        retriever: MediaMetadataRetriever,
+        size: FrameSize,
+        clipDurationMs: Long,
+    ): HudGlyphReader.Calibration? {
+        val candidates = ArrayList<HudGlyphReader.Calibration>(CALIBRATION_FRAMES)
+        for (i in 0 until CALIBRATION_FRAMES) {
+            val frac = 0.15 + 0.70 * i / (CALIBRATION_FRAMES - 1).coerceAtLeast(1)
+            val clipMs = (frac * clipDurationMs).roundToLong()
+                .coerceIn(0L, (clipDurationMs - 1).coerceAtLeast(0L))
+            val frame = frameGray(retriever, clipMs, size) ?: continue
+            val cal = HudGlyphReader.calibrate(frame.gray, frame.width, frame.height) ?: continue
+            candidates.add(cal)
+        }
+        if (candidates.isEmpty()) return null
+        if (candidates.size == 1) return candidates.first()
+        val y0 = median(candidates.map { it.box.y0 })
+        val y1 = median(candidates.map { it.box.y1 })
+        val slots = (0 until HudGlyphReader.TIMER_CELLS).map { j ->
+            HudGlyphReader.Box(
+                median(candidates.map { it.slots[j].x0 }),
+                y0,
+                median(candidates.map { it.slots[j].x1 }),
+                y1,
+            )
+        }
+        val box = HudGlyphReader.Box(slots.first().x0, y0, slots.last().x1, y1)
+        return HudGlyphReader.Calibration(box, slots)
+    }
+
+    private fun median(values: List<Int>): Int = values.sorted()[values.size / 2]
+
+    private fun frameGray(retriever: MediaMetadataRetriever, clipMs: Long, size: FrameSize): Frame? {
+        val bitmap: Bitmap = try {
+            retriever.getScaledFrameAtTime(
+                clipMs * 1_000,
+                MediaMetadataRetriever.OPTION_CLOSEST,
+                size.width,
+                size.height,
+            )
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) {
+            bitmap.recycle()
+            return null
+        }
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        bitmap.recycle()
+        val gray = IntArray(w * h)
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            gray[i] = (r * 299 + g * 587 + b * 114) / 1_000
+        }
+        return Frame(gray, w, h)
+    }
+}

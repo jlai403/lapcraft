@@ -20,13 +20,13 @@ class ClipSyncTest {
     @Test
     fun `clip shorter than the lap is blocked`() {
         val sync = LapClock.forLapStart(-9_831, 159_831)
-        assertEquals(SyncCheck.ClipTooShort(missingMs = 9_831L), SyncValidator.check(sync, 170_000, 0f))
+        assertEquals(SyncCheck.StartAfterLine(missingMs = 9_831L), SyncValidator.check(sync, 170_000, 0f))
     }
 
     @Test
     fun `start past the clip end is blocked`() {
         val sync = LapClock.forLapStart(20_169, 159_831)
-        assertEquals(SyncCheck.ClipTooShort(missingMs = 10_000L), SyncValidator.check(sync, 170_000, 0f))
+        assertEquals(SyncCheck.EndBeforeLine(missingMs = 10_000L), SyncValidator.check(sync, 170_000, 0f))
     }
 
     @Test

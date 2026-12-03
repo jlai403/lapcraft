@@ -34,7 +34,7 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 
 ## Modules
 
-- `:core` holds pure Kotlin: samples, sessions, playback cursor, clip trim math, track identification. No Android UI.
+- `:core` holds pure Kotlin: samples, sessions, playback cursor, clip trim math, track identification, and the HUD timer reader (`core/hud`, `HudSync.vote`). No Android UI. The glyph atlas it reads is `core/src/main/resources/hud/atlas.bin`.
 - `:app` holds Compose UI, capture service, replay import/playback, settings, updater.
 - `site/` holds the marketing site: Astro 5 static, Svelte 5 islands, Bun, TypeScript 7. Logic lives in `src/lib/*.ts` (type checked); `.astro` and `.svelte` files are not type checked in CI. Two islands: `ScrollVideo` (scroll-scrubbed demo) and (formerly) `ConsentBanner`, now removed since there is no GTM or GA4. Compare section uses real screenshots with a vanilla tab switcher (`src/lib/compare.ts`); full demo opens in a native `<dialog>` (`src/lib/demo.ts`). Tokens in `src/styles/tokens.css` mirror `DESIGN.md`. `public/_headers` carries nosniff, the referrer and permissions policies, HSTS, and `Content-Security-Policy: frame-ancestors 'none'`; add a fuller CSP only when the inline scripts have hashes. The dev server binds 0.0.0.0:4321 (`bun run dev`), so it is reachable on the LAN; `dev.ts.jlai.ca` is an allowed host but resolves to 192.168.20.44, not this container (192.168.20.104), so check `curl -s -o /dev/null -w '%{http_code}' http://$(hostname -I | awk '{print $1}'):4321/` before telling the user a URL. `PUBLIC_POSTHOG_KEY`, `PUBLIC_POSTHOG_HOST` and `PUBLIC_CF_BEACON_TOKEN` are format-validated in `src/lib/consent.ts` before they reach an inline script or selector. Assets come from `tools/site-assets.sh`. `/guide` is a static page at `site/src/pages/guide.astro`; its screenshots live in `site/src/assets/how-to/`, with the PS5 IP redacted in `capture-ready.png`. The footer source link is an inline GitHub mark plus a `GitHub` label. Site download CTAs point at the latest stable release (`https://github.com/jlai403/lapcraft/releases/latest`), with `All releases` as the secondary link. Analytics on the site is PostHog in cookieless mode plus the Cloudflare beacon; there is no GTM, GA4, or consent banner.
 - The walkthrough pins its phone stage beside the copy on desktop and in the top `46vh` on mobile (`order: -1`, `position: sticky`, copy scrolls underneath). `showcase.ts` moves the IntersectionObserver band to the lower half at `max-width: 900px` and activates the step with the highest `intersectionRatio`, rebuilding the observer when the breakpoint flips. The compare step turns the phone 90deg and counter-rotates the shot so the app stays upright; mobile inline figures are the no-JS and reduced-motion fallback only.
@@ -59,6 +59,35 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
   offset (`0.019` = 19 ms) that pulls the trim start onto the line when the HUD timer is counting.
   `LapClock.forLapStart` and `core/clip/SyncOffset`. The sync footer reads `Clip current / end`
   plus a second `Lap` row.
+- Auto-sync reads the replay HUD lap timer. `app/replay/HudTimerReader` decodes about 20 frames at
+  the source resolution capped at 1920x1080 (`METADATA_KEY_VIDEO_WIDTH/HEIGHT`), because downscaling a
+  1080p capture to 720p destroys the millisecond strokes. `core/hud/HudGlyphReader` crops the fixed
+  timer band, calibrates the timer box and the eight `M:SS.mmm` x-slots from up to six frames (median
+  across candidates, so one bad HUD row or split digit cannot win), reuses those slots for every
+  probe, and normalizes each glyph to 40x48 from mask-based ink bounds before scoring against a
+  192-glyph atlas (`core/src/main/resources/hud/atlas.bin`). The 20 probes are spread over four
+  strata of the lap window, so the lead-in and the tail after the line never waste a probe.
+  `core/clip/HudSync.vote` drops reads outside the plausible start window and reads whose timer
+  stalled, then takes the densest cluster of implied starts and averages the middle 80%. After the
+  first vote, `HudTimerReader` re-reads each probe within ±30 ms of the predicted timer and votes
+  again, which tightens the start and removes single-digit misses; the sync screen reports the
+  agreement of that second vote. It runs when the sync screen finishes
+  loading; pressing `Use this frame` or typing an offset cancels it and keeps the manual value. The
+  fallback start stays `duration - lapSpan`; if calibration fails, the reader falls back to per-frame
+  segmentation. The atlas is `HUD2` with a pipeline version (`HudGlyphs.PIPELINE_VERSION`) and refuses
+  to load a mismatch. Python is the reference for band, mask, cells and normalization: cell
+  normalization uses Pillow's BILINEAR (triangle prefilter, horizontal pass first) and
+  `HudGlyphReader.resizeAntialias` mirrors it, so the app resamples exactly like the atlas build.
+  The 720p `seed-laps.zip` is HEVC at ~0.9 Mbps and understates accuracy badly; real screenshare
+  captures are 1080p and read cleanly, so use a real clip when judging the reader. The 1080p
+  regression fixture is `core/src/test/resources/hud1080`: band-only frames pasted onto a neutral
+  1920x1080 canvas (the timer band is all the reader uses, and the driver name is outside it), read by
+  `HudGlyphReaderTest` at full resolution. Regenerate it from a clean screenshare clip, not the seed.
+  Rebuild the atlas with `tools/hud/hud-glyphs.sh --build --export-atlas ...`; validate on the
+  held-out lap with `--e2e` (random probe sets, start-recovery pass rate). `--export-frames` writes the
+  core test frames, and `--export-conformance` writes `conformance.json` (band size, ink, box, cell
+  boxes, placement, 8x8 block means) that `HudGlyphReaderTest` asserts, so harness/app drift fails
+  loudly instead of hiding behind the vote.
 - Library is a flat feed: no cards/radii, `Hairline` dividers, `RowPressed` for pressed rows. The feed
   groups by event by default; a pinned view button (`library-view`) toggles grouping by track, persisted
   in `SettingsStore.libraryGrouping`. Track mode has no past-events fold and shows the event label on

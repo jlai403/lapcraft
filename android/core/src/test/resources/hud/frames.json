@@ -1,0 +1,82 @@
+[
+  {
+    "file": "frame_15317.jpg",
+    "clipMs": 15317,
+    "timerMs": 14503,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_22383.jpg",
+    "clipMs": 22383,
+    "timerMs": 21564,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_30333.jpg",
+    "clipMs": 30333,
+    "timerMs": 29507,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_37350.jpg",
+    "clipMs": 37350,
+    "timerMs": 36517,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_45333.jpg",
+    "clipMs": 45333,
+    "timerMs": 44494,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_52350.jpg",
+    "clipMs": 52350,
+    "timerMs": 51504,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_60350.jpg",
+    "clipMs": 60350,
+    "timerMs": 59497,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_67367.jpg",
+    "clipMs": 67367,
+    "timerMs": 66508,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_75367.jpg",
+    "clipMs": 75367,
+    "timerMs": 74501,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  },
+  {
+    "file": "frame_82367.jpg",
+    "clipMs": 82367,
+    "timerMs": 81495,
+    "lapTimeMs": 96131,
+    "spanMs": 96215,
+    "leadInMs": 801
+  }
+]
