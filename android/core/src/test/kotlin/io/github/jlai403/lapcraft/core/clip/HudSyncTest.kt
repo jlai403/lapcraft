@@ -86,6 +86,34 @@ class HudSyncTest {
     }
 
     @Test
+    fun `vote drops reads outside the start prior`() {
+        val startMs = 801L
+        val fracs = listOf(0.3, 0.5, 0.7, 0.9)
+        val good = fracs.map { p ->
+            val clipMs = startMs + (spanMs * p).roundToLong()
+            HudRead(clipMs, truth(clipMs, startMs))
+        }
+        // A wrong seconds digit implies a start two seconds late; enough of
+        // these would win the vote without the prior.
+        val bad = (fracs + listOf(0.4, 0.6)).map { p ->
+            val clipMs = startMs + (spanMs * p).roundToLong()
+            HudRead(clipMs, truth(clipMs, startMs) - 2_000)
+        }
+        val without = HudSync.vote(good + bad, lapTimeMs, spanMs)
+        assertNotNull(without)
+        assertTrue(
+            abs(without!!.startMs - (startMs + 2_000)) < 80,
+            "expected the bad cluster to win without the prior, got ${without.startMs}",
+        )
+        val withPrior = HudSync.vote(good + bad, lapTimeMs, spanMs, startMaxMs = 1_200.0)
+        assertNotNull(withPrior)
+        assertTrue(
+            abs(withPrior!!.startMs - startMs) <= 25,
+            "start ${withPrior.startMs} expected $startMs",
+        )
+    }
+
+    @Test
     fun `vote rejects too few reads`() {
         val reads = listOf(HudRead(1000, 500), HudRead(2000, 1500))
         assertNull(HudSync.vote(reads, lapTimeMs, spanMs))

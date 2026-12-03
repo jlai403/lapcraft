@@ -1296,8 +1296,14 @@ def frozen_end_check(seed_zip: str, templates_dir: str) -> int:
 
 
 def _bounded_read(table, lap: LapMeta, clip_ms: float, start_max_ms: float,
-                  slack_ms: float = 500.0) -> tuple[int, float]:
-    """Read the timer within the plausible window for a start in [0, start_max]."""
+                  slack_ms: float = 500.0, alt_gap_ms: int = 20
+                  ) -> tuple[int, float, float]:
+    """Read the timer within the plausible window for a start in [0, start_max].
+
+    Returns (timer_ms, score, margin). The margin is the best score minus the
+    best score at least `alt_gap_ms` away, so an ambiguous digit shows up as a
+    small margin instead of a confident-looking read.
+    """
     ratio = lap.lap_time_ms / lap.span_ms
     lo = max(0, int((clip_ms - start_max_ms) * ratio) - int(slack_ms))
     hi = min(lap.lap_time_ms, int(clip_ms * ratio) + int(slack_ms))
@@ -1313,7 +1319,15 @@ def _bounded_read(table, lap: LapMeta, clip_ms: float, start_max_ms: float,
         sc = _hypothesis_score_text(format_timer(ms), table)
         if sc > best_sc:
             best_sc, best_ms = sc, ms
-    return best_ms, best_sc
+    best_alt = -1e9
+    for ms in range(lo, hi + 1, 5):
+        if abs(ms - best_ms) <= alt_gap_ms:
+            continue
+        sc = _hypothesis_score_text(format_timer(ms), table)
+        if sc > best_alt:
+            best_alt = sc
+    margin = best_sc - best_alt if best_alt > -1e8 else 0.0
+    return best_ms, best_sc, margin
 
 
 def _fit_reads(reads: list[tuple[float, int]], lap_time_ms: int, span_ms: float):
@@ -1335,12 +1349,38 @@ def _implied_start(clip_ms: float, timer_ms: int, lap: LapMeta) -> float:
     return clip_ms - timer_ms * lap.span_ms / lap.lap_time_ms
 
 
-def _vote_start(reads: list[tuple[float, int]], lap: LapMeta, bin_ms: float = 5.0,
-                tol_ms: float = 40.0) -> dict | None:
-    """Consensus on start using the known slope. Returns fit dict or None."""
+def _vote_start(reads: list[tuple[float, int, float]], lap: LapMeta, bin_ms: float = 5.0,
+                tol_ms: float = 40.0, start_min_ms: float = -1000.0,
+                start_max_ms: float | None = None,
+                min_margin: float | None = None,
+                drop_stalled: bool = True) -> dict | None:
+    """Consensus on start using the known slope. Returns fit dict or None.
+
+    Reads are (clip_ms, timer_ms, margin). Reads outside the plausible start
+    window, below the margin floor, or stalled at the same timer value are
+    dropped before clustering.
+    """
+    if min_margin is not None:
+        reads = [r for r in reads if r[2] >= min_margin]
+    ordered = sorted(reads, key=lambda r: r[0])
+    kept = []
+    ratio = lap.lap_time_ms / lap.span_ms
+    if drop_stalled:
+        for r in ordered:
+            if kept:
+                pc, pt, _ = kept[-1]
+                if (r[0] - pc) * ratio > 100.0 and abs(r[1] - pt) < 10:
+                    continue
+            kept.append(r)
+    else:
+        kept = ordered
+    reads = kept
+    if start_max_ms is not None:
+        reads = [r for r in reads
+                 if start_min_ms <= _implied_start(r[0], r[1], lap) <= start_max_ms]
     if len(reads) < 3:
         return None
-    starts = np.array([_implied_start(c, t, lap) for c, t in reads], dtype=np.float64)
+    starts = np.array([_implied_start(c, t, lap) for c, t, _ in reads], dtype=np.float64)
     lo, hi = float(starts.min()), float(starts.max())
     best_mask = None
     best_count = -1
@@ -1367,8 +1407,8 @@ def _vote_start(reads: list[tuple[float, int]], lap: LapMeta, bin_ms: float = 5.
         s = in_starts
     start = float(s.mean())
     ratio = lap.lap_time_ms / lap.span_ms
-    xs = np.array([c for c, _ in reads])
-    ys = np.array([t for _, t in reads], dtype=np.float64)
+    xs = np.array([c for c, _, _ in reads])
+    ys = np.array([t for _, t, _ in reads], dtype=np.float64)
     resid = ys - (xs - start) * ratio
     rms = float(np.sqrt((resid[best_mask] ** 2).mean()))
     return {
@@ -1418,8 +1458,8 @@ def _read_pool(lap: LapMeta, templates, td: str, pool: int,
             continue
         idxs = list(range(len(prep.cells)))
         table = _score_table(prep, idxs, templates)
-        read_ms, sc = _bounded_read(table, lap, clip_actual, start_max_ms)
-        reads.append((clip_actual, read_ms, sc, truth_timer_ms(lap, clip_actual)))
+        read_ms, sc, margin = _bounded_read(table, lap, clip_actual, start_max_ms)
+        reads.append((clip_actual, read_ms, sc, margin, truth_timer_ms(lap, clip_actual)))
     return reads
 
 
@@ -1439,20 +1479,23 @@ def e2e_check(seed_zip: str, templates_dir: str, pool: int = 80, probes: int = 7
               f'leadIn={lap.lead_in_ms}ms pool={pool} probes={probes} trials={trials}')
         raw = _read_pool(lap, templates, td, pool, cache_dir=cache_dir)
         if show_reads:
-            for clip, read_ms, sc, truth_ms in raw:
+            for clip, read_ms, sc, margin, truth_ms in raw:
                 err = read_ms - truth_ms
                 print(f'  clip={clip:8.1f} truth={format_timer(truth_ms)} '
-                      f'read={format_timer(read_ms)} err={err:+6d}ms score={sc:.3f}')
+                      f'read={format_timer(read_ms)} err={err:+6d}ms score={sc:.3f} '
+                      f'margin={margin:.3f}')
         if len(raw) < probes:
             print(f'FAIL: only {len(raw)} readable frames')
             return 1
 
-        reads = [(c, t) for c, t, _, _ in raw]
+        reads = [(c, t, m) for c, t, _, m, _ in raw]
         frame_ms = 1000.0 / lap.fps
-        good = sum(1 for _, t, _, truth in raw if abs(t - truth) <= 1.5 * frame_ms)
+        clip_dur_ms = lap.frame_count * 1000.0 / lap.fps
+        start_max_ms = max(1200.0, clip_dur_ms - lap.span_ms + 600.0)
+        good = sum(1 for _, t, _, _, truth in raw if abs(t - truth) <= 1.5 * frame_ms)
         print(f'per-frame accuracy: {good}/{len(raw)} within 1.5 frames ({100.0*good/len(raw):.1f}%)')
 
-        fit = _vote_start(reads, lap)
+        fit = _vote_start(reads, lap, start_max_ms=start_max_ms)
         if fit is None:
             print('FAIL: full-pool vote found no consensus')
             return 1
@@ -1470,7 +1513,7 @@ def e2e_check(seed_zip: str, templates_dir: str, pool: int = 80, probes: int = 7
             errs = []
             for _ in range(trials):
                 subset = rng.sample(reads, n)
-                f = _vote_start(subset, lap)
+                f = _vote_start(subset, lap, start_max_ms=start_max_ms)
                 if f is None:
                     errs.append(1e9)
                     continue

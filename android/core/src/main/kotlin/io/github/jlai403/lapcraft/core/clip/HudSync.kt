@@ -4,7 +4,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 
-data class HudRead(val clipMs: Long, val timerMs: Int)
+data class HudRead(val clipMs: Long, val timerMs: Int, val margin: Float = 0f)
 
 data class HudFit(
     val startMs: Long,
@@ -71,6 +71,11 @@ object HudSync {
      * Consensus on the lap start. The slope is known (lapTimeMs / spanMs), so
      * each read implies a start. Pick the densest cluster and average its
      * middle 80% so a few bad reads cannot drag the answer.
+     *
+     * Reads outside `[startMinMs, startMaxMs]` are dropped first, so a frozen
+     * capture segment (which implies a start seconds late) cannot win the vote.
+     * A read whose timer did not advance while the clip did is treated as
+     * stalled and dropped too.
      */
     fun vote(
         reads: List<HudRead>,
@@ -78,11 +83,42 @@ object HudSync {
         spanMs: Int,
         toleranceMs: Double = 40.0,
         stepMs: Double = 5.0,
+        startMinMs: Double = -1_000.0,
+        startMaxMs: Double? = null,
+        minMargin: Float? = null,
+        dropStalled: Boolean = true,
     ): HudVote? {
-        if (reads.size < 3 || lapTimeMs <= 0 || spanMs <= 0) return null
+        if (lapTimeMs <= 0 || spanMs <= 0) return null
         val ratio = lapTimeMs.toDouble() / spanMs.toDouble()
-        val starts = DoubleArray(reads.size) {
-            reads[it].clipMs - reads[it].timerMs * spanMs.toDouble() / lapTimeMs
+        var list = reads
+        if (minMargin != null) list = list.filter { it.margin >= minMargin }
+        val ordered = list.sortedBy { it.clipMs }
+        if (dropStalled) {
+            val kept = ArrayList<HudRead>(ordered.size)
+            for (r in ordered) {
+                val prev = kept.lastOrNull()
+                if (prev != null &&
+                    (r.clipMs - prev.clipMs) * ratio > 100.0 &&
+                    abs(r.timerMs - prev.timerMs) < 10
+                ) {
+                    continue
+                }
+                kept.add(r)
+            }
+            list = kept
+        } else {
+            list = ordered
+        }
+        if (startMaxMs != null) {
+            list = list.filter {
+                val s = it.clipMs - it.timerMs * spanMs.toDouble() / lapTimeMs
+                s >= startMinMs && s <= startMaxMs
+            }
+        }
+        if (list.size < 3) return null
+
+        val starts = DoubleArray(list.size) {
+            list[it].clipMs - list[it].timerMs * spanMs.toDouble() / lapTimeMs
         }
         val lo = starts.min()
         val hi = starts.max()
@@ -91,7 +127,7 @@ object HudSync {
         var bestSpread = Double.MAX_VALUE
         var center = lo
         while (center <= hi) {
-            val mask = BooleanArray(reads.size) { abs(starts[it] - center) <= toleranceMs }
+            val mask = BooleanArray(starts.size) { abs(starts[it] - center) <= toleranceMs }
             val count = mask.count { it }
             var spread = Double.MAX_VALUE
             if (count > 0) {
@@ -122,14 +158,14 @@ object HudSync {
 
         var sse = 0.0
         var n = 0
-        for (i in reads.indices) {
+        for (i in list.indices) {
             if (!mask[i]) continue
-            val pred = (reads[i].clipMs - start) * ratio
-            val err = reads[i].timerMs - pred
+            val pred = (list[i].clipMs - start) * ratio
+            val err = list[i].timerMs - pred
             sse += err * err
             n++
         }
         val rms = if (n > 0) sqrt(sse / n) else Double.MAX_VALUE
-        return HudVote(kotlin.math.round(start).toLong(), bestCount, reads.size, rms, ratio)
+        return HudVote(kotlin.math.round(start).toLong(), bestCount, list.size, rms, ratio)
     }
 }

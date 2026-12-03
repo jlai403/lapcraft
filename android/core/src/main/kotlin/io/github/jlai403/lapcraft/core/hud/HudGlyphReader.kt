@@ -32,6 +32,7 @@ object HudGlyphReader {
     data class Calibration(val box: Box, val slots: List<Box>)
 
     const val SLOT_MARGIN = 3
+    const val ALT_GAP_MS = 20
 
     data class Placement(
         val minX: Int, val minY: Int, val maxX: Int, val maxY: Int,
@@ -52,7 +53,7 @@ object HudGlyphReader {
         val placements: List<Placement>,
     )
 
-    data class Read(val timerMs: Int, val score: Float)
+    data class Read(val timerMs: Int, val score: Float, val margin: Float = 0f)
 
     /**
      * Upscales the frame, builds the glyph mask and diff, finds the timer box
@@ -171,10 +172,38 @@ object HudGlyphReader {
         if (hi < lo) return null
 
         val table = scoreTable(prep, glyphs)
-        var bestMs = lo
+        return scan(table, glyphs, lo, hi)
+    }
+
+    /**
+     * Re-reads inside `centerMs +/- slackMs`. Used by the second pass after the
+     * first vote, where the timer is known to within a frame.
+     */
+    fun readNear(
+        prep: Prepared,
+        glyphs: HudGlyphs,
+        centerMs: Int,
+        slackMs: Int = 30,
+    ): Read? {
+        if (prep.cellImgs.size != TIMER_CELLS) return null
+        if (glyphs.cellWidth != CELL_W || glyphs.cellHeight != CELL_H) return null
+        val table = scoreTable(prep, glyphs)
+        val lo = max(0, centerMs - slackMs)
+        val hi = centerMs + slackMs
+        return scan(table, glyphs, lo, hi)
+    }
+
+    private fun scan(
+        table: Array<FloatArray>,
+        glyphs: HudGlyphs,
+        loMs: Int,
+        hiMs: Int,
+    ): Read? {
+        if (hiMs < loMs) return null
+        var bestMs = loMs
         var bestScore = -1e9f
-        var ms = lo
-        while (ms <= hi) {
+        var ms = loMs
+        while (ms <= hiMs) {
             val s = scoreText(formatTimer(ms), table, glyphs)
             if (s > bestScore) {
                 bestScore = s
@@ -183,14 +212,24 @@ object HudGlyphReader {
             ms += 5
         }
         val center = bestMs
-        for (m in max(0, center - 5)..min(lapTimeMs, center + 5)) {
+        for (m in max(loMs, center - 5)..min(hiMs, center + 5)) {
             val s = scoreText(formatTimer(m), table, glyphs)
             if (s > bestScore) {
                 bestScore = s
                 bestMs = m
             }
         }
-        return Read(bestMs, bestScore)
+        var bestAlt = -1e9f
+        ms = loMs
+        while (ms <= hiMs) {
+            if (abs(ms - bestMs) > ALT_GAP_MS) {
+                val s = scoreText(formatTimer(ms), table, glyphs)
+                if (s > bestAlt) bestAlt = s
+            }
+            ms += 5
+        }
+        val margin = if (bestAlt > -1e8f) bestScore - bestAlt else 0f
+        return Read(bestMs, bestScore, margin)
     }
 
     /** Mean of each [B]*[B] block of a normalized cell, for conformance checks. */

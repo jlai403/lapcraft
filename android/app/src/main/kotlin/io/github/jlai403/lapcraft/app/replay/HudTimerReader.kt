@@ -12,6 +12,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -35,6 +36,8 @@ object HudTimerReader {
     const val FALLBACK_HEIGHT = 720
     const val PROBES = 20
     const val CALIBRATION_FRAMES = 6
+    const val VERIFY_SLACK_MS = 30
+    const val VERIFY_KEEP_MS = 10
 
     private val atlas: HudGlyphs by lazy {
         val stream = HudGlyphs::class.java.getResourceAsStream("/hud/atlas.bin")
@@ -60,6 +63,7 @@ object HudTimerReader {
             val calibration = calibrate(retriever, size, clipDurationMs)
             var box: HudGlyphReader.Box? = calibration?.box
             val reads = ArrayList<HudRead>(probes)
+            val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(probes)
             val total = probes.coerceAtLeast(1)
             for (i in 0 until total) {
                 currentCoroutineContext().ensureActive()
@@ -79,12 +83,33 @@ object HudTimerReader {
                 val read = HudGlyphReader.read(
                     prep, glyphs, lapTimeMs, spanMs, clipMs, startMax,
                 ) ?: continue
-                reads.add(HudRead(clipMs, read.timerMs))
+                reads.add(HudRead(clipMs, read.timerMs, read.margin))
+                prepared.add(clipMs to prep)
                 onProgress(i + 1, total)
             }
             if (reads.size < 3) return@withContext null
-            val vote = HudSync.vote(reads, lapTimeMs, spanMs) ?: return@withContext null
+            var vote = HudSync.vote(
+                reads, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
+            ) ?: return@withContext null
             if (vote.inliers < 3) return@withContext null
+
+            // Second pass: the first vote places the timer within a frame, so
+            // re-read each probe in a narrow window and vote again.
+            val ratio = lapTimeMs.toDouble() / spanMs
+            val refined = ArrayList<HudRead>(prepared.size)
+            for ((clip, prep) in prepared) {
+                val center = ((clip - vote.startMs) * ratio).roundToInt()
+                val r = HudGlyphReader.readNear(prep, glyphs, center, VERIFY_SLACK_MS) ?: continue
+                if (abs(r.timerMs - center) <= VERIFY_KEEP_MS) {
+                    refined.add(HudRead(clip, r.timerMs, r.margin))
+                }
+            }
+            if (refined.size >= 3) {
+                val second = HudSync.vote(
+                    refined, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
+                )
+                if (second != null && second.inliers >= 3) vote = second
+            }
             if (vote.startMs < 0 || vote.startMs > clipDurationMs - spanMs + 2_000L) {
                 return@withContext null
             }

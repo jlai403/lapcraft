@@ -228,6 +228,29 @@ class HudGlyphReaderTest {
     }
 
     @Test
+    fun `readNear recovers the exact timer`() {
+        val glyphs = atlas()
+        val text = HudGlyphReader::class.java.getResourceAsStream("/hud/frames.json")
+            ?: error("missing /hud/frames.json")
+        val fixtures = Json.decodeFromString<List<FrameFixture>>(text.bufferedReader().readText())
+        assertTrue(fixtures.isNotEmpty())
+        val f = fixtures.first()
+        val image = ImageIO.read(
+            HudGlyphReader::class.java.getResourceAsStream("/hud/${f.file}")
+                ?: error("missing ${f.file}"),
+        )
+        val gray = gray(image)
+        val prep = HudGlyphReader.prepare(gray, image.width, image.height)
+        assertNotNull(prep, "could not prepare ${f.file}")
+        val read = HudGlyphReader.readNear(prep!!, glyphs, f.timerMs, slackMs = 30)
+        assertNotNull(read, "could not verify ${f.file}")
+        assertTrue(
+            abs(read!!.timerMs - f.timerMs) <= 40,
+            "narrow read ${read.timerMs} vs ${f.timerMs}",
+        )
+    }
+
+    @Test
     fun `reads real frames and recovers the lap start`() {
         val glyphs = atlas()
         val text = HudGlyphReader::class.java.getResourceAsStream("/hud/frames.json")
