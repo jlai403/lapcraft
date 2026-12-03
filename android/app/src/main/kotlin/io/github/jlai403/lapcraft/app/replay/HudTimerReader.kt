@@ -19,7 +19,7 @@ import kotlin.math.roundToLong
 data class HudSyncResult(
     val startMs: Long,
     val inliers: Int,
-    val reads: Int,
+    val total: Int,
 )
 
 /**
@@ -36,6 +36,7 @@ object HudTimerReader {
     const val FALLBACK_HEIGHT = 720
     const val PROBES = 20
     const val CALIBRATION_FRAMES = 6
+    const val STRATA = 4
     const val VERIFY_SLACK_MS = 30
     const val VERIFY_KEEP_MS = 10
 
@@ -65,11 +66,9 @@ object HudTimerReader {
             val reads = ArrayList<HudRead>(probes)
             val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(probes)
             val total = probes.coerceAtLeast(1)
-            for (i in 0 until total) {
+            val positions = probePositions(clipDurationMs, spanMs, total)
+            for ((index, clipMs) in positions.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                val frac = 0.08 + 0.84 * i / (total - 1).coerceAtLeast(1)
-                val clipMs = (frac * clipDurationMs).roundToLong()
-                    .coerceIn(0L, (clipDurationMs - 1).coerceAtLeast(0L))
                 val frame = frameGray(retriever, clipMs, size) ?: continue
                 val prep = if (calibration != null) {
                     HudGlyphReader.prepare(
@@ -85,7 +84,7 @@ object HudTimerReader {
                 ) ?: continue
                 reads.add(HudRead(clipMs, read.timerMs, read.margin))
                 prepared.add(clipMs to prep)
-                onProgress(i + 1, total)
+                onProgress(index + 1, total)
             }
             if (reads.size < 3) return@withContext null
             var vote = HudSync.vote(
@@ -113,7 +112,7 @@ object HudTimerReader {
             if (vote.startMs < 0 || vote.startMs > clipDurationMs - spanMs + 2_000L) {
                 return@withContext null
             }
-            HudSyncResult(vote.startMs, vote.inliers, reads.size)
+            HudSyncResult(vote.startMs, vote.inliers, vote.total)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -126,6 +125,29 @@ object HudTimerReader {
     private class Frame(val gray: IntArray, val width: Int, val height: Int)
 
     private data class FrameSize(val width: Int, val height: Int)
+
+    /**
+     * Probe positions spread over four strata of the lap window. The lead-in
+     * and the tail after the line never show a running timer, and spreading
+     * the probes keeps one frozen capture segment from taking the pool.
+     */
+    internal fun probePositions(clipDurationMs: Long, spanMs: Int, count: Int): List<Long> {
+        if (count <= 0) return emptyList()
+        val lapStart = maxOf(0L, clipDurationMs - spanMs)
+        val lapEnd = minOf(clipDurationMs, lapStart + spanMs)
+        val strata = minOf(STRATA, count)
+        val stratumMs = (lapEnd - lapStart).toDouble() / strata
+        val slots = (count + strata - 1) / strata
+        val out = ArrayList<Long>(count)
+        for (i in 0 until count) {
+            val stratum = i * strata / count
+            val within = i % slots.coerceAtLeast(1)
+            val frac = if (slots <= 1) 0.5 else 0.1 + 0.8 * within / (slots - 1)
+            val ms = lapStart + (stratum + frac) * stratumMs
+            out.add(ms.roundToLong().coerceIn(0L, (clipDurationMs - 1).coerceAtLeast(0L)))
+        }
+        return out
+    }
 
     private fun readSize(retriever: MediaMetadataRetriever): FrameSize {
         val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)

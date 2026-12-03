@@ -65,11 +65,13 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
   timer band, calibrates the timer box and the eight `M:SS.mmm` x-slots from up to six frames (median
   across candidates, so one bad HUD row or split digit cannot win), reuses those slots for every
   probe, and normalizes each glyph to 40x48 from mask-based ink bounds before scoring against a
-  192-glyph atlas (`core/src/main/resources/hud/atlas.bin`). `core/clip/HudSync.vote` drops reads
-  outside the plausible start window and reads whose timer stalled, then takes the densest cluster of
-  implied starts and averages the middle 80%. After the first vote, `HudTimerReader` re-reads each
-  probe within ±30 ms of the predicted timer and votes again, which tightens the start and removes
-  single-digit misses. It runs when the sync screen finishes
+  192-glyph atlas (`core/src/main/resources/hud/atlas.bin`). The 20 probes are spread over four
+  strata of the lap window, so the lead-in and the tail after the line never waste a probe.
+  `core/clip/HudSync.vote` drops reads outside the plausible start window and reads whose timer
+  stalled, then takes the densest cluster of implied starts and averages the middle 80%. After the
+  first vote, `HudTimerReader` re-reads each probe within ±30 ms of the predicted timer and votes
+  again, which tightens the start and removes single-digit misses; the sync screen reports the
+  agreement of that second vote. It runs when the sync screen finishes
   loading; pressing `Use this frame` or typing an offset cancels it and keeps the manual value. The
   fallback start stays `duration - lapSpan`; if calibration fails, the reader falls back to per-frame
   segmentation. The atlas is `HUD2` with a pipeline version (`HudGlyphs.PIPELINE_VERSION`) and refuses

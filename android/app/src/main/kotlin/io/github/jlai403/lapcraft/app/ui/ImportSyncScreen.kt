@@ -568,8 +568,13 @@ fun ImportSyncScreen(
                         )
                     }
                     autoSyncResult?.let { result ->
+                        val agreed = if (result.inliers >= result.total) {
+                            "All ${result.total} frames agreed."
+                        } else {
+                            "${result.inliers} of ${result.total} frames agreed."
+                        }
                         Text(
-                            "Read from the HUD timer. ${result.inliers} of ${result.reads} frames agreed.",
+                            "Lap start read from the HUD timer. $agreed",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
