@@ -135,4 +135,52 @@ class HudSyncTest {
         fit!!
         assertTrue(abs(fit.startMs - startMs) <= 17, "start ${fit.startMs} expected $startMs")
     }
+
+    @Test
+    fun `keyframe probes pick the nearest keyframe in the lap window`() {
+        val keyframes = (0..60).map { it * 2_000L }
+        val positions = listOf(10_100L, 33_400L, 52_900L, 88_800L)
+        val probes = HudSync.keyframeProbes(positions, keyframes, 10_000L, 110_000L)
+        assertEquals(listOf(10_000L, 34_000L, 52_000L, 88_000L), probes)
+    }
+
+    @Test
+    fun `keyframe probes drop duplicate picks and stay sorted`() {
+        val keyframes = (0..60).map { it * 2_000L }
+        val positions = listOf(50_200L, 30_100L, 10_100L, 10_200L)
+        val probes = HudSync.keyframeProbes(positions, keyframes, 10_000L, 110_000L)
+        assertEquals(listOf(10_000L, 30_000L, 50_000L), probes)
+    }
+
+    @Test
+    fun `keyframe probes need three keyframes inside the window`() {
+        val keyframes = listOf(0L, 2_000L, 4_000L, 120_000L)
+        assertTrue(
+            HudSync.keyframeProbes(listOf(10_000L, 20_000L, 30_000L), keyframes, 10_000L, 110_000L)
+                .isEmpty(),
+        )
+    }
+
+    @Test
+    fun `keyframe probes are empty without keyframe times`() {
+        assertTrue(
+            HudSync.keyframeProbes(listOf(10_000L, 20_000L, 30_000L), emptyList(), 0L, 90_000L).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `vote recovers start from keyframe-only clip times`() {
+        val startMs = 2_930L
+        val keyframes = (1..31).map { it * 2_000L }
+        val positions = HudSync.keyframeProbes(
+            (0 until 20).map { p -> startMs + spanMs * p / 20 },
+            keyframes,
+            0L,
+            120_000L,
+        )
+        val reads = positions.map { HudRead(it, truth(it, startMs)) }
+        val vote = HudSync.vote(reads, lapTimeMs, spanMs, startMaxMs = 3_000.0)
+        assertNotNull(vote)
+        assertTrue(abs(vote!!.startMs - startMs) <= 25, "start ${vote.startMs} expected $startMs")
+    }
 }

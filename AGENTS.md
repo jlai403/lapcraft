@@ -59,25 +59,37 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
   offset (`0.019` = 19 ms) that pulls the trim start onto the line when the HUD timer is counting.
   `LapClock.forLapStart` and `core/clip/SyncOffset`. The sync footer reads `Clip current / end`
   plus a second `Lap` row.
-- Auto-sync reads the replay HUD lap timer. `app/replay/HudTimerReader` decodes about 20 frames at
-  the source resolution capped at 1920x1080 (`METADATA_KEY_VIDEO_WIDTH/HEIGHT`), because downscaling a
-  1080p capture to 720p destroys the millisecond strokes. `core/hud/HudGlyphReader` crops the fixed
-  timer band, calibrates the timer box and the eight `M:SS.mmm` x-slots from up to six frames (median
-  across candidates, so one bad HUD row or split digit cannot win), reuses those slots for every
-  probe, and normalizes each glyph to 40x48 from mask-based ink bounds before scoring against a
-  192-glyph atlas (`core/src/main/resources/hud/atlas.bin`). The 20 probes are spread over four
-  strata of the lap window, so the lead-in and the tail after the line never waste a probe.
-  `core/clip/HudSync.vote` drops reads outside the plausible start window and reads whose timer
-  stalled, then takes the densest cluster of implied starts and averages the middle 80%. After the
-  first vote, `HudTimerReader` re-reads each probe within ±30 ms of the predicted timer and votes
-  again, which tightens the start and removes single-digit misses; the sync screen reports the
-  agreement of that second vote. It runs when the sync screen finishes
-  loading; pressing `Use this frame` or typing an offset cancels it and keeps the manual value. The
-  fallback start stays `duration - lapSpan`; if calibration fails, the reader falls back to per-frame
-  segmentation. The atlas is `HUD2` with a pipeline version (`HudGlyphs.PIPELINE_VERSION`) and refuses
-  to load a mismatch. Python is the reference for band, mask, cells and normalization: cell
-  normalization uses Pillow's BILINEAR (triangle prefilter, horizontal pass first) and
-  `HudGlyphReader.resizeAntialias` mirrors it, so the app resamples exactly like the atlas build.
+- Auto-sync reads the replay HUD lap timer. It **always runs** when a replay is attached:
+  `ImportSyncScreen` holds one `AutoSync` state (`Reading`/`Hud`/`Failed`/`Manual`) started inside the
+  source-resolution effect, so picking a different file restarts it and nothing the user taps cancels
+  it. While `Reading`, the offset field, `Use this frame` and `Save clip` are disabled and a loader row
+  under the player shows progress. A failed read leaves **no** lap start at all (there is no
+  `duration - lapSpan` guess any more), shows `Auto-sync could not read the lap timer. Set the first
+  frame by hand.`, and keeps Save disabled until the user picks a frame; `Use this frame` then reads
+  `Lap start set by you.`. Probes snap to keyframes (`readKeyframeTimes` in
+  `app/replay/ClipFrameTimes.kt`; the nearest keyframe inside the lap window, deduped) and decode with
+  `OPTION_CLOSEST_SYNC`, using the extractor's keyframe PTS as the clip time, so 20 probes cost about 20
+  frame decodes instead of one GOP each (~1800 on a 2 s GOP). A window with fewer than three keyframes
+  falls back to exact frames. `app/replay/HudTimerReader` decodes at the source resolution capped at
+  1920x1080 (`METADATA_KEY_VIDEO_WIDTH/HEIGHT`), because downscaling a 1080p capture to 720p destroys
+  the millisecond strokes. `core/hud/HudGlyphReader` crops the fixed timer band, calibrates the timer box
+  and the eight `M:SS.mmm` x-slots from up to six frames (median across candidates, so one bad HUD row or
+  split digit cannot win), reuses those slots for every probe, and normalizes each glyph to 40x48 from
+  mask-based ink bounds before scoring against a 192-glyph atlas
+  (`core/src/main/resources/hud/atlas.bin`). The 20 probes are spread over four strata of the lap
+  window, so the lead-in and the tail after the line never waste a probe. `core/clip/HudSync.vote` drops
+  reads outside the plausible start window and reads whose timer stalled, then takes the densest cluster
+  of implied starts and averages the middle 80%. After the first vote, `HudTimerReader` re-reads each
+  probe within ±30 ms of the predicted timer and votes again, which tightens the start and removes
+  single-digit misses; the row reports the agreement of that second vote. If keyframe calibration finds
+  no candidates it retries exact frames; if calibration fails entirely, the reader falls back to
+  per-frame segmentation. `HudSyncResult` carries every probe read (clip ms, timer ms, glyph score,
+  margin); each run logs a one-line summary through `Diagnostics.log`, and a failed run offers
+  `Copy sync diagnostics`. The atlas is `HUD2` with a pipeline version
+  (`HudGlyphs.PIPELINE_VERSION`) and refuses to load a mismatch. Python is the reference for band,
+  mask, cells and normalization: cell normalization uses Pillow's BILINEAR (triangle prefilter,
+  horizontal pass first) and `HudGlyphReader.resizeAntialias` mirrors it, so the app resamples exactly
+  like the atlas build.
   The 720p `seed-laps.zip` is HEVC at ~0.9 Mbps and understates accuracy badly; real screenshare
   captures are 1080p and read cleanly, so use a real clip when judging the reader. The 1080p
   regression fixture is `core/src/test/resources/hud1080`: band-only frames pasted onto a neutral
