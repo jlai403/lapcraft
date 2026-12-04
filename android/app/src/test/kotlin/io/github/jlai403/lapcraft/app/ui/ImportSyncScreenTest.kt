@@ -3,6 +3,8 @@ package io.github.jlai403.lapcraft.app.ui
 import android.app.Application
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -195,6 +197,30 @@ class ImportSyncScreenTest {
         }
         compose.onNodeWithText("Change").assertExists()
         compose.onAllNodesWithText("Preset").fetchSemanticsNodes().isEmpty()
+    }
+
+    @Test
+    fun `failed auto sync leaves the lap start unset and save disabled`() {
+        SessionFixtures.install(context, SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true))
+
+        compose.setContent {
+            LapCraftTheme {
+                ImportSyncScreen(
+                    lapId = LapId("session-1"),
+                    sourceUri = null,
+                    onDone = {},
+                    onCancel = {},
+                )
+            }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Auto-sync could not read the lap timer. Set the first frame by hand.")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Not set").assertExists()
+        compose.onNodeWithText("Save clip").assertIsNotEnabled()
+        compose.onNodeWithText("Use this frame").assertIsEnabled()
     }
 
     private companion object {

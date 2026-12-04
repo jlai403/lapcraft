@@ -12,12 +12,7 @@ import java.io.File
 fun readFrameTimes(file: File): FrameTimeline? {
     val extractor = MediaExtractor()
     return try {
-        extractor.setDataSource(file.absolutePath)
-        var videoIndex = -1
-        for (i in 0 until extractor.trackCount) {
-            val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
-            if (mime.startsWith("video/")) { videoIndex = i; break }
-        }
+        val videoIndex = extractor.openVideoTrack(file)
         if (videoIndex < 0) return null
         extractor.selectTrack(videoIndex)
         val times = ArrayList<Long>()
@@ -33,4 +28,38 @@ fun readFrameTimes(file: File): FrameTimeline? {
     } finally {
         runCatching { extractor.release() }
     }
+}
+
+/** Video keyframe presentation times in milliseconds, from the sample table. */
+fun readKeyframeTimes(file: File): List<Long> {
+    val extractor = MediaExtractor()
+    return try {
+        val videoIndex = extractor.openVideoTrack(file)
+        if (videoIndex < 0) return emptyList()
+        extractor.selectTrack(videoIndex)
+        val times = ArrayList<Long>()
+        while (true) {
+            val time = extractor.sampleTime
+            if (time < 0) break
+            if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                times.add(time / 1_000)
+            }
+            if (!extractor.advance()) break
+        }
+        times
+    } catch (_: Exception) {
+        emptyList()
+    } finally {
+        runCatching { extractor.release() }
+    }
+}
+
+/** Points the extractor at [file] and returns the video track's index, or -1. */
+private fun MediaExtractor.openVideoTrack(file: File): Int {
+    setDataSource(file.absolutePath)
+    for (i in 0 until trackCount) {
+        val mime = getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+        if (mime.startsWith("video/")) return i
+    }
+    return -1
 }

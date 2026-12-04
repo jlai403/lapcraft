@@ -4,7 +4,12 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 
-data class HudRead(val clipMs: Long, val timerMs: Int, val margin: Float = 0f)
+data class HudRead(
+    val clipMs: Long,
+    val timerMs: Int,
+    val margin: Float = 0f,
+    val score: Float = 0f,
+)
 
 data class HudFit(
     val startMs: Long,
@@ -22,6 +27,30 @@ data class HudVote(
 )
 
 object HudSync {
+    /**
+     * Picks the keyframe nearest each probe position inside the lap window.
+     *
+     * A keyframe decode costs one frame instead of a whole GOP, and its presentation time is
+     * the same timeline the player and the trimmer use. Returns an empty list when the window
+     * holds fewer than [minProbes] keyframes, so the caller can fall back to exact frames.
+     */
+    fun keyframeProbes(
+        positionsMs: List<Long>,
+        keyframesMs: List<Long>,
+        lapStartMs: Long,
+        lapEndMs: Long,
+        minProbes: Int = 3,
+    ): List<Long> {
+        if (positionsMs.isEmpty() || keyframesMs.isEmpty() || lapStartMs > lapEndMs) return emptyList()
+        val inLap = keyframesMs.filter { it in lapStartMs..lapEndMs }
+        if (inLap.size < minProbes) return emptyList()
+        val picked = positionsMs
+            .mapNotNull { position -> inLap.minByOrNull { abs(it - position) } }
+            .distinct()
+            .sorted()
+        return if (picked.size >= minProbes) picked else emptyList()
+    }
+
     /**
      * Fit timer reads to a line: timer = a + b * clipMs.
      * Start is -a/b. Slope b should be lapTimeMs/spanMs (~0.999).

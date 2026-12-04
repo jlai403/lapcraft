@@ -20,6 +20,9 @@ data class HudSyncResult(
     val startMs: Long,
     val inliers: Int,
     val total: Int,
+    val rmsMs: Double = 0.0,
+    val reads: List<HudRead> = emptyList(),
+    val keyframes: Boolean = false,
 )
 
 /**
@@ -28,6 +31,11 @@ data class HudSyncResult(
  *
  * Frames are decoded at the source resolution (capped at 1080p): downscaling a
  * 1080p capture to 720p destroys the millisecond strokes.
+ *
+ * Probes land on keyframes and decode with `OPTION_CLOSEST_SYNC`, so a read
+ * costs one frame instead of a whole GOP. The extractor's keyframe timestamp is
+ * the clip time used in the vote. When the lap window holds too few keyframes,
+ * the reader falls back to exact frames on the old path.
  */
 object HudTimerReader {
     const val READ_MAX_WIDTH = 1920
@@ -39,6 +47,9 @@ object HudTimerReader {
     const val STRATA = 4
     const val VERIFY_SLACK_MS = 30
     const val VERIFY_KEEP_MS = 10
+
+    /** Land this far past a keyframe's timestamp so the retriever cannot snap back a GOP. */
+    private const val KEYFRAME_SLACK_MS = 2L
 
     private val atlas: HudGlyphs by lazy {
         val stream = HudGlyphs::class.java.getResourceAsStream("/hud/atlas.bin")
@@ -61,15 +72,22 @@ object HudTimerReader {
             val size = readSize(retriever)
             val startMax = maxOf(1_200L, clipDurationMs - spanMs + 600L)
             val glyphs = atlas
-            val calibration = calibrate(retriever, size, clipDurationMs)
+            val keyframes = readKeyframeTimes(file)
+            val calibration = calibrate(retriever, size, clipDurationMs, keyframes)
             var box: HudGlyphReader.Box? = calibration?.box
-            val reads = ArrayList<HudRead>(probes)
-            val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(probes)
             val total = probes.coerceAtLeast(1)
             val positions = probePositions(clipDurationMs, spanMs, total)
-            for ((index, clipMs) in positions.withIndex()) {
+            val lapStart = maxOf(0L, clipDurationMs - spanMs)
+            val onKeyframes = HudSync.keyframeProbes(
+                positions, keyframes, lapStart, lapStart + spanMs,
+            )
+            val points = onKeyframes.ifEmpty { positions }
+            val syncOnly = onKeyframes.isNotEmpty()
+            val reads = ArrayList<HudRead>(points.size)
+            val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(points.size)
+            for ((index, clipMs) in points.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                val frame = frameGray(retriever, clipMs, size) ?: continue
+                val frame = frameGray(retriever, clipMs, size, syncOnly) ?: continue
                 val prep = if (calibration != null) {
                     HudGlyphReader.prepare(
                         frame.gray, frame.width, frame.height,
@@ -82,11 +100,12 @@ object HudTimerReader {
                 val read = HudGlyphReader.read(
                     prep, glyphs, lapTimeMs, spanMs, clipMs, startMax,
                 ) ?: continue
-                reads.add(HudRead(clipMs, read.timerMs, read.margin))
+                reads.add(HudRead(clipMs, read.timerMs, read.margin, read.score))
                 prepared.add(clipMs to prep)
-                onProgress(index + 1, total)
+                onProgress(index + 1, points.size)
             }
             if (reads.size < 3) return@withContext null
+            var voteReads = reads
             var vote = HudSync.vote(
                 reads, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
             ) ?: return@withContext null
@@ -100,19 +119,22 @@ object HudTimerReader {
                 val center = ((clip - vote.startMs) * ratio).roundToInt()
                 val r = HudGlyphReader.readNear(prep, glyphs, center, VERIFY_SLACK_MS) ?: continue
                 if (abs(r.timerMs - center) <= VERIFY_KEEP_MS) {
-                    refined.add(HudRead(clip, r.timerMs, r.margin))
+                    refined.add(HudRead(clip, r.timerMs, r.margin, r.score))
                 }
             }
             if (refined.size >= 3) {
                 val second = HudSync.vote(
                     refined, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
                 )
-                if (second != null && second.inliers >= 3) vote = second
+                if (second != null && second.inliers >= 3) {
+                    vote = second
+                    voteReads = refined
+                }
             }
             if (vote.startMs < 0 || vote.startMs > clipDurationMs - spanMs + 2_000L) {
                 return@withContext null
             }
-            HudSyncResult(vote.startMs, vote.inliers, vote.total)
+            HudSyncResult(vote.startMs, vote.inliers, vote.total, vote.rmsMs, voteReads, syncOnly)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -166,22 +188,34 @@ object HudTimerReader {
      * Calibrates the timer box and the eight slots from several frames. A single
      * frame can pick the wrong HUD row or split a digit, so the median across
      * candidates is used.
+     *
+     * Calibration frames are keyframes when the clip has them, so the whole read
+     * stays at one decode per probe.
      */
     private fun calibrate(
         retriever: MediaMetadataRetriever,
         size: FrameSize,
         clipDurationMs: Long,
+        keyframes: List<Long>,
     ): HudGlyphReader.Calibration? {
-        val candidates = ArrayList<HudGlyphReader.Calibration>(CALIBRATION_FRAMES)
+        val syncOnly = keyframes.isNotEmpty()
+        val points = ArrayList<Long>(CALIBRATION_FRAMES)
         for (i in 0 until CALIBRATION_FRAMES) {
             val frac = 0.15 + 0.70 * i / (CALIBRATION_FRAMES - 1).coerceAtLeast(1)
-            val clipMs = (frac * clipDurationMs).roundToLong()
-                .coerceIn(0L, (clipDurationMs - 1).coerceAtLeast(0L))
-            val frame = frameGray(retriever, clipMs, size) ?: continue
+            val target = (frac * clipDurationMs).roundToLong()
+            val clipMs = if (syncOnly) keyframes.minByOrNull { abs(it - target) } else target
+            val clamped = clipMs?.coerceIn(0L, (clipDurationMs - 1).coerceAtLeast(0L))
+            if (clamped != null && clamped !in points) points.add(clamped)
+        }
+        val candidates = ArrayList<HudGlyphReader.Calibration>(points.size)
+        for (clipMs in points) {
+            val frame = frameGray(retriever, clipMs, size, syncOnly) ?: continue
             val cal = HudGlyphReader.calibrate(frame.gray, frame.width, frame.height) ?: continue
             candidates.add(cal)
         }
-        if (candidates.isEmpty()) return null
+        if (candidates.isEmpty()) {
+            return if (syncOnly) calibrate(retriever, size, clipDurationMs, emptyList()) else null
+        }
         if (candidates.size == 1) return candidates.first()
         val y0 = median(candidates.map { it.box.y0 })
         val y1 = median(candidates.map { it.box.y1 })
@@ -199,14 +233,20 @@ object HudTimerReader {
 
     private fun median(values: List<Int>): Int = values.sorted()[values.size / 2]
 
-    private fun frameGray(retriever: MediaMetadataRetriever, clipMs: Long, size: FrameSize): Frame? {
+    private fun frameGray(
+        retriever: MediaMetadataRetriever,
+        clipMs: Long,
+        size: FrameSize,
+        syncOnly: Boolean,
+    ): Frame? {
+        val option = if (syncOnly) {
+            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+        } else {
+            MediaMetadataRetriever.OPTION_CLOSEST
+        }
+        val timeUs = (clipMs + if (syncOnly) KEYFRAME_SLACK_MS else 0L) * 1_000
         val bitmap: Bitmap = try {
-            retriever.getScaledFrameAtTime(
-                clipMs * 1_000,
-                MediaMetadataRetriever.OPTION_CLOSEST,
-                size.width,
-                size.height,
-            )
+            retriever.getScaledFrameAtTime(timeUs, option, size.width, size.height)
         } catch (_: Exception) {
             null
         } ?: return null
