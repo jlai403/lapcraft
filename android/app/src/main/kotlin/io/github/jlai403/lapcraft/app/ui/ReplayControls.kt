@@ -66,11 +66,14 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import io.github.jlai403.lapcraft.core.clip.FrameTimeline
+import io.github.jlai403.lapcraft.core.clip.TrimTicks
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToLong
 
 internal const val TRANSPORT_MS = 10_000L
 
@@ -790,6 +793,215 @@ internal fun FrameRuler(
                 size = Size(size.width * fraction, progressHeight.toPx()),
                 cornerRadius = corner,
             )
+        }
+    }
+}
+
+private val TrimStripHeight = 36.dp
+private val TrimStartGrab = 12.dp
+private val TrimLabelGap = 40.dp
+private val TrimTickSpacing = 8.dp
+private val TrimMarkerInset = 4.dp
+
+/**
+ * The whole clip as ticks, edge to edge, with one draggable start marker.
+ *
+ * The out marker is derived from the lap span and never moves on its own: the clip is always one
+ * lap long, so only the start is a decision.
+ */
+@Composable
+internal fun TrimStrip(
+    durationMs: Long,
+    startMs: Long?,
+    endMs: Long?,
+    cursorMs: Long,
+    frames: FrameTimeline?,
+    enabled: Boolean,
+    hapticsEnabled: Boolean,
+    onCursorSeek: (Long) -> Unit,
+    onStartChange: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val currentOnCursorSeek by rememberUpdatedState(onCursorSeek)
+    val currentOnStartChange by rememberUpdatedState(onStartChange)
+    val currentStartMs by rememberUpdatedState(startMs)
+    val currentEndMs by rememberUpdatedState(endMs)
+    val currentFrames by rememberUpdatedState(frames)
+    val currentHaptics by rememberUpdatedState(hapticsEnabled)
+    val textMeasurer = rememberTextMeasurer()
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val tickColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = MaterialTheme.colorScheme.primary
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(
+        fontFamily = GeistMonoFamily,
+        color = tickColor.copy(alpha = 0.75f),
+        letterSpacing = 0.sp,
+        fontSize = 9.sp,
+    )
+    val grabPx = with(density) { TrimStartGrab.toPx() }
+    val spacingPx = with(density) { TrimTickSpacing.toPx() }
+    val insetPx = with(density) { TrimMarkerInset.toPx() }
+    val progress = if (durationMs > 0) (cursorMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(TrimStripHeight)
+            .clip(RoundedCornerShape(12.dp))
+            .background(trackColor)
+            .alpha(if (enabled) 1f else 0.5f)
+            .testTag("trim-strip")
+            .semantics {
+                contentDescription = "Clip trim"
+                progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+                if (enabled) {
+                    setProgress { fraction ->
+                        val target = TrimTicks.snapMs(
+                            (fraction * durationMs).roundToLong(),
+                            currentFrames,
+                        )
+                        currentOnCursorSeek(target)
+                        true
+                    }
+                }
+            }
+            .pointerInput(enabled, durationMs) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val width = size.width.toFloat()
+                    fun snap(x: Float): Long =
+                        TrimTicks.snapMs(TrimTicks.timeAt(x, durationMs, width), currentFrames)
+                    val startX = currentStartMs?.let { TrimTicks.xAt(it, durationMs, width) }
+                    var onStart: Boolean? =
+                        if (startX != null && abs(down.position.x - startX) <= grabPx) true else null
+                    var dragged = false
+                    var lastValue: Long? = null
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            if (!dragged) currentOnCursorSeek(snap(change.position.x))
+                            break
+                        }
+                        if (!dragged) {
+                            val moved = (change.position - down.position).getDistance()
+                            if (moved < viewConfiguration.touchSlop) continue
+                            dragged = true
+                            if (onStart == null) onStart = false
+                        }
+                        change.consume()
+                        if (onStart == true) {
+                            val span = currentEndMs?.let { end -> currentStartMs?.let { end - it } }
+                            if (span == null) continue
+                            val target = TrimTicks.clampStartMs(
+                                snap(change.position.x),
+                                span,
+                                durationMs,
+                            )
+                            if (target != lastValue) {
+                                lastValue = target
+                                currentOnStartChange(target)
+                                if (currentHaptics) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        } else {
+                            val target = snap(change.position.x)
+                            if (target != lastValue) {
+                                lastValue = target
+                                currentOnCursorSeek(target)
+                            }
+                        }
+                    }
+                }
+            },
+    ) {
+        if (durationMs <= 0L || size.width <= 0f || size.height <= 0f) return@Canvas
+        val width = size.width
+        val baseline = size.height - 16.dp.toPx()
+        val step = TrimTicks.intervalMs(durationMs, width, spacingPx)
+        val majorSpacing = TrimTicks.xAt(step * 5, durationMs, width)
+        val showLabels = majorSpacing >= TrimLabelGap.toPx()
+        val startTime = startMs
+        val endTime = endMs
+
+        drawLine(
+            color = tickColor.copy(alpha = 0.5f),
+            start = Offset(0f, baseline),
+            end = Offset(width, baseline),
+            strokeWidth = 1.dp.toPx(),
+        )
+        if (startTime != null && endTime != null) {
+            drawLine(
+                color = accent,
+                start = Offset(
+                    TrimTicks.insetX(TrimTicks.xAt(startTime, durationMs, width), width, insetPx),
+                    baseline,
+                ),
+                end = Offset(
+                    TrimTicks.insetX(TrimTicks.xAt(endTime, durationMs, width), width, insetPx),
+                    baseline,
+                ),
+                strokeWidth = 3.dp.toPx(),
+            )
+        }
+        val count = durationMs / step
+        for (i in 0..count) {
+            val time = i * step
+            val x = TrimTicks.xAt(time, durationMs, width)
+            val major = i % 5 == 0L
+            val half = (if (major) 12.dp else 6.dp).toPx() / 2f
+            drawLine(
+                color = tickColor.copy(alpha = if (major) 0.85f else 0.4f),
+                start = Offset(x, baseline - half),
+                end = Offset(x, baseline),
+                strokeWidth = 1.dp.toPx(),
+            )
+            if (major && showLabels && i > 0L && i < count) {
+                val layout = textMeasurer.measure(formatRulerLabel(time), labelStyle)
+                val pad = 4.dp.toPx()
+                val maxX = (width - layout.size.width - pad).coerceAtLeast(pad)
+                drawText(
+                    textLayoutResult = layout,
+                    topLeft = Offset(
+                        (x - layout.size.width / 2f).coerceIn(pad, maxX),
+                        baseline + 2.dp.toPx(),
+                    ),
+                )
+            }
+        }
+        val cursorX = TrimTicks.insetX(
+            TrimTicks.xAt(cursorMs, durationMs, width),
+            width,
+            insetPx,
+        )
+        drawLine(
+            color = tickColor.copy(alpha = 0.7f),
+            start = Offset(cursorX, 4.dp.toPx()),
+            end = Offset(cursorX, baseline),
+            strokeWidth = 1.dp.toPx(),
+        )
+        if (endTime != null) {
+            val x = TrimTicks.insetX(TrimTicks.xAt(endTime, durationMs, width), width, insetPx)
+            drawLine(
+                color = tickColor.copy(alpha = 0.7f),
+                start = Offset(x, baseline - 14.dp.toPx()),
+                end = Offset(x, baseline),
+                strokeWidth = 2.dp.toPx(),
+            )
+        }
+        if (startTime != null) {
+            val x = TrimTicks.insetX(TrimTicks.xAt(startTime, durationMs, width), width, insetPx)
+            drawLine(
+                color = accent,
+                start = Offset(x, 3.dp.toPx()),
+                end = Offset(x, baseline),
+                strokeWidth = 2.dp.toPx(),
+            )
+            drawCircle(color = accent, radius = 2.5.dp.toPx(), center = Offset(x, baseline))
         }
     }
 }

@@ -75,6 +75,7 @@ import io.github.jlai403.lapcraft.core.clip.SyncOffset
 import io.github.jlai403.lapcraft.core.clip.SyncValidator
 import io.github.jlai403.lapcraft.core.clip.TrackProgress
 import io.github.jlai403.lapcraft.core.clip.TrimPlan
+import io.github.jlai403.lapcraft.core.clip.TrimTicks
 import io.github.jlai403.lapcraft.core.model.Sample
 import io.github.jlai403.lapcraft.core.session.LapView
 import io.github.jlai403.lapcraft.core.session.LapId
@@ -485,6 +486,33 @@ fun ImportSyncScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (durationMs > 0) {
+            TrimStrip(
+                durationMs = durationMs,
+                startMs = range?.startMs,
+                endMs = range?.endMs,
+                cursorMs = displayedMs,
+                frames = frameTimeline,
+                enabled = trimStripEnabled(autoSync),
+                hapticsEnabled = hapticsEnabled,
+                onCursorSeek = { target ->
+                    scrubTargetMs = target
+                    scrubSeeker.submit(target)
+                },
+                onStartChange = { target ->
+                    if (autoSync !is AutoSync.Manual) autoSync = AutoSync.Manual
+                    lapStartMs = draggedLapStartMs(
+                        target,
+                        offsetMs,
+                        range?.let { it.endMs - it.startMs },
+                        durationMs,
+                    )
+                    scrubTargetMs = target
+                    scrubSeeker.submit(target)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            )
             PlaybackFooter(
                 cursorMs = displayedMs.toInt(),
                 endMs = durationMs.toInt(),
@@ -908,12 +936,24 @@ fun ImportSyncScreen(
 }
 
 
-private sealed interface AutoSync {
+internal sealed interface AutoSync {
     data object Idle : AutoSync
     data object Reading : AutoSync
     data class Hud(val result: HudSyncResult) : AutoSync
     data object Failed : AutoSync
     data object Manual : AutoSync
+}
+
+internal fun trimStripEnabled(state: AutoSync): Boolean =
+    state is AutoSync.Hud || state is AutoSync.Manual || state is AutoSync.Failed
+
+/**
+ * The strip drags in trim space, where the frame on screen is the resolved start; the saved start
+ * also carries the typed HUD offset, so the two stay in step when the offset changes.
+ */
+internal fun draggedLapStartMs(targetMs: Long, offsetMs: Long, spanMs: Long?, durationMs: Long): Long {
+    val resolved = spanMs?.let { TrimTicks.clampStartMs(targetMs, it, durationMs) } ?: targetMs
+    return resolved + offsetMs
 }
 
 @Composable

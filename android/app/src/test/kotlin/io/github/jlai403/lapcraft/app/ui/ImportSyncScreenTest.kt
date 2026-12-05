@@ -79,6 +79,7 @@ class ImportSyncScreenTest {
                 .fetchSemanticsNodes().isNotEmpty()
         }
         compose.onAllNodesWithTag("sync-attach-replay").fetchSemanticsNodes().isEmpty()
+        compose.onNodeWithTag("trim-strip").assertExists()
     }
 
     @Test
