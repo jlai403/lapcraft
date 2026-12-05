@@ -34,4 +34,8 @@ object TrimTicks {
     /** Keeps a full lap inside the clip: the start can never pass the point where it stops fitting. */
     fun clampStartMs(ms: Long, spanMs: Long, durationMs: Long): Long =
         ms.coerceIn(0L, (durationMs - spanMs).coerceAtLeast(0L))
+
+    /** Pulls a marker away from the strip's rounded ends so a start at 0 is still visible. */
+    fun insetX(x: Float, widthPx: Float, insetPx: Float): Float =
+        x.coerceIn(insetPx, (widthPx - insetPx).coerceAtLeast(insetPx))
 }

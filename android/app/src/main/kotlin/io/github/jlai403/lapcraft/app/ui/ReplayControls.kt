@@ -799,7 +799,9 @@ internal fun FrameRuler(
 
 private val TrimStripHeight = 36.dp
 private val TrimStartGrab = 12.dp
-private val TrimLabelGap = 28.dp
+private val TrimLabelGap = 40.dp
+private val TrimTickSpacing = 8.dp
+private val TrimMarkerInset = 4.dp
 
 /**
  * The whole clip as ticks, edge to edge, with one draggable start marker.
@@ -839,6 +841,8 @@ internal fun TrimStrip(
         fontSize = 9.sp,
     )
     val grabPx = with(density) { TrimStartGrab.toPx() }
+    val spacingPx = with(density) { TrimTickSpacing.toPx() }
+    val insetPx = with(density) { TrimMarkerInset.toPx() }
     val progress = if (durationMs > 0) (cursorMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 
     Canvas(
@@ -917,8 +921,8 @@ internal fun TrimStrip(
     ) {
         if (durationMs <= 0L || size.width <= 0f || size.height <= 0f) return@Canvas
         val width = size.width
-        val baseline = size.height - 10.dp.toPx()
-        val step = TrimTicks.intervalMs(durationMs, width)
+        val baseline = size.height - 16.dp.toPx()
+        val step = TrimTicks.intervalMs(durationMs, width, spacingPx)
         val majorSpacing = TrimTicks.xAt(step * 5, durationMs, width)
         val showLabels = majorSpacing >= TrimLabelGap.toPx()
         val startTime = startMs
@@ -933,8 +937,14 @@ internal fun TrimStrip(
         if (startTime != null && endTime != null) {
             drawLine(
                 color = accent,
-                start = Offset(TrimTicks.xAt(startTime, durationMs, width), baseline),
-                end = Offset(TrimTicks.xAt(endTime, durationMs, width), baseline),
+                start = Offset(
+                    TrimTicks.insetX(TrimTicks.xAt(startTime, durationMs, width), width, insetPx),
+                    baseline,
+                ),
+                end = Offset(
+                    TrimTicks.insetX(TrimTicks.xAt(endTime, durationMs, width), width, insetPx),
+                    baseline,
+                ),
                 strokeWidth = 3.dp.toPx(),
             )
         }
@@ -963,7 +973,11 @@ internal fun TrimStrip(
                 )
             }
         }
-        val cursorX = TrimTicks.xAt(cursorMs, durationMs, width)
+        val cursorX = TrimTicks.insetX(
+            TrimTicks.xAt(cursorMs, durationMs, width),
+            width,
+            insetPx,
+        )
         drawLine(
             color = tickColor.copy(alpha = 0.7f),
             start = Offset(cursorX, 4.dp.toPx()),
@@ -971,7 +985,7 @@ internal fun TrimStrip(
             strokeWidth = 1.dp.toPx(),
         )
         if (endTime != null) {
-            val x = TrimTicks.xAt(endTime, durationMs, width)
+            val x = TrimTicks.insetX(TrimTicks.xAt(endTime, durationMs, width), width, insetPx)
             drawLine(
                 color = tickColor.copy(alpha = 0.7f),
                 start = Offset(x, baseline - 14.dp.toPx()),
@@ -980,7 +994,7 @@ internal fun TrimStrip(
             )
         }
         if (startTime != null) {
-            val x = TrimTicks.xAt(startTime, durationMs, width)
+            val x = TrimTicks.insetX(TrimTicks.xAt(startTime, durationMs, width), width, insetPx)
             drawLine(
                 color = accent,
                 start = Offset(x, 3.dp.toPx()),

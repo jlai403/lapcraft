@@ -3,6 +3,7 @@ package io.github.jlai403.lapcraft.app.ui
 import android.app.Application
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -80,5 +81,38 @@ class TrimStripTest {
         strip(startMs = null, onStartChange = { starts++ })
         compose.onNodeWithTag("trim-strip").performTouchInput { swipeRight() }
         assertEquals(0, starts)
+    }
+
+    @Test
+    fun `dragging the start marker reports clamped starts and never seeks`() {
+        val starts = mutableListOf<Long>()
+        var seeks = 0
+        strip(onCursorSeek = { seeks++ }, onStartChange = { starts += it })
+        val widthPx = 320f * compose.density.density
+        val startX = widthPx * 10_000f / 60_000f
+        compose.onNodeWithTag("trim-strip").performTouchInput {
+            down(Offset(startX, center.y))
+            moveTo(Offset(widthPx, center.y))
+            up()
+        }
+        assertTrue(starts.isNotEmpty())
+        assertTrue("starts $starts", starts.all { it <= 40_000L })
+        assertEquals(0, seeks)
+    }
+
+    @Test
+    fun `dragging from the out marker only scrubs`() {
+        var starts = 0
+        var seeks = 0
+        strip(onCursorSeek = { seeks++ }, onStartChange = { starts++ })
+        val widthPx = 320f * compose.density.density
+        val outX = widthPx * 30_000f / 60_000f
+        compose.onNodeWithTag("trim-strip").performTouchInput {
+            down(Offset(outX, center.y))
+            moveTo(Offset(outX - 40f, center.y))
+            up()
+        }
+        assertEquals(0, starts)
+        assertTrue(seeks > 0)
     }
 }

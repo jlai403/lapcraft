@@ -75,6 +75,7 @@ import io.github.jlai403.lapcraft.core.clip.SyncOffset
 import io.github.jlai403.lapcraft.core.clip.SyncValidator
 import io.github.jlai403.lapcraft.core.clip.TrackProgress
 import io.github.jlai403.lapcraft.core.clip.TrimPlan
+import io.github.jlai403.lapcraft.core.clip.TrimTicks
 import io.github.jlai403.lapcraft.core.model.Sample
 import io.github.jlai403.lapcraft.core.session.LapView
 import io.github.jlai403.lapcraft.core.session.LapId
@@ -499,7 +500,12 @@ fun ImportSyncScreen(
                 },
                 onStartChange = { target ->
                     if (autoSync !is AutoSync.Manual) autoSync = AutoSync.Manual
-                    lapStartMs = target
+                    lapStartMs = draggedLapStartMs(
+                        target,
+                        offsetMs,
+                        range?.let { it.endMs - it.startMs },
+                        durationMs,
+                    )
                     scrubTargetMs = target
                     scrubSeeker.submit(target)
                 },
@@ -940,6 +946,15 @@ internal sealed interface AutoSync {
 
 internal fun trimStripEnabled(state: AutoSync): Boolean =
     state is AutoSync.Hud || state is AutoSync.Manual || state is AutoSync.Failed
+
+/**
+ * The strip drags in trim space, where the frame on screen is the resolved start; the saved start
+ * also carries the typed HUD offset, so the two stay in step when the offset changes.
+ */
+internal fun draggedLapStartMs(targetMs: Long, offsetMs: Long, spanMs: Long?, durationMs: Long): Long {
+    val resolved = spanMs?.let { TrimTicks.clampStartMs(targetMs, it, durationMs) } ?: targetMs
+    return resolved + offsetMs
+}
 
 @Composable
 private fun AutoSyncRow(state: AutoSync, progress: Int, modifier: Modifier = Modifier) {
