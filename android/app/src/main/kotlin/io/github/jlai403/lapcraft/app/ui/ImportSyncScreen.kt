@@ -485,6 +485,28 @@ fun ImportSyncScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (durationMs > 0) {
+            TrimStrip(
+                durationMs = durationMs,
+                startMs = range?.startMs,
+                endMs = range?.endMs,
+                cursorMs = displayedMs,
+                frames = frameTimeline,
+                enabled = trimStripEnabled(autoSync),
+                hapticsEnabled = hapticsEnabled,
+                onCursorSeek = { target ->
+                    scrubTargetMs = target
+                    scrubSeeker.submit(target)
+                },
+                onStartChange = { target ->
+                    if (autoSync !is AutoSync.Manual) autoSync = AutoSync.Manual
+                    lapStartMs = target
+                    scrubTargetMs = target
+                    scrubSeeker.submit(target)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            )
             PlaybackFooter(
                 cursorMs = displayedMs.toInt(),
                 endMs = durationMs.toInt(),
@@ -908,13 +930,16 @@ fun ImportSyncScreen(
 }
 
 
-private sealed interface AutoSync {
+internal sealed interface AutoSync {
     data object Idle : AutoSync
     data object Reading : AutoSync
     data class Hud(val result: HudSyncResult) : AutoSync
     data object Failed : AutoSync
     data object Manual : AutoSync
 }
+
+internal fun trimStripEnabled(state: AutoSync): Boolean =
+    state is AutoSync.Hud || state is AutoSync.Manual || state is AutoSync.Failed
 
 @Composable
 private fun AutoSyncRow(state: AutoSync, progress: Int, modifier: Modifier = Modifier) {
