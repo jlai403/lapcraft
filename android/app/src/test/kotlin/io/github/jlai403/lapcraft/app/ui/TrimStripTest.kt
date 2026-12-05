@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -29,7 +30,6 @@ class TrimStripTest {
     private fun strip(
         enabled: Boolean = true,
         startMs: Long? = 10_000,
-        onCursorSeek: (Long) -> Unit = {},
         onStartChange: (Long) -> Unit = {},
     ) {
         compose.setContent {
@@ -38,11 +38,9 @@ class TrimStripTest {
                     durationMs = 60_000,
                     startMs = startMs,
                     endMs = startMs?.plus(20_000),
-                    cursorMs = 12_000,
                     frames = null,
                     enabled = enabled,
                     hapticsEnabled = false,
-                    onCursorSeek = onCursorSeek,
                     onStartChange = onStartChange,
                     modifier = Modifier.width(320.dp),
                 )
@@ -58,20 +56,37 @@ class TrimStripTest {
     }
 
     @Test
-    fun `a drag away from the start marker moves the cursor`() {
-        var seeks = 0
-        strip(onCursorSeek = { seeks++ })
-        compose.onNodeWithTag("trim-strip").performTouchInput { swipeRight() }
-        assertTrue(seeks > 0)
+    fun `a tap sets the start at the tapped frame`() {
+        val starts = mutableListOf<Long>()
+        strip(onStartChange = { starts += it })
+        val widthPx = 320f * compose.density.density
+        compose.onNodeWithTag("trim-strip").performTouchInput {
+            click(Offset(widthPx * 0.25f, center.y))
+        }
+        assertEquals(listOf(15_000L), starts)
+    }
+
+    @Test
+    fun `dragging the strip moves the start and stops where a lap no longer fits`() {
+        val starts = mutableListOf<Long>()
+        strip(onStartChange = { starts += it })
+        val widthPx = 320f * compose.density.density
+        compose.onNodeWithTag("trim-strip").performTouchInput {
+            down(Offset(widthPx * 0.5f, center.y))
+            moveTo(Offset(widthPx, center.y))
+            up()
+        }
+        assertTrue(starts.isNotEmpty())
+        assertTrue("starts $starts", starts.all { it <= 40_000L })
     }
 
     @Test
     fun `a disabled strip ignores touches`() {
-        var seeks = 0
         var starts = 0
-        strip(enabled = false, onCursorSeek = { seeks++ }, onStartChange = { starts++ })
-        compose.onNodeWithTag("trim-strip").performTouchInput { swipeRight() }
-        assertEquals(0, seeks)
+        strip(enabled = false, onStartChange = { starts++ })
+        compose.onNodeWithTag("trim-strip").performTouchInput {
+            swipeRight()
+        }
         assertEquals(0, starts)
     }
 
@@ -79,40 +94,9 @@ class TrimStripTest {
     fun `a strip with no start reports no start change`() {
         var starts = 0
         strip(startMs = null, onStartChange = { starts++ })
-        compose.onNodeWithTag("trim-strip").performTouchInput { swipeRight() }
-        assertEquals(0, starts)
-    }
-
-    @Test
-    fun `dragging the start marker reports clamped starts and never seeks`() {
-        val starts = mutableListOf<Long>()
-        var seeks = 0
-        strip(onCursorSeek = { seeks++ }, onStartChange = { starts += it })
-        val widthPx = 320f * compose.density.density
-        val startX = widthPx * 10_000f / 60_000f
         compose.onNodeWithTag("trim-strip").performTouchInput {
-            down(Offset(startX, center.y))
-            moveTo(Offset(widthPx, center.y))
-            up()
-        }
-        assertTrue(starts.isNotEmpty())
-        assertTrue("starts $starts", starts.all { it <= 40_000L })
-        assertEquals(0, seeks)
-    }
-
-    @Test
-    fun `dragging from the out marker only scrubs`() {
-        var starts = 0
-        var seeks = 0
-        strip(onCursorSeek = { seeks++ }, onStartChange = { starts++ })
-        val widthPx = 320f * compose.density.density
-        val outX = widthPx * 30_000f / 60_000f
-        compose.onNodeWithTag("trim-strip").performTouchInput {
-            down(Offset(outX, center.y))
-            moveTo(Offset(outX - 40f, center.y))
-            up()
+            swipeRight()
         }
         assertEquals(0, starts)
-        assertTrue(seeks > 0)
     }
 }

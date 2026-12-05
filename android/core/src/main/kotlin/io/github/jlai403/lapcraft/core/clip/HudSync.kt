@@ -2,6 +2,7 @@ package io.github.jlai403.lapcraft.core.clip
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 data class HudRead(
@@ -27,6 +28,12 @@ data class HudVote(
 )
 
 object HudSync {
+    /** Where the clip would have to start for this read to show its timer. */
+    fun impliedStartMs(read: HudRead, lapTimeMs: Int, spanMs: Int): Long {
+        if (lapTimeMs <= 0 || spanMs <= 0) return read.clipMs
+        return (read.clipMs - read.timerMs * spanMs.toDouble() / lapTimeMs).roundToLong()
+    }
+
     /**
      * Picks the keyframe nearest each probe position inside the lap window.
      *

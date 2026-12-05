@@ -70,7 +70,6 @@ import io.github.jlai403.lapcraft.core.clip.TrimTicks
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToLong
@@ -798,7 +797,6 @@ internal fun FrameRuler(
 }
 
 private val TrimStripHeight = 36.dp
-private val TrimStartGrab = 12.dp
 private val TrimLabelGap = 40.dp
 private val TrimTickSpacing = 8.dp
 private val TrimMarkerInset = 4.dp
@@ -814,17 +812,14 @@ internal fun TrimStrip(
     durationMs: Long,
     startMs: Long?,
     endMs: Long?,
-    cursorMs: Long,
     frames: FrameTimeline?,
     enabled: Boolean,
     hapticsEnabled: Boolean,
-    onCursorSeek: (Long) -> Unit,
     onStartChange: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    val currentOnCursorSeek by rememberUpdatedState(onCursorSeek)
     val currentOnStartChange by rememberUpdatedState(onStartChange)
     val currentStartMs by rememberUpdatedState(startMs)
     val currentEndMs by rememberUpdatedState(endMs)
@@ -840,10 +835,13 @@ internal fun TrimStrip(
         letterSpacing = 0.sp,
         fontSize = 9.sp,
     )
-    val grabPx = with(density) { TrimStartGrab.toPx() }
     val spacingPx = with(density) { TrimTickSpacing.toPx() }
     val insetPx = with(density) { TrimMarkerInset.toPx() }
-    val progress = if (durationMs > 0) (cursorMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    val progress = if (durationMs > 0) {
+        ((startMs ?: 0L).toFloat() / durationMs).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
     Canvas(
         modifier = modifier
@@ -862,7 +860,7 @@ internal fun TrimStrip(
                             (fraction * durationMs).roundToLong(),
                             currentFrames,
                         )
-                        currentOnCursorSeek(target)
+                        currentOnStartChange(target)
                         true
                     }
                 }
@@ -874,45 +872,44 @@ internal fun TrimStrip(
                     val width = size.width.toFloat()
                     fun snap(x: Float): Long =
                         TrimTicks.snapMs(TrimTicks.timeAt(x, durationMs, width), currentFrames)
-                    val startX = currentStartMs?.let { TrimTicks.xAt(it, durationMs, width) }
-                    var onStart: Boolean? =
-                        if (startX != null && abs(down.position.x - startX) <= grabPx) true else null
                     var dragged = false
                     var lastValue: Long? = null
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
-                            if (!dragged) currentOnCursorSeek(snap(change.position.x))
+                            if (!dragged) {
+                                val span = currentEndMs?.let { end -> currentStartMs?.let { end - it } }
+                                if (span != null) {
+                                    currentOnStartChange(
+                                        TrimTicks.clampStartMs(
+                                            snap(change.position.x),
+                                            span,
+                                            durationMs,
+                                        ),
+                                    )
+                                }
+                            }
                             break
                         }
                         if (!dragged) {
                             val moved = (change.position - down.position).getDistance()
                             if (moved < viewConfiguration.touchSlop) continue
                             dragged = true
-                            if (onStart == null) onStart = false
                         }
                         change.consume()
-                        if (onStart == true) {
-                            val span = currentEndMs?.let { end -> currentStartMs?.let { end - it } }
-                            if (span == null) continue
-                            val target = TrimTicks.clampStartMs(
-                                snap(change.position.x),
-                                span,
-                                durationMs,
-                            )
-                            if (target != lastValue) {
-                                lastValue = target
-                                currentOnStartChange(target)
-                                if (currentHaptics) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                            }
-                        } else {
-                            val target = snap(change.position.x)
-                            if (target != lastValue) {
-                                lastValue = target
-                                currentOnCursorSeek(target)
+                        val span = currentEndMs?.let { end -> currentStartMs?.let { end - it } }
+                        if (span == null) continue
+                        val target = TrimTicks.clampStartMs(
+                            snap(change.position.x),
+                            span,
+                            durationMs,
+                        )
+                        if (target != lastValue) {
+                            lastValue = target
+                            currentOnStartChange(target)
+                            if (currentHaptics) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         }
                     }
@@ -973,17 +970,6 @@ internal fun TrimStrip(
                 )
             }
         }
-        val cursorX = TrimTicks.insetX(
-            TrimTicks.xAt(cursorMs, durationMs, width),
-            width,
-            insetPx,
-        )
-        drawLine(
-            color = tickColor.copy(alpha = 0.7f),
-            start = Offset(cursorX, 4.dp.toPx()),
-            end = Offset(cursorX, baseline),
-            strokeWidth = 1.dp.toPx(),
-        )
         if (endTime != null) {
             val x = TrimTicks.insetX(TrimTicks.xAt(endTime, durationMs, width), width, insetPx)
             drawLine(
@@ -1006,12 +992,74 @@ internal fun TrimStrip(
     }
 }
 
+/**
+ * The sync screen's only frame control: step one frame, drag the ruler to walk frames, step one
+ * frame. The reported frame count is relative to the point where the drag started.
+ */
+@Composable
+internal fun RulerRow(
+    startMs: Long,
+    durationMs: Long,
+    frameStepMs: Long,
+    enabled: Boolean,
+    hapticsEnabled: Boolean,
+    onStep: (Int) -> Unit,
+    onScrubStart: () -> Unit,
+    onScrub: (Int) -> Unit,
+    onScrubEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        StepButton(
+            text = "−1",
+            onClick = { onStep(-1) },
+            enabled = enabled,
+            hapticsEnabled = hapticsEnabled,
+            compact = true,
+            description = "Step back one frame",
+            modifier = Modifier.testTag("frame-back"),
+        )
+        FrameRuler(
+            valueMs = startMs,
+            startMs = 0L,
+            endMs = durationMs,
+            frameStepMs = frameStepMs,
+            enabled = enabled,
+            onScrubStart = onScrubStart,
+            onScrub = onScrub,
+            onScrubEnd = onScrubEnd,
+            events = emptyList(),
+            showProgress = false,
+            onSeekFraction = {},
+            markersMs = emptyList(),
+            hapticsEnabled = hapticsEnabled,
+            compact = true,
+            modifier = Modifier.weight(1f),
+        )
+        StepButton(
+            text = "+1",
+            onClick = { onStep(1) },
+            enabled = enabled,
+            hapticsEnabled = hapticsEnabled,
+            compact = true,
+            description = "Step forward one frame",
+            modifier = Modifier.testTag("frame-forward"),
+        )
+    }
+}
+
 internal fun formatRulerLabel(ms: Long): String {
     val tenths = (ms.coerceAtLeast(0) + 50) / 100
     val minutes = tenths / 600
     val seconds = (tenths % 600) / 10
     return "%d:%02d.%d".format(minutes, seconds, tenths % 10)
 }
+
+internal fun framePositionLabel(index: Int, total: Int): String = "frame $index / $total"
 
 internal fun frameStepTargetMs(positionUs: Long, frames: Int, frameDurationUs: Long): Long {
     val targetUs = positionUs + frames * frameDurationUs

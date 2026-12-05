@@ -183,4 +183,10 @@ class HudSyncTest {
         assertNotNull(vote)
         assertTrue(abs(vote!!.startMs - startMs) <= 25, "start ${vote.startMs} expected $startMs")
     }
+
+    @Test
+    fun `a read implies the start it would need`() {
+        val read = HudRead(clipMs = 30_000, timerMs = 10_000)
+        assertEquals(19_889L, HudSync.impliedStartMs(read, lapTimeMs = 90_000, spanMs = 91_000))
+    }
 }

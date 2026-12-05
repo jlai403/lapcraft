@@ -55,21 +55,25 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 - Replay clips live under `laps/<id>/replay.mp4` (new layout) or `sessions/<id>/laps/lap-NNN.mp4` (legacy, migrated on first launch); telemetry is `lap.gt7lap` (new) or `lap-NNN.gt7lap` (legacy).
 - The frame ruler only scrubs: a tap does nothing (no seek, no pause), and a horizontal drag past
   the touch slop steps frames from the playhead the drag started on. There is no jump-to-place.
-- Sync sets the **lap start**: the frame where the car crosses the line, plus an optional typed
-  offset (`0.019` = 19 ms) that pulls the trim start onto the line when the HUD timer is counting.
-  `LapClock.forLapStart` and `core/clip/SyncOffset`. The sync footer reads `Clip current / end`
-  plus a second `Lap` row. A `TrimStrip` above the footer maps the whole clip onto its width as
-  ticks (`core/clip/TrimTicks`): dragging the start marker snaps to frames, seeks the player,
-  and switches auto-sync to `Manual`; tapping scrubs; the out marker is derived from the lap span
-  and never draggable. The strip is inert while auto-sync is `Reading` or has not started.
+- Sync sets the **lap start** on one screen with three states and no video player. While auto-sync
+  reads, the screen shows a loader and a grid of the probe frames as they decode. When it lands, it
+  shows the start and end frames side by side (`ClipStills`, two `MediaMetadataRetriever` stills
+  behind a 70 ms debounce), their clip times, the `TrimStrip`, one compact `FrameRuler` row with
+  `−1`/`+1`, a one-line compression summary, `Save clip`, `Set start by hand` and `Retry auto-sync`.
+  The strip, the ruler and the frame steps all move the start (`core/clip/TrimTicks`); the end
+  follows `lapSpanMs` and stays derived, and `SyncValidator` blocks a save whose end is off the line.
+  A failed read leaves the start unset, disables Save, and shows one warning line. `Review probes`
+  opens a sheet of the accepted reads with the start each implies (`HudSync.impliedStartMs`). There
+  is no typed HUD offset.
 - Auto-sync reads the replay HUD lap timer. It **always runs** when a replay is attached:
-  `ImportSyncScreen` holds one `AutoSync` state (`Reading`/`Hud`/`Failed`/`Manual`) started inside the
-  source-resolution effect, so picking a different file restarts it and nothing the user taps cancels
-  it. While `Reading`, the offset field, `Use this frame` and `Save clip` are disabled and a loader row
-  under the player shows progress. A failed read leaves **no** lap start at all (there is no
+  `ImportSyncScreen` holds one `AutoSync` state (`Reading`/`Hud`/`Failed`/`Manual`) in an effect keyed
+  on the source, the lap and a retry counter, so picking a different file restarts it and
+  `Retry auto-sync` reruns only the reader. A failed read leaves **no** lap start at all (there is no
   `duration - lapSpan` guess any more), shows `Auto-sync could not read the lap timer. Set the first
-  frame by hand.`, and keeps Save disabled until the user picks a frame; `Use this frame` then reads
-  `Lap start set by you.`. Probes snap to keyframes (`readKeyframeTimes` in
+  frame by hand.`, and keeps Save disabled until the user picks a frame; the status line then reads
+  `Lap start set by you.`. `HudTimerReader` emits each probe (`HudProbe`: clip ms, timer ms, 192x108
+  thumb) through `onProbe` for the grid and the review sheet. Probes snap to keyframes
+  (`readKeyframeTimes` in
   `app/replay/ClipFrameTimes.kt`; the nearest keyframe inside the lap window, deduped) and decode with
   `OPTION_CLOSEST_SYNC`, using the extractor's keyframe PTS as the clip time, so 20 probes cost about 20
   frame decodes instead of one GOP each (~1800 on a 2 s GOP). A window with fewer than three keyframes
@@ -315,7 +319,7 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 - `LapDetector` exposes a sealed `CurrentLap` (None/FromLine/MidLap) replacing the two volatile fields. `LapBoundary` carries `lapTimeSource`; `LapTimeSource` lives in `core/lap`.
 - `LoadedLap` (renamed from `GhostLap`) is "a lap with its samples decoded"; ghost/reference are roles.
 - Storage helpers: `lapStore(context)`; legacy sessions are migrated once by `LayoutMigration` (sessions -> laps, convert-and-delete). `LapView` is the UI projection of `LapRecord`.
-- New module file: `core/.../clip/LapClock.kt`, `core/.../clip/SyncOffset.kt`, `core/.../clip/FrameTimeline.kt`, `core/.../session/LapView.kt`, `core/.../session/LayoutMigration.kt`, `core/.../events/EventKind.kt`, `core/.../events/EventFilter.kt`, `core/.../lap/LapTimeSource.kt`.
+- New module file: `core/.../clip/LapClock.kt`, `core/.../clip/FrameTimeline.kt`, `core/.../session/LapView.kt`, `core/.../session/LayoutMigration.kt`, `core/.../events/EventKind.kt`, `core/.../events/EventFilter.kt`, `core/.../lap/LapTimeSource.kt`.
 
 ## Demo video kit
 
