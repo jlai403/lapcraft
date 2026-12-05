@@ -58,7 +58,10 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 - Sync sets the **lap start**: the frame where the car crosses the line, plus an optional typed
   offset (`0.019` = 19 ms) that pulls the trim start onto the line when the HUD timer is counting.
   `LapClock.forLapStart` and `core/clip/SyncOffset`. The sync footer reads `Clip current / end`
-  plus a second `Lap` row.
+  plus a second `Lap` row. A `TrimStrip` above the footer maps the whole clip onto its width as
+  ticks (`core/clip/TrimTicks`): dragging the start marker snaps to frames, seeks the player,
+  and switches auto-sync to `Manual`; tapping scrubs; the out marker is derived from the lap span
+  and never draggable. The strip is inert while auto-sync is `Reading` or has not started.
 - Auto-sync reads the replay HUD lap timer. It **always runs** when a replay is attached:
   `ImportSyncScreen` holds one `AutoSync` state (`Reading`/`Hud`/`Failed`/`Manual`) started inside the
   source-resolution effect, so picking a different file restarts it and nothing the user taps cancels
