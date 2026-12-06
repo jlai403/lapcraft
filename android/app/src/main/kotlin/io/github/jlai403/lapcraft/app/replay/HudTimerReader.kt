@@ -25,6 +25,13 @@ data class HudSyncResult(
     val keyframes: Boolean = false,
 )
 
+/** One probe frame as it was read, for the sync screen's probe grid and review sheet. */
+data class HudProbe(
+    val clipMs: Long,
+    val timerMs: Int?,
+    val thumb: Bitmap?,
+)
+
 /**
  * Reads the GT7 replay lap timer on a handful of frames and recovers the lap
  * start from the timer's known slope.
@@ -64,6 +71,7 @@ object HudTimerReader {
         clipDurationMs: Long,
         probes: Int = PROBES,
         onProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
+        onProbe: suspend (HudProbe) -> Unit = {},
     ): HudSyncResult? = withContext(Dispatchers.IO) {
         if (lapTimeMs <= 0 || spanMs <= 0 || clipDurationMs <= 0) return@withContext null
         val retriever = MediaMetadataRetriever()
@@ -87,7 +95,7 @@ object HudTimerReader {
             val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(points.size)
             for ((index, clipMs) in points.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                val frame = frameGray(retriever, clipMs, size, syncOnly) ?: continue
+                val frame = frameGray(retriever, clipMs, size, syncOnly, wantThumb = true) ?: continue
                 val prep = if (calibration != null) {
                     HudGlyphReader.prepare(
                         frame.gray, frame.width, frame.height,
@@ -96,10 +104,15 @@ object HudTimerReader {
                 } else {
                     HudGlyphReader.prepare(frame.gray, frame.width, frame.height, box)
                         ?.also { if (box == null) box = it.box }
-                } ?: continue
-                val read = HudGlyphReader.read(
-                    prep, glyphs, lapTimeMs, spanMs, clipMs, startMax,
-                ) ?: continue
+                }
+                val read = prep?.let {
+                    HudGlyphReader.read(it, glyphs, lapTimeMs, spanMs, clipMs, startMax)
+                }
+                onProbe(HudProbe(clipMs, read?.timerMs, frame.thumb))
+                if (prep == null || read == null) {
+                    onProgress(index + 1, points.size)
+                    continue
+                }
                 reads.add(HudRead(clipMs, read.timerMs, read.margin, read.score))
                 prepared.add(clipMs to prep)
                 onProgress(index + 1, points.size)
@@ -144,9 +157,17 @@ object HudTimerReader {
         }
     }
 
-    private class Frame(val gray: IntArray, val width: Int, val height: Int)
+    private class Frame(
+        val gray: IntArray,
+        val width: Int,
+        val height: Int,
+        val thumb: Bitmap?,
+    )
 
     private data class FrameSize(val width: Int, val height: Int)
+
+    private const val THUMB_WIDTH = 192
+    private const val THUMB_HEIGHT = 108
 
     /**
      * Probe positions spread over four strata of the lap window. The lead-in
@@ -238,6 +259,7 @@ object HudTimerReader {
         clipMs: Long,
         size: FrameSize,
         syncOnly: Boolean,
+        wantThumb: Boolean = false,
     ): Frame? {
         val option = if (syncOnly) {
             MediaMetadataRetriever.OPTION_CLOSEST_SYNC
@@ -256,6 +278,7 @@ object HudTimerReader {
             bitmap.recycle()
             return null
         }
+        val thumb = if (wantThumb) scaleThumb(bitmap) else null
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         bitmap.recycle()
@@ -267,6 +290,15 @@ object HudTimerReader {
             val b = p and 0xFF
             gray[i] = (r * 299 + g * 587 + b * 114) / 1_000
         }
-        return Frame(gray, w, h)
+        return Frame(gray, w, h, thumb)
+    }
+
+    private fun scaleThumb(bitmap: Bitmap): Bitmap? {
+        if (bitmap.width == THUMB_WIDTH && bitmap.height == THUMB_HEIGHT) {
+            return runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        }
+        return runCatching {
+            Bitmap.createScaledBitmap(bitmap, THUMB_WIDTH, THUMB_HEIGHT, true)
+        }.getOrNull()
     }
 }
