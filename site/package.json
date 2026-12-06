@@ -10,7 +10,7 @@
     "audit": "bun audit",
     "verify": "bun run check && bun run build",
     "test": "bun run build && playwright test",
-"shots": "node tools/shots.mjs"
+    "shots": "node tools/shots.mjs"
   },
   "dependencies": {
     "astro": "7.4.13",
@@ -23,5 +23,8 @@
     "@playwright/test": "^1.65.1",
     "typescript": "7.0.2",
     "wrangler": "4.166.0"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
   }
 }
