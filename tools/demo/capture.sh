@@ -10,6 +10,7 @@ PY="$TOOLS/demo.py"
 BEAT=""
 DRY_RUN=0
 STILLS_ONLY=0
+STILLS_KIND="all"
 TOUCHES_REQUESTED=""
 LAP="1:36.131"
 REFERENCE="1:34.208"
@@ -86,6 +87,7 @@ snapshot_device() {
     printf 'accelerometer_rotation=%s\n' "$(adb shell settings get system accelerometer_rotation 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
     printf 'user_rotation=%s\n' "$(adb shell settings get system user_rotation 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
     printf 'zen_mode=%s\n' "$(adb shell settings get global zen_mode 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
+    printf 'policy_control=%s\n' "$(adb shell settings get global policy_control 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
   } > "$DEVICE_SNAPSHOT_FILE"
   true
 }
@@ -102,6 +104,13 @@ restore_device() {
       accelerometer_rotation) adb shell settings put system accelerometer_rotation "${value:-1}" >/dev/null 2>&1 || true ;;
       user_rotation) adb shell settings put system user_rotation "${value:-0}" >/dev/null 2>&1 || true ;;
       zen_mode) adb shell settings put global zen_mode "${value:-0}" >/dev/null 2>&1 || true ;;
+      policy_control)
+        if [[ -z "${value:-}" || "$value" == "null" ]]; then
+          adb shell settings delete global policy_control >/dev/null 2>&1 || true
+        else
+          adb shell settings put global policy_control "$value" >/dev/null 2>&1 || true
+        fi
+        ;;
     esac
   done < "$DEVICE_SNAPSHOT_FILE"
   rm -f "$DEVICE_SNAPSHOT_FILE"
@@ -109,7 +118,9 @@ restore_device() {
 
 preflight() {
   if [[ -z "${ADB:-}" ]]; then
-    ADB="$(command -v adb || true)"
+    # type -P, not command -v: this script defines its own adb() wrapper, so command -v
+    # reports that function even when no adb binary is installed.
+    ADB="$(type -P adb || true)"
     [[ -z "$ADB" && -x /opt/android-sdk/platform-tools/adb ]] && ADB=/opt/android-sdk/platform-tools/adb
     [[ -n "$ADB" ]] && export ADB
   fi
@@ -205,6 +216,10 @@ ensure_library() {
 
 scroll_to() {
   local pattern="$1" y1="${2:-1900}" y2="${3:-600}" attempt
+  if (( DRY_RUN )); then
+    printf 'DRY scroll to %s\n' "$pattern"
+    return
+  fi
   local size w h rotation
   size="$(adb shell wm size | sed 's/.*: //')"
   w="${size%x*}"
@@ -218,10 +233,6 @@ scroll_to() {
     cx=$(( h / 2 ))
   else
     cx=$(( w / 2 ))
-  fi
-  if (( DRY_RUN )); then
-    printf 'DRY scroll to %s\n' "$pattern"
-    return
   fi
   for attempt in 1 2 3 4 5 6; do
     if python3 "$PY" wait "$pattern" --timeout 1 >/dev/null 2>&1; then return; fi
@@ -462,8 +473,8 @@ take_health() {
   return 0
 }
 
-capture_stills() {
-  # Capture all five site stills in a separate pass (no recording competing).
+capture_stills_marketing() {
+  # Capture the five marketing stills in a separate pass (no recording competing).
   mkdir -p "$STILLS"
   # 01: Record screen while streaming (best-effort)
   set_rotation 0
@@ -509,12 +520,97 @@ capture_stills() {
   pause 2.0
   run python3 "$PY" screenshot "$STILLS/compare-telemetry.png"
   set_rotation 0
-  log "stills captured in $STILLS"
+  log "marketing stills captured in $STILLS"
+}
+
+status_bar_policy() {
+  if (( DRY_RUN )); then
+    printf 'null'
+    return
+  fi
+  adb shell settings get global policy_control 2>/dev/null | tr -d '\r' | tr -d ' '
+}
+
+hide_status_bar() {
+  run adb shell settings put global policy_control immersive.status=*
+  sleep 0.6
+}
+
+restore_status_bar() {
+  local policy="$1"
+  if [[ -z "$policy" || "$policy" == "null" ]]; then
+    run adb shell settings delete global policy_control
+  else
+    run adb shell settings put global policy_control "$policy"
+  fi
+  sleep 0.4
+}
+
+open_sync_screen() {
+  # A pending import on this lap reopens through Edit lap -> Resume sync. Anything else
+  # needs the clip shared from the PlayStation App: only the PS App still holds a clip
+  # whose HUD timer matches the lap time, and the app's own copy is private.
+  tap "^More$" || return 1
+  wait_ui "^Edit lap$" --timeout 3 || return 1
+  tap "^Edit lap$"
+  sleep 1.0
+  if wait_ui "^Resume sync$" --timeout 2; then
+    tap "^Resume sync$"
+    return 0
+  fi
+  tap_if_present "^Done$" || true
+  sleep 0.6
+  log "share the $LAP clip from the PlayStation App to LapCraft now (waiting 4 min)"
+  wait_ui "^Choose a lap$" --timeout 240 || return 1
+  ui tap-row-pill "$LAP" || return 1
+  return 0
+}
+
+capture_sync_stills() {
+  if (( DRY_RUN )); then
+    printf 'DRY capture the sync screen for %s: open the lap, More > Edit lap > Resume sync ' "$LAP"
+    printf '(or share the clip from the PlayStation App), wait for the read, hide the status '
+    printf 'bar, screenshot %s/sync-result.png, discard, back to Library\n' "$STILLS"
+    return
+  fi
+  # The landed screen is the stable state worth a still: START, END, the scan line, the
+  # trim strip, the compression line and Save. The probe grid only shows for a second or
+  # two, so it is not captured. The status bar is hidden to match the other how-to stills.
+  set_rotation 0
+  restart_app
+  set_rotation 0
+  ensure_library
+  scroll_to "$(time_pattern "$LAP")"
+  tap_row "$(time_pattern "$LAP")"
+  wait_ui "Frame ruler"
+  open_sync_screen || die "could not open the sync screen for $LAP"
+  wait_ui "^Sync clip$" --timeout 40 || die "sync screen did not open"
+  if ! wait_ui "frames scanned successfully" --timeout 240; then
+    log "auto-sync did not read the lap timer on $LAP"
+    (( DRY_RUN )) || run python3 "$PY" screenshot "$STILLS/sync-failed.png" || true
+    die "no landed sync screen on $LAP"
+  fi
+  local policy
+  policy="$(status_bar_policy)"
+  hide_status_bar
+  pause 2.0
+  run python3 "$PY" screenshot "$STILLS/sync-result.png"
+  restore_status_bar "$policy"
+  # Leave the lap as it was: the copied clip is discarded and the attached replay stays.
+  run adb shell input keyevent 4
+  if wait_ui "^Discard this clip\\?$" --timeout 3; then
+    tap "^Discard$"
+  fi
+  sleep 1.0
+  ensure_library
+  log "sync still captured in $STILLS"
 }
 
 usage() {
   log "usage: capture.sh --beat 01|02|03|04|all [--touches on|off] [--lap '1:36.131'] [--reference '1:34.208'] [--serial ip:port] [--connect host:port] [--dry-run]"
+  log "       capture.sh --stills [marketing|sync|all] [--lap '1:58.519'] [--serial ip:port] [--connect host:port] [--dry-run]"
   log "beats: 01 Library and Record, 02 2x replay, 03 ruler scrubs, 04 compare playback then Telemetry tab"
+  log "stills: marketing Record, player, charts and compare; sync the landed Sync clip screen. No scrcpy."
 }
 
 while (( $# > 0 )); do
@@ -525,7 +621,13 @@ while (( $# > 0 )); do
     --reference) REFERENCE="${2:-}"; shift 2 ;;
     --serial) ADB_SERIAL="${2:-}"; shift 2 ;;
     --connect) CONNECT="${2:-}"; shift 2 ;;
-    --stills) STILLS_ONLY=1; shift ;;
+    --stills)
+      STILLS_ONLY=1
+      case "${2:-}" in
+        marketing|sync|all) STILLS_KIND="$2"; shift 2 ;;
+        *) STILLS_KIND="all"; shift ;;
+      esac
+      ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option $1" ;;
@@ -537,8 +639,8 @@ if [[ "$BEAT" == all ]]; then BEAT="01 02 04"; fi
 export ADB_SERIAL
 
 if (( ! DRY_RUN )); then
-  command -v "${ADB:-adb}" >/dev/null || die "adb is not on PATH or in ADB"
-  command -v scrcpy >/dev/null || die "scrcpy is not on PATH"
+  [[ -x "${ADB:-}" ]] || die "adb is not on PATH or in ADB"
+  (( STILLS_ONLY )) || command -v scrcpy >/dev/null || die "scrcpy is not on PATH"
   [[ -f "$PY" ]] || die "missing $PY"
 fi
 
@@ -552,7 +654,14 @@ fi
 preflight
 
 if (( STILLS_ONLY )); then
-  capture_stills
+  case "$STILLS_KIND" in
+    marketing) capture_stills_marketing ;;
+    sync) capture_sync_stills ;;
+    all)
+      capture_stills_marketing
+      capture_sync_stills
+      ;;
+  esac
   exit 0
 fi
 

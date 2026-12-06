@@ -80,9 +80,10 @@ class UdpTelemetrySource(
                     newSocket.receive(packet)
                     val now = System.nanoTime()
                     rawPackets++
-                    if (packet.address.hostAddress != host) {
+                    val from = packet.address.hostAddress
+                    if (from != host) {
                         foreignPackets++
-                        lastForeignSource = packet.address.hostAddress
+                        lastForeignSource = from.orEmpty()
                         publish(now)
                         continue
                     }

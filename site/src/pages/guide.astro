@@ -7,8 +7,7 @@ import charts from '../assets/charts.png'
 import captureReady from '../assets/how-to/capture-ready.png'
 import psAppCaptures from '../assets/how-to/ps-app-captures.png'
 import chooseLap from '../assets/how-to/choose-lap.png'
-import syncStart from '../assets/how-to/sync-start.png'
-import syncFinish from '../assets/how-to/sync-finish.png'
+import syncResult from '../assets/how-to/sync-result.png'
 
 const title = 'How to capture a lap · LapCraft'
 const description = 'Connect LapCraft to GT7, capture a lap of telemetry, attach the PS5 replay, and sync the first frame.'
@@ -115,24 +114,14 @@ const description = 'Connect LapCraft to GT7, capture a lap of telemetry, attach
         </li>
         <li class="guide-step reveal">
           <div class="guide-copy">
-            <h3>Set the lap start</h3>
-            <p>Sync clip opens. Step to the first frame where the car crosses the line, then tap Use this frame.</p>
-            <p>If the HUD timer is counting up, type it in Timer on this frame to pull the start onto the line. Leave it empty when the HUD shows a lap time or the fastest-lap flash.</p>
+            <h3>Sync the clip</h3>
+            <p>Sync clip reads the lap timer off the replay and finds the first frame after the line. It shows that frame, the frame one lap later, and the strip that runs between them.</p>
+            <p>Drag the strip or step a frame with -1 and +1 if the start needs a nudge. If the read fails, set the start by hand on the frame where the car crosses; the end stays derived from the lap time.</p>
+            <p>Pick a replay quality, then tap Save clip.</p>
           </div>
           <figure class="guide-media">
-            <Image src={syncStart} alt="Sync clip screen with the ruler on the first frame after the line and Use this frame" width={720} loading="lazy" decoding="async" />
-            <figcaption>Start on the first frame past the line.</figcaption>
-          </figure>
-        </li>
-        <li class="guide-step reveal">
-          <div class="guide-copy">
-            <h3>Check the finish and save</h3>
-            <p>Step to the finish frame. It should show the car crossing the line one lap after the start. The card shows Finish frame and Finish marker.</p>
-            <p>If it is off, move the lap start. Choose a replay quality preset, then tap Save clip.</p>
-          </div>
-          <figure class="guide-media">
-            <Image src={syncFinish} alt="Sync clip finish frame showing the finish frame and lap time" width={720} loading="lazy" decoding="async" />
-            <figcaption>Finish on the line, one lap later.</figcaption>
+            <Image src={syncResult} alt="Sync clip screen showing the start and end frames, the scanned frame count and Save clip" width={720} loading="lazy" decoding="async" />
+            <figcaption>Both ends are set before you save.</figcaption>
           </figure>
         </li>
       </ol>
@@ -179,8 +168,8 @@ const description = 'Connect LapCraft to GT7, capture a lap of telemetry, attach
           <p>Check that auto-upload is on, the clip is under 3 minutes at 1080p, and the PS5 is online. If auto-upload was off, upload it from Media Gallery with Options > Upload to PlayStation App.</p>
         </div>
         <div class="card reveal">
-          <h3>The sync is off by a frame</h3>
-          <p>Step frames with -1 and +1. Use the timer field when the HUD timer is counting. Check that the finish frame shows the line. The clip and the telemetry will not line up 100% over a whole lap, but a frame of drift is close enough for analysis.</p>
+          <h3>The sync lands on the wrong frame</h3>
+          <p>Drag the strip or step a frame with -1 and +1. If auto-sync could not read the timer, set the start by hand and move it until the end frame shows the car crossing the line one lap later. The clip and the telemetry will not line up 100% over a whole lap, but a frame of drift is close enough for analysis.</p>
         </div>
       </div>
     </div>

@@ -98,7 +98,9 @@ If the preview package is missing, install a signed APK from the `preview-latest
 
 ## Device side effects
 
-`preflight` turns on stay-awake, extends the screen-off timeout, enables DND, shows touches when `--touches on`, and pins rotation for beat 04. These are snapshotted before the first change and restored through an `EXIT` trap, so the phone returns to its previous settings even when a take fails or the script is interrupted. `--stills` captures screenshots in a separate pass: running `adb screencap` while scrcpy records over a wireless link stalls the video stream, which is what froze beat 04 in the 11-28 run.
+`preflight` turns on stay-awake, extends the screen-off timeout, enables DND, shows touches when `--touches on`, and pins rotation for beat 04. These are snapshotted before the first change and restored through an `EXIT` trap, so the phone returns to its previous settings even when a take fails or the script is interrupted. `--stills [marketing|sync|all]` captures screenshots in a separate pass (no scrcpy): running `adb screencap` while scrcpy records over a wireless link stalls the video stream, which is what froze beat 04 in the 11-28 run. `marketing` shoots the Record screen, the player, the charts and both compare panes; `sync` shoots the landed Sync clip screen as `stills/sync-result.png` for the guide.
+
+The sync still needs a clip whose HUD timer matches the lap time, and the app's copy of an attached clip is private, so the human step is sharing that lap's clip from the PlayStation App to LapCraft. The script then opens the lap, uses `Edit lap` → `Resume sync` when a pending import is already there (or waits for the share and taps the row's `Replace` pill), waits for `frames scanned successfully`, hides the status bar with `policy_control` for the shot, and discards the copy so the attached replay stays. Rows in `Choose a lap` have no click action of their own: the pill is the target, which is why `demo.py tap-row-pill` matches it by the row's vertical range. If the phone leaves adb between runs the serial changes; take it from `adb mdns services`.
 
 ## Checks before publishing
 
