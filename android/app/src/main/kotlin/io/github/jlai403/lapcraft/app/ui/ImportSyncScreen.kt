@@ -27,13 +27,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -50,6 +56,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -107,8 +114,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private const val STILL_WIDTH = 640
-private const val STILL_HEIGHT = 360
+private const val STILL_WIDTH = 1280
+private const val STILL_HEIGHT = 720
 private const val STILL_DEBOUNCE_MS = 70L
 
 @Composable
@@ -973,11 +980,58 @@ internal fun ProbeViewer(
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onClose) { Text("Close") }
                 }
-                HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { page ->
-                    ProbePage(probes[page], lapTimeMs, spanMs, decode)
+                val scope = rememberCoroutineScope()
+                Box(modifier = Modifier.weight(1f)) {
+                    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                        ProbePage(probes[page], lapTimeMs, spanMs, decode)
+                    }
+                    PagerArrow(
+                        left = true,
+                        enabled = pager.currentPage > 0,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 8.dp),
+                        onClick = {
+                            scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
+                        },
+                    )
+                    PagerArrow(
+                        left = false,
+                        enabled = pager.currentPage < probes.lastIndex,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 8.dp),
+                        onClick = {
+                            scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
+                        },
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PagerArrow(
+    left: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f))
+            .alpha(if (enabled) 1f else 0.35f),
+    ) {
+        Icon(
+            imageVector = if (left) Icons.Filled.KeyboardArrowLeft else Icons.Filled.KeyboardArrowRight,
+            contentDescription = if (left) "Previous frame" else "Next frame",
+            tint = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -1026,7 +1080,7 @@ internal fun ProbePage(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 64.dp)
+                    .heightIn(max = 96.dp)
                     .clip(RoundedCornerShape(8.dp)),
             )
         }

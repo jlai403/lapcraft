@@ -311,10 +311,14 @@ object HudTimerReader {
 
     private fun cropTimer(bitmap: Bitmap, box: HudGlyphReader.Box?): Bitmap? {
         if (box == null) return null
-        val x = (box.x0 - CROP_PAD).coerceAtLeast(0)
-        val y = (box.y0 - CROP_PAD).coerceAtLeast(0)
-        val width = (box.x1 + CROP_PAD).coerceAtMost(bitmap.width) - x
-        val height = (box.y1 + CROP_PAD).coerceAtMost(bitmap.height) - y
+        // The reader's box lives in band-upscaled space; map it back before cropping the frame.
+        val rect = HudGlyphReader.frameRect(box, bitmap.width, bitmap.height)
+        val x = (rect.x0 - CROP_PAD).coerceAtLeast(0)
+        val y = (rect.y0 - CROP_PAD).coerceAtLeast(0)
+        val right = (rect.x1 + CROP_PAD).coerceAtMost(bitmap.width - 1)
+        val bottom = (rect.y1 + CROP_PAD).coerceAtMost(bitmap.height - 1)
+        val width = right - x + 1
+        val height = bottom - y + 1
         if (width <= 0 || height <= 0) return null
         return runCatching { Bitmap.createBitmap(bitmap, x, y, width, height) }.getOrNull()
     }
