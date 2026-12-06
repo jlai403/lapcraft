@@ -1,5 +1,7 @@
 # Sync Trim Strip Implementation Plan
 
+**Status:** Shipped in #89. The checkboxes below are the planning record and were not ticked task by task.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add a whole-clip tick strip above the sync footer so the lap start can be dragged on a frame-exact marker instead of typed or stepped to.

@@ -12,8 +12,7 @@ test('guide page loads with steps and images', async ({ page }) => {
     'Capture the lap',
     'Get the clip into the PS App',
     'Share the clip with LapCraft',
-    'Set the lap start',
-    'Check the finish and save',
+    'Sync the clip',
   ]) {
     await expect(page.getByRole('heading', { name: h })).toBeVisible()
   }

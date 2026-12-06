@@ -1,5 +1,7 @@
 # Sync Screen Simplification Implementation Plan
 
+**Status:** Shipped in #90, #91 and #92. The checkboxes below are the planning record and were not ticked task by task.
+
 > **For agentic workers:** Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Reduce the sync screen to three states: a probe grid while auto-sync runs, a start/end frame pair with one frame-stepping ruler when it finishes, and a one-line failure with retry.

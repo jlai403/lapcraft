@@ -47,6 +47,21 @@ if [ "$CHECK" -eq 0 ]; then
   fi
 
   STILLS="$ROOT/../tools/demo/stills"
+  HOWTO="$ASSETS/how-to"
+  mkdir -p "$HOWTO"
+
+  # how-to stills: 864 wide, the same 0.8 scale as the hand-captured pages
+  for name in sync-result; do
+    out="$HOWTO/$name.png"
+    if [ "$FORCE" -eq 1 ] || [ ! -f "$out" ]; then
+      if [ -f "$STILLS/$name.png" ]; then
+        echo "how-to/$name.png"
+        ffmpeg -y -hide_banner -loglevel error -i "$STILLS/$name.png" -frames:v 1 -vf "scale=864:-2" "$out"
+      else
+        echo "missing $STILLS/$name.png (run tools/demo/capture.sh --stills sync)" >&2
+      fi
+    fi
+  done
 
   # stills
   for name in lap-player charts; do

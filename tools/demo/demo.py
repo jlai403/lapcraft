@@ -32,14 +32,20 @@ def bounds(node: ET.Element) -> tuple[int, int, int, int]:
     return x1, y1, x2, y2
 
 
-def find(pattern: str, min_y: int = 0, row: bool = False) -> list[ET.Element]:
+def dump_root() -> ET.Element | None:
     try:
         adb("shell", "rm", "-f", DUMP_PATH)
         output = adb("shell", "uiautomator", "dump", DUMP_PATH)
         if "ERROR" in output:
-            return []
-        root = ET.fromstring(adb("exec-out", "cat", DUMP_PATH))
+            return None
+        return ET.fromstring(adb("exec-out", "cat", DUMP_PATH))
     except (subprocess.TimeoutExpired, RuntimeError, ET.ParseError):
+        return None
+
+
+def find(pattern: str, min_y: int = 0, row: bool = False) -> list[ET.Element]:
+    root = dump_root()
+    if root is None:
         return []
     parents = {child: parent for parent in root.iter() for child in parent}
     hits = []
@@ -59,6 +65,38 @@ def find(pattern: str, min_y: int = 0, row: bool = False) -> list[ET.Element]:
                 continue
         hits.append(node)
     return hits
+
+
+def tap_row_pill(time_label: str, label: str = "Replace", attempts: int = 20) -> None:
+    """Tap the [label] pill on the row whose lap time is [time_label].
+
+    Rows in Choose a lap carry no click action: the lap time text sits beside a
+    Replace/Attach pill, and the pill is the only target. Tapping the time does nothing
+    and a clickable-ancestor walk finds nothing, so match the row by vertical overlap.
+    """
+    for _ in range(attempts):
+        root = dump_root()
+        if root is not None:
+            row = next(
+                (
+                    bounds(node)
+                    for node in root.iter("node")
+                    if (node.get("text") or "").strip() == time_label
+                ),
+                None,
+            )
+            if row is not None:
+                for node in root.iter("node"):
+                    if (node.get("text") or "").strip() != label:
+                        continue
+                    box = bounds(node)
+                    if row[1] <= (box[1] + box[3]) // 2 <= row[3]:
+                        x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+                        adb("shell", "input", "tap", str(x), str(y))
+                        print(f"tap {label} on the {time_label} row at {x},{y}")
+                        return
+        time.sleep(0.5)
+    raise SystemExit(f"no {label} pill on the {time_label} row")
 
 
 def target(pattern: str, min_y: int = 0, row: bool = False) -> ET.Element:
@@ -275,6 +313,13 @@ def main() -> None:
     coords_cmd.add_argument("--min-y", type=int, default=0)
     coords_cmd.add_argument("--row", action="store_true")
 
+    pill_cmd = commands.add_parser(
+        "tap-row-pill",
+        help="tap the Replace/Attach pill on the row with this lap time",
+    )
+    pill_cmd.add_argument("time")
+    pill_cmd.add_argument("--label", default="Replace")
+
     swipe_cmd = commands.add_parser("swipe", help="drag a UI node horizontally")
     swipe_cmd.add_argument("pattern")
     swipe_cmd.add_argument("--min-y", type=int, default=0)
@@ -309,6 +354,8 @@ def main() -> None:
         tap(args.pattern, args.min_y, args.row)
     elif args.command == "coords":
         coords(args.pattern, args.min_y, args.row)
+    elif args.command == "tap-row-pill":
+        tap_row_pill(args.time, args.label)
     elif args.command == "swipe":
         swipe(args.pattern, args.dx, args.duration, args.min_y, args.repeat, args.gap)
     elif args.command == "screenshot":
