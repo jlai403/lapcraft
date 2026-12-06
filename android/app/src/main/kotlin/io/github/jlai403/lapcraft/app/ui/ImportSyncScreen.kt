@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,14 +20,18 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -80,6 +87,7 @@ import io.github.jlai403.lapcraft.app.settings.estimatedOriginalBytes
 import io.github.jlai403.lapcraft.app.settings.replayProfile
 import io.github.jlai403.lapcraft.app.telemetry.Telemetry
 import io.github.jlai403.lapcraft.core.clip.FrameTimeline
+import io.github.jlai403.lapcraft.core.clip.HudRead
 import io.github.jlai403.lapcraft.core.clip.HudSync
 import io.github.jlai403.lapcraft.core.clip.LapClock
 import io.github.jlai403.lapcraft.core.clip.SyncCheck
@@ -162,7 +170,7 @@ fun ImportSyncScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var confirmCancel by remember { mutableStateOf(false) }
     var hadClip by remember { mutableStateOf(false) }
-    var reviewProbes by remember { mutableStateOf(false) }
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
     var scrubBaseMs by remember { mutableLongStateOf(0L) }
     var startStill by remember { mutableStateOf<ImageBitmap?>(null) }
     var endStill by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -368,9 +376,11 @@ fun ImportSyncScreen(
             autoSync is AutoSync.Reading || autoSync is AutoSync.Idle -> ReadingBody(
                 probes = probes,
                 progress = autoSyncProgress,
+                onOpenProbe = { viewerIndex = it },
             )
             else -> ReadyBody(
                 lap = currentLap,
+                probes = probes,
                 range = range,
                 check = check,
                 autoSync = autoSync,
@@ -406,7 +416,7 @@ fun ImportSyncScreen(
                 onSetStart = { ms -> setStart(ms) },
                 onStartByHand = { autoSync = AutoSync.Manual },
                 onRetry = { retry++ },
-                onReview = { reviewProbes = true },
+                onReview = { viewerIndex = 0 },
                 onCopyDiagnostics = { copyDiagnostics() },
                 onDiscard = { confirmCancel = true },
                 onSave = {
@@ -481,15 +491,15 @@ fun ImportSyncScreen(
         }
     }
 
-    val hud = autoSync as? AutoSync.Hud
-    if (reviewProbes && hud != null && currentLap != null) {
-        ProbeReviewSheet(
-            result = hud.result,
+    val viewerPage = viewerIndex
+    if (viewerPage != null && probes.isNotEmpty() && currentLap != null) {
+        ProbeViewer(
             probes = probes,
+            startIndex = viewerPage,
             lapTimeMs = currentLap.lapTimeMs,
             spanMs = currentLap.lapSpanMs,
-            onCopyDiagnostics = { copyDiagnostics() },
-            onClose = { reviewProbes = false },
+            decode = { ms -> stills?.frame(ms, 1280, 720)?.asImageBitmap() },
+            onClose = { viewerIndex = null },
         )
     }
 
@@ -582,7 +592,7 @@ private fun EmptySource(
 }
 
 @Composable
-private fun ReadingBody(probes: List<HudProbe>, progress: Int) {
+internal fun ReadingBody(probes: List<HudProbe>, progress: Int, onOpenProbe: (Int) -> Unit = {}) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -604,20 +614,30 @@ private fun ReadingBody(probes: List<HudProbe>, progress: Int) {
             Spacer(Modifier.weight(1f))
             NumericText("$progress%", style = MaterialTheme.typography.labelMedium)
         }
-        ProbeGrid(probes)
+        Text(
+            "Reading the HUD timer on each frame to find where the lap starts and ends.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ProbeGrid(probes, onOpen = onOpenProbe)
     }
 }
 
 @Composable
-internal fun ProbeGrid(probes: List<HudProbe>, columns: Int = 4) {
+internal fun ProbeGrid(
+    probes: List<HudProbe>,
+    columns: Int = 3,
+    onOpen: (Int) -> Unit = {},
+) {
     Column(
         modifier = Modifier.fillMaxWidth().testTag("probe-grid"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        probes.chunked(columns).forEach { row ->
+        probes.chunked(columns).forEachIndexed { rowIndex, row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { probe ->
-                    ProbeCell(probe, Modifier.weight(1f))
+                row.forEachIndexed { columnIndex, probe ->
+                    val index = rowIndex * columns + columnIndex
+                    ProbeCell(probe, index, onOpen, Modifier.weight(1f))
                 }
                 repeat(columns - row.size) {
                     Spacer(Modifier.weight(1f))
@@ -628,8 +648,18 @@ internal fun ProbeGrid(probes: List<HudProbe>, columns: Int = 4) {
 }
 
 @Composable
-private fun ProbeCell(probe: HudProbe, modifier: Modifier = Modifier) {
-    Column(modifier) {
+private fun ProbeCell(
+    probe: HudProbe,
+    index: Int,
+    onOpen: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val read = probe.timerMs?.let(::lapTimeLabel) ?: "-"
+    Column(
+        modifier = modifier
+            .testTag("probe-$index")
+            .clickable { onOpen(index) },
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -647,11 +677,15 @@ private fun ProbeCell(probe: HudProbe, modifier: Modifier = Modifier) {
                 )
             }
         }
+        NumericText(
+            read,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(top = 3.dp),
+        )
         Text(
             formatMillis(probe.clipMs),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp),
         )
     }
 }
@@ -659,6 +693,7 @@ private fun ProbeCell(probe: HudProbe, modifier: Modifier = Modifier) {
 @Composable
 private fun ReadyBody(
     lap: LapView?,
+    probes: List<HudProbe>,
     range: TrimRange?,
     check: SyncCheck?,
     autoSync: AutoSync,
@@ -709,29 +744,21 @@ private fun ReadyBody(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FramePane(
-                    label = "START",
-                    ms = startMs,
-                    still = startStill,
-                    modifier = Modifier.weight(1f),
-                )
-                FramePane(
-                    label = "END",
-                    ms = endMs,
-                    still = endStill,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            FramePane(label = "START", ms = startMs, still = startStill)
+            FramePane(label = "END", ms = endMs, still = endStill)
             when (val state = autoSync) {
-                is AutoSync.Hud -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "${state.result.inliers} of ${state.result.total} probes agree",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onReview) { Text("Review probes") }
+                is AutoSync.Hud -> {
+                    val read = probes.count { it.timerMs != null }
+                    val scanned = probes.size.coerceAtLeast(1)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "$read of $scanned frames scanned successfully",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onReview) { Text("Review frames") }
+                    }
                 }
                 AutoSync.Manual -> Text(
                     "Lap start set by you.",
@@ -754,17 +781,19 @@ private fun ReadyBody(
                     onStartChange = onSetStart,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                RulerRow(
-                    startMs = startMs ?: 0L,
-                    durationMs = durationMs,
-                    frameStepMs = frameStepMs,
-                    enabled = durationMs > 0,
-                    hapticsEnabled = hapticsEnabled,
-                    onStep = onStep,
-                    onScrubStart = onScrubStart,
-                    onScrub = onScrub,
-                    onScrubEnd = onScrubEnd,
-                )
+                if (autoSync is AutoSync.Manual || autoSync is AutoSync.Failed) {
+                    RulerRow(
+                        startMs = startMs ?: 0L,
+                        durationMs = durationMs,
+                        frameStepMs = frameStepMs,
+                        enabled = durationMs > 0,
+                        hapticsEnabled = hapticsEnabled,
+                        onStep = onStep,
+                        onScrubStart = onScrubStart,
+                        onScrub = onScrub,
+                        onScrubEnd = onScrubEnd,
+                    )
+                }
                 check?.let { result ->
                     if (result != SyncCheck.Ok) {
                         Text(
@@ -823,7 +852,7 @@ private fun ReadyBody(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (autoSync !is AutoSync.Manual) {
-                    GhostPill("Set start by hand", onStartByHand, Modifier.weight(1f))
+                    GhostPill("Set start frame manually", onStartByHand, Modifier.weight(1f))
                 }
                 GhostPill("Retry auto-sync", onRetry, Modifier.weight(1f))
             }
@@ -913,68 +942,118 @@ private fun FramePane(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProbeReviewSheet(
-    result: HudSyncResult,
+internal fun ProbeViewer(
     probes: List<HudProbe>,
+    startIndex: Int,
     lapTimeMs: Int,
     spanMs: Int,
-    onCopyDiagnostics: () -> Unit,
+    decode: suspend (Long) -> ImageBitmap?,
     onClose: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onClose) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                "Probes · ${result.inliers} of ${result.total} agree",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            result.reads.forEach { read ->
-                val thumb = probes.firstOrNull { it.clipMs == read.clipMs }?.thumb
+    val pager = rememberPagerState(
+        initialPage = startIndex.coerceIn(0, probes.lastIndex.coerceAtLeast(0)),
+    ) { probes.size }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(64.dp)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                    ) {
-                        if (thumb != null) {
-                            Image(
-                                bitmap = thumb.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "HUD ${lapTimeLabel(read.timerMs)}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            "Start ${formatMillis(HudSync.impliedStartMs(read, lapTimeMs, spanMs))}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                     NumericText(
-                        formatMillis(read.clipMs),
-                        style = MaterialTheme.typography.labelSmall,
+                        "${pager.currentPage + 1} of ${probes.size}",
+                        style = MaterialTheme.typography.labelLarge,
                     )
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("Close") }
+                }
+                HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { page ->
+                    ProbePage(probes[page], lapTimeMs, spanMs, decode)
                 }
             }
-            TextButton(onClick = onCopyDiagnostics) { Text("Copy sync diagnostics") }
+        }
+    }
+}
+
+@Composable
+internal fun ProbePage(
+    probe: HudProbe,
+    lapTimeMs: Int,
+    spanMs: Int,
+    decode: suspend (Long) -> ImageBitmap?,
+) {
+    var still by remember(probe.clipMs) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(probe.clipMs) { still = decode(probe.clipMs) }
+    val hud = probe.timerMs
+    val start = hud?.let {
+        HudSync.impliedStartMs(HudRead(probe.clipMs, it), lapTimeMs, spanMs)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            val frame = still ?: probe.thumb?.asImageBitmap()
+            if (frame != null) {
+                Image(
+                    bitmap = frame,
+                    contentDescription = "Clip frame at ${formatMillis(probe.clipMs)}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        probe.timerCrop?.let { crop ->
+            Image(
+                bitmap = crop.asImageBitmap(),
+                contentDescription = "HUD timer",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 64.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+            )
+        }
+        NumericText(
+            "HUD ${hud?.let(::lapTimeLabel) ?: "-"}",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            buildString {
+                append("Clip ${formatMillis(probe.clipMs)}")
+                if (start != null) append(" · Start ${formatMillis(start)}")
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (hud != null) {
+            Text(
+                "score %.2f · margin %.2f".format(probe.score, probe.margin),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                "No timer read on this frame.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

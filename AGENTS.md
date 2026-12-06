@@ -56,23 +56,27 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 - The frame ruler only scrubs: a tap does nothing (no seek, no pause), and a horizontal drag past
   the touch slop steps frames from the playhead the drag started on. There is no jump-to-place.
 - Sync sets the **lap start** on one screen with three states and no video player. While auto-sync
-  reads, the screen shows a loader and a grid of the probe frames as they decode. When it lands, it
-  shows the start and end frames side by side (`ClipStills`, two `MediaMetadataRetriever` stills
-  behind a 70 ms debounce), their clip times, the `TrimStrip`, one compact `FrameRuler` row with
-  `−1`/`+1`, a one-line compression summary, `Save clip`, `Set start by hand` and `Retry auto-sync`.
-  The strip, the ruler and the frame steps all move the start (`core/clip/TrimTicks`); the end
-  follows `lapSpanMs` and stays derived, and `SyncValidator` blocks a save whose end is off the line.
-  A failed read leaves the start unset, disables Save, and shows one warning line. `Review probes`
-  opens a sheet of the accepted reads with the start each implies (`HudSync.impliedStartMs`). There
-  is no typed HUD offset.
+  reads, the screen shows a loader, one line explaining the scan, and a three-column grid of the
+  probe frames as they decode, each captioned with its HUD read and clip time. When it lands, it
+  shows the start and end frames stacked full width (`ClipStills`, two `MediaMetadataRetriever`
+  stills behind a 70 ms debounce), their clip times, `N of M frames scanned successfully`, the
+  `TrimStrip`, a one-line compression summary, `Save clip`, `Set start frame manually` and
+  `Retry auto-sync`. The frame ruler exists only in `Manual` or `Failed`, so a landed sync offers
+  the strip alone; the strip, the ruler and the frame steps all move the start
+  (`core/clip/TrimTicks`), the end follows `lapSpanMs` and stays derived, and `SyncValidator` blocks
+  a save whose end is off the line. A failed read leaves the start unset, disables Save, and shows
+  one warning line. `Review frames` opens a pager of all probes, each with a 720p still decoded on
+  demand, the magnified timer crop the reader scored, and the implied start
+  (`HudSync.impliedStartMs`); tapping a grid cell opens the same pager at that probe. There is no
+  typed HUD offset.
 - Auto-sync reads the replay HUD lap timer. It **always runs** when a replay is attached:
   `ImportSyncScreen` holds one `AutoSync` state (`Reading`/`Hud`/`Failed`/`Manual`) in an effect keyed
   on the source, the lap and a retry counter, so picking a different file restarts it and
   `Retry auto-sync` reruns only the reader. A failed read leaves **no** lap start at all (there is no
   `duration - lapSpan` guess any more), shows `Auto-sync could not read the lap timer. Set the first
   frame by hand.`, and keeps Save disabled until the user picks a frame; the status line then reads
-  `Lap start set by you.`. `HudTimerReader` emits each probe (`HudProbe`: clip ms, timer ms, 192x108
-  thumb) through `onProbe` for the grid and the review sheet. Probes snap to keyframes
+  `Lap start set by you.`. `HudTimerReader` emits each probe (`HudProbe`: clip ms, timer ms, 320x180
+  thumb, timer crop) through `onProbe` for the grid and the frame pager. Probes snap to keyframes
   (`readKeyframeTimes` in
   `app/replay/ClipFrameTimes.kt`; the nearest keyframe inside the lap window, deduped) and decode with
   `OPTION_CLOSEST_SYNC`, using the extractor's keyframe PTS as the clip time, so 20 probes cost about 20
