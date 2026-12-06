@@ -302,6 +302,28 @@ class HudGlyphReaderTest {
     }
 
     @Test
+    fun `a calibrated box maps back inside the timer band`() {
+        val image = ImageIO.read(
+            HudGlyphReader::class.java.getResourceAsStream("/hud1080/frame1080_15232.jpg")
+                ?: error("missing fixture"),
+        )
+        val calibration = HudGlyphReader.calibrate(gray(image), image.width, image.height)
+        assertNotNull(calibration, "fixture did not calibrate")
+        val rect = HudGlyphReader.frameRect(calibration!!.box, image.width, image.height)
+
+        val bandX0 = (image.width * 0.36f).toInt()
+        val bandX1 = (image.width * 0.64f).toInt()
+        val bandY0 = (image.height * 0.16f).toInt()
+        val bandY1 = (image.height * 0.32f).toInt()
+        assertTrue(rect.x0 >= bandX0 && rect.x1 <= bandX1, "$rect outside x band")
+        assertTrue(rect.y0 >= bandY0 && rect.y1 <= bandY1, "$rect outside y band")
+        val width = rect.x1 - rect.x0 + 1
+        val height = rect.y1 - rect.y0 + 1
+        assertTrue(width in 100..400, "crop width $width")
+        assertTrue(height in 12..80, "crop height $height")
+    }
+
+    @Test
     fun `reads real frames and recovers the lap start`() {
         val glyphs = atlas()
         val text = HudGlyphReader::class.java.getResourceAsStream("/hud/frames.json")

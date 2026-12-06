@@ -67,7 +67,8 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
   a save whose end is off the line. A failed read leaves the start unset, disables Save, and shows
   one warning line. `Review frames` opens a pager of all probes, each with a 720p still decoded on
   demand, the magnified timer crop the reader scored, and the implied start
-  (`HudSync.impliedStartMs`); tapping a grid cell opens the same pager at that probe. There is no
+  (`HudSync.impliedStartMs`); left and right arrows step pages and dim at the ends, and tapping a
+  grid cell opens the same pager at that probe. There is no
   typed HUD offset.
 - Auto-sync reads the replay HUD lap timer. It **always runs** when a replay is attached:
   `ImportSyncScreen` holds one `AutoSync` state (`Reading`/`Hud`/`Failed`/`Manual`) in an effect keyed
@@ -86,7 +87,8 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
   the millisecond strokes. `core/hud/HudGlyphReader` crops the fixed timer band, calibrates the timer box
   and the eight `M:SS.mmm` x-slots from up to six frames (median across candidates, so one bad HUD row or
   split digit cannot win), reuses those slots for every probe, and normalizes each glyph to 40x48 from
-  mask-based ink bounds before scoring against a 192-glyph atlas
+  mask-based ink bounds (its box is in band-upscaled space, so `HudGlyphReader.frameRect` is the only
+  correct way to crop the timer out of a frame) before scoring against a 192-glyph atlas
   (`core/src/main/resources/hud/atlas.bin`). The 20 probes are spread over four strata of the lap
   window, so the lead-in and the tail after the line never waste a probe. `core/clip/HudSync.vote` drops
   reads outside the plausible start window and reads whose timer stalled, then takes the densest cluster

@@ -122,6 +122,25 @@ object HudGlyphReader {
     }
 
     /**
+     * Maps a box from the band-upscaled space of [prepare] and [calibrate] back to frame pixels.
+     * Anything that crops the source frame must go through this, not use the raw box.
+     */
+    fun frameRect(box: Box, width: Int, height: Int): Box {
+        if (width <= 0 || height <= 0) return box
+        val bandX = (width * BAND_X0).toInt()
+        val bandY = (height * BAND_Y0).toInt()
+        val bandX1 = (width * BAND_X1).toInt()
+        val bandY1 = (height * BAND_Y1).toInt()
+        fun mapX(value: Int): Int = (bandX + value.toFloat() / UPSCALE).roundToInt()
+        fun mapY(value: Int): Int = (bandY + value.toFloat() / UPSCALE).roundToInt()
+        val x0 = mapX(box.x0).coerceIn(bandX, bandX1 - 1)
+        val y0 = mapY(box.y0).coerceIn(bandY, bandY1 - 1)
+        val x1 = mapX(box.x1).coerceIn(x0, bandX1 - 1)
+        val y1 = mapY(box.y1).coerceIn(y0, bandY1 - 1)
+        return Box(x0, y0, x1, y1)
+    }
+
+    /**
      * Finds the timer box and the eight fixed x-slots from one clean frame.
      * Requires exactly eight column runs with a colon at position 1 and a dot
      * at position 4; a stray or split run makes the frame unusable.

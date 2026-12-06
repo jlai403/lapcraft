@@ -1,7 +1,10 @@
 package io.github.jlai403.lapcraft.app.ui
 
 import android.app.Application
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import io.github.jlai403.lapcraft.app.replay.HudProbe
 import org.junit.Rule
@@ -29,6 +32,29 @@ class ProbeViewTest {
         ).assertExists()
         compose.onNodeWithText("Reading the lap timer… 3 of 20").assertExists()
         compose.onNodeWithText("40%").assertExists()
+    }
+
+    @Test
+    fun `the pager shows both arrows and disables the ends`() {
+        val probes = List(4) { HudProbe(clipMs = it * 1_000L, timerMs = 400 + it, thumb = null) }
+        compose.setContent {
+            LapCraftTheme {
+                ProbeViewer(
+                    probes = probes,
+                    startIndex = 0,
+                    lapTimeMs = 90_000,
+                    spanMs = 90_000,
+                    decode = { null },
+                    onClose = {},
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("Previous frame")
+            .assertExists()
+            .assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Next frame")
+            .assertExists()
+            .assertIsEnabled()
     }
 
     @Test
