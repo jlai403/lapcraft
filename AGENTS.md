@@ -229,6 +229,13 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 - Build: `org.gradle.caching` and configuration cache are on; app unit tests run with 2 forks and a
   1 GB heap (`android/app/build.gradle.kts`). Inner loop is `:app:assembleDebug` (~3 s) plus targeted
   `--tests`; `:app:lintDebug` (~25 s) is CI/pre-merge only.
+- Compose tests that compose a screen whose effects hop through `withContext(Dispatchers.IO)` use
+  `runComposeUiTest(effectContext = StandardTestDispatcher())`, not `createComposeRule`: the rule's
+  composition dispatcher is unconfined, so those effects resume on the IO worker and the state writes
+  that follow touch views off the main thread, which throws `CalledFromWrongThreadException`
+  intermittently and gets blamed on whichever test happens to be running. Click a node that is off
+  screen with `performSemanticsAction(SemanticsActions.OnClick)`; `performScrollTo` and
+  `performScrollToNode` spin in `findClosestParentNode` under this dispatcher.
 - Robolectric android-all is resolved as a Gradle dependency (`robolectricJars`) and copied into
   `build/robolectric-jars` with `robolectric.dependency.dir` set, so tests never fetch from Maven
   Central at runtime. Update the pinned coordinate when bumping Robolectric or changing `@Config(sdk)`. TrackMap's root carries `testTag("track-map")`.
