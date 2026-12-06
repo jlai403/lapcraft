@@ -2,8 +2,10 @@ package io.github.jlai403.lapcraft.app.ui
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -11,31 +13,37 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
+import androidx.compose.ui.test.runComposeUiTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.core.app.ApplicationProvider
 import io.github.jlai403.lapcraft.app.settings.ReplayPreset
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.core.session.LapId
-import org.junit.Rule
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
+/**
+ * Composed through [runComposeUiTest] with a standard test dispatcher on purpose.
+ * `createComposeRule` installs an unconfined composition dispatcher, so this screen's
+ * effects resume on the IO worker after `withContext(Dispatchers.IO)` and then write
+ * state off the main thread, which intermittently throws CalledFromWrongThreadException
+ * from the attached view. A standard dispatcher keeps every state write on the test thread.
+ */
+@OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImportSyncScreenTest {
-    @get:Rule
-    val compose = createComposeRule()
-
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
-    private fun screen() {
-        compose.setContent {
+    private fun ComposeUiTest.screen() {
+        setContent {
             LapCraftTheme {
                 ImportSyncScreen(
                     lapId = LapId("session-1"),
@@ -48,127 +56,133 @@ class ImportSyncScreenTest {
     }
 
     @Test
-    fun `missing replay is explained`() {
+    fun `missing replay is explained`() = runComposeUiTest(effectContext = StandardTestDispatcher()) {
         SessionFixtures.install(context, SessionFixtures.session(lapTimesMs = listOf(90_000)))
 
         screen()
 
-        compose.waitUntil(10_000L) {
-            compose.onAllNodesWithTag("sync-attach-replay").fetchSemanticsNodes().isNotEmpty()
+        waitUntil(timeoutMillis = TIMEOUT) {
+            onAllNodesWithTag("sync-attach-replay").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("No replay attached").assertExists()
-        compose.onNodeWithText("Sync clip").assertExists()
+        onNodeWithText("No replay attached").assertExists()
+        onNodeWithText("Sync clip").assertExists()
     }
 
     @Test
-    fun `attached replay shows the clip pair and hides the attach card`() {
-        SessionFixtures.install(
-            context,
-            SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
-        )
+    fun `attached replay shows the clip pair and hides the attach card`() =
+        runComposeUiTest(effectContext = StandardTestDispatcher()) {
+            SessionFixtures.install(
+                context,
+                SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
+            )
 
-        screen()
+            screen()
 
-        compose.waitUntil(TIMEOUT) {
-            compose.onAllNodesWithText("Saving replaces the current replay. Discard keeps it.")
-                .fetchSemanticsNodes().isNotEmpty()
+            waitUntil(timeoutMillis = TIMEOUT) {
+                onAllNodesWithText("Saving replaces the current replay. Discard keeps it.")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            onAllNodesWithTag("sync-attach-replay").fetchSemanticsNodes().isEmpty()
+            onNodeWithTag("trim-strip").assertExists()
+            onNodeWithContentDescription("START frame").assertExists()
+            onNodeWithContentDescription("END frame").assertExists()
         }
-        compose.onAllNodesWithTag("sync-attach-replay").fetchSemanticsNodes().isEmpty()
-        compose.onNodeWithTag("trim-strip").assertExists()
-        compose.onNodeWithContentDescription("START frame").assertExists()
-        compose.onNodeWithContentDescription("END frame").assertExists()
-    }
 
     @Test
-    fun `replacing a clip says the current one is kept on discard`() {
-        SessionFixtures.install(
-            context,
-            SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
-        )
+    fun `replacing a clip says the current one is kept on discard`() =
+        runComposeUiTest(effectContext = StandardTestDispatcher()) {
+            SessionFixtures.install(
+                context,
+                SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
+            )
 
-        screen()
+            screen()
 
-        compose.waitUntil(TIMEOUT) {
-            compose.onAllNodesWithText("Saving replaces the current replay. Discard keeps it.")
-                .fetchSemanticsNodes().isNotEmpty()
+            waitUntil(timeoutMillis = TIMEOUT) {
+                onAllNodesWithText("Saving replaces the current replay. Discard keeps it.")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
         }
-    }
 
     @Test
-    fun `one frame control replaces the playback transport`() {
-        SessionFixtures.install(
-            context,
-            SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
-        )
+    fun `one frame control replaces the playback transport`() =
+        runComposeUiTest(effectContext = StandardTestDispatcher()) {
+            SessionFixtures.install(
+                context,
+                SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
+            )
 
-        screen()
+            screen()
 
-        compose.waitUntil(TIMEOUT) {
-            compose.onAllNodesWithTag("frame-forward").fetchSemanticsNodes().isNotEmpty()
+            waitUntil(timeoutMillis = TIMEOUT) {
+                onAllNodesWithTag("frame-forward").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithContentDescription("Frame ruler").assertExists()
+            onNodeWithContentDescription("Step back one frame").assertExists()
+            onNodeWithContentDescription("Step forward one frame").assertExists()
+            onAllNodesWithContentDescription("Play").fetchSemanticsNodes().isEmpty()
+            onAllNodesWithContentDescription("Previous brake point").fetchSemanticsNodes().isEmpty()
+            onAllNodesWithContentDescription("Next brake point").fetchSemanticsNodes().isEmpty()
+            onAllNodesWithText("Use this frame").fetchSemanticsNodes().isEmpty()
         }
-        compose.onNodeWithContentDescription("Frame ruler").assertExists()
-        compose.onNodeWithContentDescription("Step back one frame").assertExists()
-        compose.onNodeWithContentDescription("Step forward one frame").assertExists()
-        compose.onAllNodesWithContentDescription("Play").fetchSemanticsNodes().isEmpty()
-        compose.onAllNodesWithContentDescription("Previous brake point").fetchSemanticsNodes().isEmpty()
-        compose.onAllNodesWithContentDescription("Next brake point").fetchSemanticsNodes().isEmpty()
-        compose.onAllNodesWithText("Use this frame").fetchSemanticsNodes().isEmpty()
-    }
 
     @Test
-    fun `stepping back keeps the control enabled`() {
-        SessionFixtures.install(
-            context,
-            SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
-        )
+    fun `stepping back keeps the control enabled`() =
+        runComposeUiTest(effectContext = StandardTestDispatcher()) {
+            SessionFixtures.install(
+                context,
+                SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
+            )
 
-        screen()
+            screen()
 
-        compose.waitUntil(TIMEOUT) {
-            compose.onAllNodesWithTag("frame-forward").fetchSemanticsNodes().isNotEmpty()
+            waitUntil(timeoutMillis = TIMEOUT) {
+                onAllNodesWithTag("frame-forward").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithTag("frame-back").performTouchInput { click() }
+            waitForIdle()
+            onNodeWithTag("frame-back").assertExists()
         }
-        compose.onNodeWithTag("frame-back").performTouchInput { click() }
-        compose.waitForIdle()
-        compose.onNodeWithTag("frame-back").assertExists()
-    }
 
     @Test
-    fun `compression stays one line until it is changed`() {
-        SessionFixtures.install(
-            context,
-            SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
-        )
-        SettingsStore(context).replayPreset = ReplayPreset.Balanced
+    fun `compression stays one line until it is changed`() =
+        runComposeUiTest(effectContext = StandardTestDispatcher()) {
+            SessionFixtures.install(
+                context,
+                SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
+            )
+            SettingsStore(context).replayPreset = ReplayPreset.Balanced
 
-        screen()
+            screen()
 
-        compose.waitUntil(TIMEOUT) {
-            compose.onAllNodesWithText("Change").fetchSemanticsNodes().isNotEmpty()
+            waitUntil(timeoutMillis = TIMEOUT) {
+                onAllNodesWithText("Change").fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("Balanced", substring = true).assertExists()
+            onAllNodesWithText("Preset").fetchSemanticsNodes().isEmpty()
+            onNodeWithText("Change").performSemanticsAction(SemanticsActions.OnClick)
+            onNodeWithText("Preset").assertExists()
         }
-        compose.onNodeWithText("Balanced", substring = true).assertExists()
-        compose.onAllNodesWithText("Preset").fetchSemanticsNodes().isEmpty()
-        compose.onNodeWithText("Change").performScrollTo().performClick()
-        compose.onNodeWithText("Preset").assertExists()
-    }
 
     @Test
-    fun `failed auto sync leaves the lap start unset and save disabled`() {
-        SessionFixtures.install(
-            context,
-            SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
-        )
+    fun `failed auto sync leaves the lap start unset and save disabled`() =
+        runComposeUiTest(effectContext = StandardTestDispatcher()) {
+            SessionFixtures.install(
+                context,
+                SessionFixtures.session(lapTimesMs = listOf(90_000), pendingSource = true),
+            )
 
-        screen()
+            screen()
 
-        compose.waitUntil(TIMEOUT) {
-            compose.onAllNodesWithText(
-                "Auto-sync could not read the lap timer. Set the first frame by hand.",
-            ).fetchSemanticsNodes().isNotEmpty()
+            waitUntil(timeoutMillis = TIMEOUT) {
+                onAllNodesWithText(
+                    "Auto-sync could not read the lap timer. Set the first frame by hand.",
+                ).fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithText("Save clip").assertIsNotEnabled()
+            onNodeWithText("Retry auto-sync").assertExists()
+            onNodeWithText("Set start frame manually").assertExists()
         }
-        compose.onNodeWithText("Save clip").assertIsNotEnabled()
-        compose.onNodeWithText("Retry auto-sync").assertExists()
-        compose.onNodeWithText("Set start frame manually").assertExists()
-    }
 
     private companion object {
         const val TIMEOUT = 10_000L
