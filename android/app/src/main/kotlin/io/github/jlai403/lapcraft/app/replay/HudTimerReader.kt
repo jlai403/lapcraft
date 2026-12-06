@@ -25,11 +25,14 @@ data class HudSyncResult(
     val keyframes: Boolean = false,
 )
 
-/** One probe frame as it was read, for the sync screen's probe grid and review sheet. */
+/** One probe frame as it was read, for the sync screen's probe grid and frame viewer. */
 data class HudProbe(
     val clipMs: Long,
     val timerMs: Int?,
     val thumb: Bitmap?,
+    val timerCrop: Bitmap? = null,
+    val score: Float = 0f,
+    val margin: Float = 0f,
 )
 
 /**
@@ -95,7 +98,14 @@ object HudTimerReader {
             val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(points.size)
             for ((index, clipMs) in points.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                val frame = frameGray(retriever, clipMs, size, syncOnly, wantThumb = true) ?: continue
+                val frame = frameGray(
+                    retriever,
+                    clipMs,
+                    size,
+                    syncOnly,
+                    wantThumb = true,
+                    cropBox = box,
+                ) ?: continue
                 val prep = if (calibration != null) {
                     HudGlyphReader.prepare(
                         frame.gray, frame.width, frame.height,
@@ -108,7 +118,7 @@ object HudTimerReader {
                 val read = prep?.let {
                     HudGlyphReader.read(it, glyphs, lapTimeMs, spanMs, clipMs, startMax)
                 }
-                onProbe(HudProbe(clipMs, read?.timerMs, frame.thumb))
+                onProbe(HudProbe(clipMs, read?.timerMs, frame.thumb, frame.timerCrop, read?.score ?: 0f, read?.margin ?: 0f))
                 if (prep == null || read == null) {
                     onProgress(index + 1, points.size)
                     continue
@@ -162,12 +172,16 @@ object HudTimerReader {
         val width: Int,
         val height: Int,
         val thumb: Bitmap?,
+        val timerCrop: Bitmap?,
     )
 
     private data class FrameSize(val width: Int, val height: Int)
 
-    private const val THUMB_WIDTH = 192
-    private const val THUMB_HEIGHT = 108
+    private const val THUMB_WIDTH = 320
+    private const val THUMB_HEIGHT = 180
+
+    /** Room around the timer box so the crop keeps the digits off its own edge. */
+    private const val CROP_PAD = 4
 
     /**
      * Probe positions spread over four strata of the lap window. The lead-in
@@ -260,6 +274,7 @@ object HudTimerReader {
         size: FrameSize,
         syncOnly: Boolean,
         wantThumb: Boolean = false,
+        cropBox: HudGlyphReader.Box? = null,
     ): Frame? {
         val option = if (syncOnly) {
             MediaMetadataRetriever.OPTION_CLOSEST_SYNC
@@ -279,6 +294,7 @@ object HudTimerReader {
             return null
         }
         val thumb = if (wantThumb) scaleThumb(bitmap) else null
+        val crop = if (wantThumb) cropTimer(bitmap, cropBox) else null
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         bitmap.recycle()
@@ -290,7 +306,17 @@ object HudTimerReader {
             val b = p and 0xFF
             gray[i] = (r * 299 + g * 587 + b * 114) / 1_000
         }
-        return Frame(gray, w, h, thumb)
+        return Frame(gray, w, h, thumb, crop)
+    }
+
+    private fun cropTimer(bitmap: Bitmap, box: HudGlyphReader.Box?): Bitmap? {
+        if (box == null) return null
+        val x = (box.x0 - CROP_PAD).coerceAtLeast(0)
+        val y = (box.y0 - CROP_PAD).coerceAtLeast(0)
+        val width = (box.x1 + CROP_PAD).coerceAtMost(bitmap.width) - x
+        val height = (box.y1 + CROP_PAD).coerceAtMost(bitmap.height) - y
+        if (width <= 0 || height <= 0) return null
+        return runCatching { Bitmap.createBitmap(bitmap, x, y, width, height) }.getOrNull()
     }
 
     private fun scaleThumb(bitmap: Bitmap): Bitmap? {

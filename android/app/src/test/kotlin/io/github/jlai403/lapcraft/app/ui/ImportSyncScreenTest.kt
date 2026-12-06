@@ -167,7 +167,7 @@ class ImportSyncScreenTest {
         }
         compose.onNodeWithText("Save clip").assertIsNotEnabled()
         compose.onNodeWithText("Retry auto-sync").assertExists()
-        compose.onNodeWithText("Set start by hand").assertExists()
+        compose.onNodeWithText("Set start frame manually").assertExists()
     }
 
     private companion object {

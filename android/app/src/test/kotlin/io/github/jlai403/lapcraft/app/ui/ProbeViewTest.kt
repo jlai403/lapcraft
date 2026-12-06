@@ -1,0 +1,62 @@
+package io.github.jlai403.lapcraft.app.ui
+
+import android.app.Application
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import io.github.jlai403.lapcraft.app.replay.HudProbe
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ProbeViewTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    @Test
+    fun `the reading state explains the scan`() {
+        val probes = List(3) { HudProbe(clipMs = it * 1_000L, timerMs = null, thumb = null) }
+        compose.setContent {
+            LapCraftTheme { ReadingBody(probes = probes, progress = 40) }
+        }
+        compose.onNodeWithText(
+            "Reading the HUD timer on each frame to find where the lap starts and ends.",
+        ).assertExists()
+        compose.onNodeWithText("Reading the lap timer… 3 of 20").assertExists()
+        compose.onNodeWithText("40%").assertExists()
+    }
+
+    @Test
+    fun `a probe page captions the HUD read and the implied start`() {
+        val probe = HudProbe(clipMs = 1_000, timerMs = 412, thumb = null, timerCrop = null)
+        compose.setContent {
+            LapCraftTheme {
+                ProbePage(
+                    probe = probe,
+                    lapTimeMs = 90_000,
+                    spanMs = 90_000,
+                    decode = { null },
+                )
+            }
+        }
+        compose.onNodeWithText("HUD 0:00.412").assertExists()
+        compose.onNodeWithText("Clip 0:01.000 · Start 0:00.588").assertExists()
+    }
+
+    @Test
+    fun `a probe without a read says so`() {
+        val probe = HudProbe(clipMs = 2_000, timerMs = null, thumb = null)
+        compose.setContent {
+            LapCraftTheme {
+                ProbePage(probe = probe, lapTimeMs = 90_000, spanMs = 90_000, decode = { null })
+            }
+        }
+        compose.onNodeWithText("HUD -").assertExists()
+        compose.onNodeWithText("No timer read on this frame.").assertExists()
+    }
+}
