@@ -10,8 +10,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-DUMP_PATH = "/sdcard/window.xml"
 TIME = r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
+FOCUS = re.compile(r"mCurrentFocus=Window\{\S+ \S+ ([^}\s]+)")
 
 
 def adb(*args: str) -> str:
@@ -33,14 +33,32 @@ def bounds(node: ET.Element) -> tuple[int, int, int, int]:
 
 
 def dump_root() -> ET.Element | None:
+    """Read the UI tree in one adb round trip.
+
+    `exec-out uiautomator dump /dev/tty` takes about 2.4 s against 3.5 s for the
+    old rm + dump + cat, and a tty dump cannot leave a stale tree on disk for the
+    next tap to match.
+    """
     try:
-        adb("shell", "rm", "-f", DUMP_PATH)
-        output = adb("shell", "uiautomator", "dump", DUMP_PATH)
-        if "ERROR" in output:
+        output = adb("exec-out", "uiautomator", "dump", "/dev/tty")
+        start = output.find("<?xml")
+        end = output.rfind("</hierarchy>")
+        if start < 0 or end < 0 or "ERROR" in output[:start]:
             return None
-        return ET.fromstring(adb("exec-out", "cat", DUMP_PATH))
+        return ET.fromstring(output[start : end + len("</hierarchy>")])
     except (subprocess.TimeoutExpired, RuntimeError, ET.ParseError):
         return None
+
+
+def focused_package() -> str:
+    """The package holding input focus, in about 0.25 s.
+
+    Check this before paying for a 2.4 s dump: the chat client runs on the phone,
+    so focus is the cheapest way to tell whether the target app is in front.
+    """
+    output = adb("shell", "dumpsys window | grep -m1 mCurrentFocus")
+    match = FOCUS.search(output)
+    return match.group(1).split("/")[0] if match else ""
 
 
 def find(pattern: str, min_y: int = 0, row: bool = False) -> list[ET.Element]:
@@ -67,14 +85,15 @@ def find(pattern: str, min_y: int = 0, row: bool = False) -> list[ET.Element]:
     return hits
 
 
-def tap_row_pill(time_label: str, label: str = "Replace", attempts: int = 20) -> None:
+def tap_row_pill(time_label: str, label: str = "Replace", attempts: int = 5) -> None:
     """Tap the [label] pill on the row whose lap time is [time_label].
 
     Rows in Choose a lap carry no click action: the lap time text sits beside a
     Replace/Attach pill, and the pill is the only target. Tapping the time does nothing
     and a clickable-ancestor walk finds nothing, so match the row by vertical overlap.
+    Five attempts at one dump each fail in about 15 s, not the 80 s the old 20 took.
     """
-    for _ in range(attempts):
+    for attempt in range(1, attempts + 1):
         root = dump_root()
         if root is not None:
             row = next(
@@ -95,6 +114,7 @@ def tap_row_pill(time_label: str, label: str = "Replace", attempts: int = 20) ->
                         adb("shell", "input", "tap", str(x), str(y))
                         print(f"tap {label} on the {time_label} row at {x},{y}")
                         return
+        print(f"attempt {attempt}/{attempts}: no {label} pill on the {time_label} row", flush=True)
         time.sleep(0.5)
     raise SystemExit(f"no {label} pill on the {time_label} row")
 
@@ -109,12 +129,27 @@ def target(pattern: str, min_y: int = 0, row: bool = False) -> ET.Element:
 
 
 def wait_for(pattern: str, timeout: float, min_y: int = 0) -> None:
-    deadline = time.monotonic() + timeout
+    start = time.monotonic()
+    deadline = start + timeout
+    reported = 0.0
     while time.monotonic() < deadline:
         if find(pattern, min_y):
             return
+        elapsed = time.monotonic() - start
+        if elapsed - reported >= 5:
+            print(f"waiting for {pattern!r} ({int(elapsed)}s)", flush=True)
+            reported = elapsed
         time.sleep(0.4)
     raise SystemExit(f"timed out waiting for {pattern!r}")
+
+
+def wait_focus(pattern: str, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if re.search(pattern, focused_package()):
+            return
+        time.sleep(0.3)
+    raise SystemExit(f"timed out waiting for focus {pattern!r}")
 
 
 def tap(pattern: str, min_y: int = 0, row: bool = False) -> None:
@@ -151,7 +186,7 @@ def swipe(pattern: str, dx: int, duration: int, min_y: int = 0, repeat: int = 1,
             time.sleep(gap / 1000.0)
 
 
-def screenshot(out: str) -> None:
+def screenshot(out: str, scale: int = 1) -> None:
     binary = os.environ.get("ADB", "adb")
     serial = os.environ.get("ADB_SERIAL", "")
     command = [binary] + (["-s", serial] if serial else []) + ["exec-out", "screencap", "-p"]
@@ -160,7 +195,29 @@ def screenshot(out: str) -> None:
         raise RuntimeError(result.stderr.decode("utf-8", "replace").strip() or "screencap failed")
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_bytes(result.stdout)
-    print(f"screenshot {out} ({len(result.stdout)} bytes)")
+    if scale > 1:
+        # Look checks only need a glance; a 360 px wide copy costs a fraction of the
+        # tokens of the 1080x2424 frame. ffmpeg is already a kit requirement.
+        scaled = f"{out}.scaled.png"
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", out,
+             "-vf", f"scale=iw/{scale}:-1", "-frames:v", "1", scaled],
+            check=True,
+        )
+        os.replace(scaled, out)
+    print(f"screenshot {out} ({Path(out).stat().st_size} bytes)")
+
+
+def tap_xy(x: int, y: int, expect: str) -> None:
+    """Tap a point only after a fresh dump proves the expected screen is up.
+
+    A blind coordinate tap is what lands in whatever app happens to be in front
+    after a reply moves focus. Refuse instead of guessing.
+    """
+    if not find(expect):
+        raise SystemExit(f"refusing to tap {x},{y}: {expect!r} is not on screen")
+    adb("shell", "input", "tap", str(x), str(y))
+    print(f"tap {x},{y} (saw {expect!r})")
 
 
 def to_ms(match: re.Match[str], offset: int) -> int:
@@ -330,8 +387,23 @@ def main() -> None:
 
     commands.add_parser("dump", help="print the current uiautomator tree")
 
+    commands.add_parser("focus", help="print the package holding input focus")
+
+    focus_wait = commands.add_parser("wait-focus", help="wait for a package to take focus")
+    focus_wait.add_argument("pattern")
+    focus_wait.add_argument("--timeout", type=float, default=12)
+
+    xy = commands.add_parser("tap-xy", help="tap a screen point after proving the screen")
+    xy.add_argument("x", type=int)
+    xy.add_argument("y", type=int)
+    xy.add_argument("--expect", required=True, help="UI text that must be on screen first")
+
     shot_cmd = commands.add_parser("screenshot", help="save a PNG of the device screen")
     shot_cmd.add_argument("out")
+    shot_cmd.add_argument(
+        "--scale", type=int, default=1,
+        help="downscale by this factor for look checks (3 gives a 360 px wide copy)",
+    )
 
     cut = commands.add_parser("slice-srt", help="cut one beat out of the master subtitles")
     cut.add_argument("source", type=Path)
@@ -359,10 +431,16 @@ def main() -> None:
     elif args.command == "swipe":
         swipe(args.pattern, args.dx, args.duration, args.min_y, args.repeat, args.gap)
     elif args.command == "screenshot":
-        screenshot(args.out)
+        screenshot(args.out, args.scale)
     elif args.command == "dump":
-        adb("shell", "uiautomator", "dump", DUMP_PATH)
-        print(adb("exec-out", "cat", DUMP_PATH))
+        root = dump_root()
+        print(ET.tostring(root, encoding="unicode") if root is not None else "no UI tree")
+    elif args.command == "focus":
+        print(focused_package())
+    elif args.command == "wait-focus":
+        wait_focus(args.pattern, args.timeout)
+    elif args.command == "tap-xy":
+        tap_xy(args.x, args.y, args.expect)
     elif args.command == "slice-srt":
         slice_srt(
             args.source, args.start, args.duration, args.out,
