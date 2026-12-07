@@ -11,6 +11,7 @@ BEAT=""
 DRY_RUN=0
 STILLS_ONLY=0
 STILLS_KIND="all"
+VIDEO=0
 TOUCHES_REQUESTED=""
 LAP="1:36.131"
 REFERENCE="1:34.208"
@@ -49,8 +50,22 @@ wait_ui() { ui wait "$1" "${@:2}"; }
 swipe() { ui swipe "$1" --dx "$2" --duration "$3"; }
 
 chrome_visible() {
+  # Focus is a 0.25 s dumpsys read; a dump is 2.4 s. Check the cheap one first.
+  local pkg
+  pkg="$(python3 "$PY" focus 2>/dev/null || true)"
+  [[ "$pkg" == "${APP_PKG:-io.github.jlai403.lapcraft}" ]] || return 1
   python3 "$PY" wait "^Record$" --min-y 2000 --timeout 1 >/dev/null 2>&1 ||
     python3 "$PY" wait "^All$" --timeout 1 >/dev/null 2>&1
+}
+
+require_screen() {
+  local pattern="$1"
+  if (( DRY_RUN )); then
+    printf 'DRY require %s on screen\n' "$pattern"
+    return 0
+  fi
+  python3 "$PY" wait "$pattern" --timeout 3 >/dev/null 2>&1 ||
+    die "expected $pattern on screen, refusing to tap blind"
 }
 
 ensure_chrome() {
@@ -78,6 +93,11 @@ set_touches() {
 }
 
 snapshot_device() {
+  # A dry run must not touch the phone, so skip the snapshot entirely.
+  if (( DRY_RUN )); then
+    DEVICE_SNAPSHOT_FILE=""
+    return 0
+  fi
   DEVICE_SNAPSHOT_FILE="${DEVICE_SNAPSHOT_FILE:-$(mktemp -t capture-device.XXXXXX)}"
   {
     printf 'show_touches=%s\n' "$(adb shell settings get system show_touches 2>/dev/null | tr -d '\r' | tr -d ' ' || true)"
@@ -116,6 +136,16 @@ restore_device() {
   rm -f "$DEVICE_SNAPSHOT_FILE"
 }
 
+cleanup() {
+  # A sync take is stopped by hand, so a failure can exit with scrcpy still running.
+  if [[ -n "${CAPTURE_PID:-}" ]]; then
+    kill -TERM "$CAPTURE_PID" 2>/dev/null || true
+    wait "$CAPTURE_PID" 2>/dev/null || true
+    CAPTURE_PID=""
+  fi
+  restore_device
+}
+
 preflight() {
   if [[ -z "${ADB:-}" ]]; then
     # type -P, not command -v: this script defines its own adb() wrapper, so command -v
@@ -128,9 +158,19 @@ preflight() {
     run adb connect "$CONNECT"
     [[ -z "${ADB_SERIAL:-}" ]] && export ADB_SERIAL="$CONNECT"
   fi
+  if (( ! DRY_RUN )) && [[ -z "${ADB_SERIAL:-}" ]]; then
+    # One phone answering mDNS is unambiguous; more than one needs --serial.
+    local mdns
+    mdns="$(adb mdns services 2>/dev/null | awk '/_adb-tls-connect/ {print $1}')"
+    if [[ -n "$mdns" ]] && [[ "$(printf '%s\n' "$mdns" | wc -l)" -eq 1 ]]; then
+      ADB_SERIAL="$mdns"
+      export ADB_SERIAL
+      log "serial $ADB_SERIAL, the only phone in adb mdns services"
+    fi
+  fi
   export SDL_VIDEODRIVER=dummy
   snapshot_device
-  trap restore_device EXIT
+  trap cleanup EXIT
   run adb shell input keyevent 224
   run adb shell wm dismiss-keyguard
   run adb shell am start -n ${APP_PKG:-io.github.jlai403.lapcraft}/io.github.jlai403.lapcraft.app.MainActivity
@@ -170,6 +210,35 @@ record_start() {
     cat "$logfile" >&2
     die "scrcpy exited during startup"
   fi
+}
+
+record_sync_start() {
+  local file="$BEATS/sync.mkv" logfile="$BEATS/scrcpy-sync.log"
+  log "recording $file"
+  if (( DRY_RUN )); then
+    printf 'DRY scrcpy --no-window --record=%q --no-audio --max-fps=30 --video-bit-rate=30M --time-limit=180\n' "$file"
+    return
+  fi
+  local args=(--no-window --record="$file" --no-audio --max-fps=30 --video-bit-rate=30M --time-limit=180)
+  [[ -n "$ADB_SERIAL" ]] && args+=(--serial "$ADB_SERIAL")
+  scrcpy "${args[@]}" >"$logfile" 2>&1 &
+  CAPTURE_PID=$!
+  sleep 1.5
+  if ! kill -0 "$CAPTURE_PID" 2>/dev/null; then
+    cat "$logfile" >&2
+    die "scrcpy exited during startup"
+  fi
+}
+
+record_stop_now() {
+  if (( DRY_RUN )); then
+    log "stop recording"
+    return
+  fi
+  kill -TERM "$CAPTURE_PID" 2>/dev/null || true
+  wait "$CAPTURE_PID" 2>/dev/null || true
+  CAPTURE_PID=""
+  log "recording closed"
 }
 
 record_stop() {
@@ -385,6 +454,7 @@ beat_02() {
   set_rotation 0
   ensure_player
   set_speed "2×"
+  require_screen "Frame ruler"
   local play_xy
   play_xy="$(control_xy "^Play$")"
   record_start 02
@@ -403,6 +473,7 @@ beat_03() {
   set_rotation 0
   ensure_player
   set_speed "1×"
+  require_screen "Frame ruler"
   local play_xy
   play_xy="$(control_xy "^Play$")"
   tap_xy $play_xy
@@ -443,6 +514,7 @@ beat_04() {
   pause 2.0
   tap_xy $video_xy
   pause 1.0
+  require_screen "^Video$"
   record_start 04
   tap_xy $brake_xy
   pause 0.5
@@ -546,6 +618,47 @@ restore_status_bar() {
   sleep 0.4
 }
 
+raise_share_task() {
+  # `am start` of the PS App launcher shows its home screen. Only the recents card
+  # raises a backgrounded share task, and the switcher labels that card "PS App".
+  if (( DRY_RUN )); then
+    printf 'DRY raise the PS App share task from recents\n'
+    return 0
+  fi
+  run adb shell input keyevent KEYCODE_APP_SWITCH
+  sleep 1.2
+  if python3 "$PY" wait "^PS App$" --timeout 3 >/dev/null 2>&1; then
+    ui tap "^PS App$"
+    sleep 1.5
+    return 0
+  fi
+  run adb shell input keyevent KEYCODE_BACK
+  return 1
+}
+
+wait_for_share() {
+  # A reply in the chat client moves focus and buries the share. Raise it at most
+  # every 30 s, and say which package has focus so the wait is not silent.
+  if (( DRY_RUN )); then
+    printf 'DRY wait for the shared clip\n'
+    return 0
+  fi
+  local waited=0 last_raise=-30 focus
+  while (( waited < 240 )); do
+    if python3 "$PY" wait "^Choose a lap$" --timeout 5 >/dev/null 2>&1; then
+      return 0
+    fi
+    focus="$(python3 "$PY" focus 2>/dev/null || true)"
+    if [[ "$focus" != "${APP_PKG:-io.github.jlai403.lapcraft}" ]] && (( waited - last_raise >= 30 )); then
+      log "share not in front (focus ${focus:-unknown}); raising it from recents"
+      raise_share_task || true
+      last_raise=$waited
+    fi
+    waited=$((waited + 5))
+  done
+  return 1
+}
+
 open_sync_screen() {
   # A pending import on this lap reopens through Edit lap -> Resume sync. Anything else
   # needs the clip shared from the PlayStation App: only the PS App still holds a clip
@@ -561,16 +674,23 @@ open_sync_screen() {
   tap_if_present "^Done$" || true
   sleep 0.6
   log "share the $LAP clip from the PlayStation App to LapCraft now (waiting 4 min)"
-  wait_ui "^Choose a lap$" --timeout 240 || return 1
-  ui tap-row-pill "$LAP" || return 1
+  wait_for_share || return 1
+  if (( VIDEO )); then record_sync_start; fi
+  if ! ui tap-row-pill "$LAP"; then
+    if (( VIDEO )); then record_stop_now; fi
+    return 1
+  fi
   return 0
 }
 
 capture_sync_stills() {
   if (( DRY_RUN )); then
-    printf 'DRY capture the sync screen for %s: open the lap, More > Edit lap > Resume sync ' "$LAP"
-    printf '(or share the clip from the PlayStation App), wait for the read, hide the status '
-    printf 'bar, screenshot %s/sync-result.png, discard, back to Library\n' "$STILLS"
+    printf 'DRY open %s, More > Edit lap > Resume sync (or wait for the shared clip, raising the PS App task from recents when focus leaves)\n' "$LAP"
+    if (( VIDEO )); then
+      printf 'DRY scrcpy --no-window --record=%s/sync.mkv --no-audio --max-fps=30 --video-bit-rate=30M --time-limit=180\n' "$BEATS"
+      printf 'DRY tap the row pill, wait for "frames scanned successfully", stop recording\n'
+    fi
+    printf 'DRY hide the status bar, screenshot %s/sync-result.png, discard, back to Library\n' "$STILLS"
     return
   fi
   # The landed screen is the stable state worth a still: START, END, the scan line, the
@@ -586,9 +706,15 @@ capture_sync_stills() {
   open_sync_screen || die "could not open the sync screen for $LAP"
   wait_ui "^Sync clip$" --timeout 40 || die "sync screen did not open"
   if ! wait_ui "frames scanned successfully" --timeout 240; then
+    if (( VIDEO )); then record_stop_now; fi
     log "auto-sync did not read the lap timer on $LAP"
     (( DRY_RUN )) || run python3 "$PY" screenshot "$STILLS/sync-failed.png" || true
     die "no landed sync screen on $LAP"
+  fi
+  if (( VIDEO )); then
+    # Hold the landed screen for a beat so the take ends on it, not on the tap.
+    pause 2.0
+    record_stop_now
   fi
   local policy
   policy="$(status_bar_policy)"
@@ -608,9 +734,10 @@ capture_sync_stills() {
 
 usage() {
   log "usage: capture.sh --beat 01|02|03|04|all [--touches on|off] [--lap '1:36.131'] [--reference '1:34.208'] [--serial ip:port] [--connect host:port] [--dry-run]"
-  log "       capture.sh --stills [marketing|sync|all] [--lap '1:58.519'] [--serial ip:port] [--connect host:port] [--dry-run]"
+  log "       capture.sh --stills [marketing|sync|all] [--video] [--lap '1:58.519'] [--serial ip:port] [--connect host:port] [--dry-run]"
   log "beats: 01 Library and Record, 02 2x replay, 03 ruler scrubs, 04 compare playback then Telemetry tab"
-  log "stills: marketing Record, player, charts and compare; sync the landed Sync clip screen. No scrcpy."
+  log "stills: marketing Record, player, charts and compare; sync the landed Sync clip screen."
+  log "        --video also records the sync read to beats/sync.mkv, then takes the still."
 }
 
 while (( $# > 0 )); do
@@ -629,18 +756,27 @@ while (( $# > 0 )); do
       esac
       ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --video) VIDEO=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option $1" ;;
   esac
 done
 
 if (( ! STILLS_ONLY )) && [[ -z "$BEAT" ]]; then usage; die "missing --beat"; fi
+if (( VIDEO )); then
+  (( STILLS_ONLY )) || { usage; die "--video needs --stills"; }
+  if [[ "$STILLS_KIND" == "marketing" ]]; then
+    die "--video records the sync flow only, use --stills sync or all"
+  fi
+fi
 if [[ "$BEAT" == all ]]; then BEAT="01 02 04"; fi
 export ADB_SERIAL
 
 if (( ! DRY_RUN )); then
   [[ -x "${ADB:-}" ]] || die "adb is not on PATH or in ADB"
-  (( STILLS_ONLY )) || command -v scrcpy >/dev/null || die "scrcpy is not on PATH"
+  if (( ! STILLS_ONLY )) || (( VIDEO )); then
+    command -v scrcpy >/dev/null || die "scrcpy is not on PATH"
+  fi
   [[ -f "$PY" ]] || die "missing $PY"
 fi
 

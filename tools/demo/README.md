@@ -25,7 +25,7 @@ A phone with adb access is needed for the takes. `capture.sh` runs scrcpy with `
 
 For wireless adb, `adb mdns services` prints the current serial, such as `adb-55231FDCR008EW-AAt5uJ._adb-tls-connect._tcp`. That name stays stable across port changes, so it is a good value for `--serial`.
 
-The development container has no USB or network path to the phone, so no take can be recorded here. Both scripts have a `--dry-run` mode that prints every command without touching a device. Run the scripts through `mise exec --` unless your shell has `mise activate`, because they call `adb` and `scrcpy` from `PATH`.
+The development container reaches the phone over wireless adb, so takes and stills run here. When exactly one phone answers `adb mdns services`, `capture.sh` takes that serial on its own. Both scripts have a `--dry-run` mode that prints every command without touching a device. Run the scripts through `mise exec --` unless your shell has `mise activate`, because they call `adb` and `scrcpy` from `PATH`.
 
 For a TCP/IP connection, enable Wireless debugging in Developer options, then pair and connect from the recording machine:
 
@@ -55,7 +55,7 @@ mise exec -- ./tools/demo/capture.sh --beat all
 
 `--dry-run` prints the UI lookups and gestures instead of running them. `--touches on|off` overrides the default, which is on for beat 04 and off for the rest. `--lap` and `--reference` select laps by their exact on-screen times. The defaults are `1:36.131` for the primary and `1:34.208` for the reference. Change them if those laps are replaced.
 
-Taps are found through `uiautomator dump`, matching either UI text or a content description such as `Frame ruler` and `Next brake point`. Coordinates are read from the node bounds, so one script works on a phone and on an emulator at any density. Every dump deletes the previous file first and is rejected when uiautomator reports an error, because a stale tree is what makes a scripted tap look like it missed.
+Taps are found through `uiautomator dump`, matching either UI text or a content description such as `Frame ruler` and `Next brake point`. Coordinates are read from the node bounds, so one script works on a phone and on an emulator at any density. The dump is read from the device's tty in one round trip and rejected when uiautomator prints an error, because a stale or partial tree is what makes a scripted tap look like it missed.
 
 Playback is confirmed by the picture changing, not by the play/pause label: two screenshots are hashed 0.6 s apart, and Play is tapped again only when they match. Tapping on the label alone led to double taps that paused the replay a moment after it started.
 
@@ -68,6 +68,15 @@ There is no manual picker step. Both laps already have clips. Beat 01 sits on th
 Record two or three takes per beat. Injected input has about 100 to 300 ms of jitter per command, so the pause and the tab switch land a few frames off between runs. Keep the take where the rewind and the switch read clearly.
 
 Each take is saved to `tools/demo/beats/<beat>.mkv`. `conform.sh` trims the leading second of scrcpy start-up.
+
+## Driving the phone
+
+The chat client runs on the same phone, so a reply moves focus off the app. Two habits follow.
+
+- Check focus before paying for a UI look. `python3 demo.py focus` prints the package holding input focus in about 0.25 s; a `uiautomator dump` costs about 2.4 s. The dump is one round trip through `exec-out uiautomator dump /dev/tty`, so it cannot leave a stale tree for the next tap.
+- Never tap a point that a fresh dump did not produce. `demo.py tap-xy X Y --expect "text"` refuses to tap unless that text is on screen, and the beats call `require_screen` before a group of `tap_xy` taps.
+
+A backgrounded share cannot be raised with `am start` of the PlayStation App launcher; that shows its home screen. Use the recents card: `KEYCODE_APP_SWITCH`, then the card labelled `PS App`. `wait_for_share` does that at most every 30 s and logs the package that had focus.
 
 ## Build the master
 
@@ -98,9 +107,11 @@ If the preview package is missing, install a signed APK from the `preview-latest
 
 ## Device side effects
 
-`preflight` turns on stay-awake, extends the screen-off timeout, enables DND, shows touches when `--touches on`, and pins rotation for beat 04. These are snapshotted before the first change and restored through an `EXIT` trap, so the phone returns to its previous settings even when a take fails or the script is interrupted. `--stills [marketing|sync|all]` captures screenshots in a separate pass (no scrcpy): running `adb screencap` while scrcpy records over a wireless link stalls the video stream, which is what froze beat 04 in the 11-28 run. `marketing` shoots the Record screen, the player, the charts and both compare panes; `sync` shoots the landed Sync clip screen as `stills/sync-result.png` for the guide.
+`preflight` turns on stay-awake, extends the screen-off timeout, enables DND, shows touches when `--touches on`, and pins rotation for beat 04. These are snapshotted before the first change and restored through an `EXIT` trap, so the phone returns to its previous settings even when a take fails or the script is interrupted. `--stills [marketing|sync|all]` captures screenshots in a separate pass (no scrcpy): running `adb screencap` while scrcpy records over a wireless link stalls the video stream, which is what froze beat 04 in the 11-28 run. `marketing` shoots the Record screen, the player, the charts and both compare panes; `sync` shoots the landed Sync clip screen as `stills/sync-result.png` for the guide, and `tools/site-assets.sh` scales that still to `site/src/assets/how-to/sync-result.png` at 864 wide.
 
-The sync still needs a clip whose HUD timer matches the lap time, and the app's copy of an attached clip is private, so the human step is sharing that lap's clip from the PlayStation App to LapCraft. The script then opens the lap, uses `Edit lap` → `Resume sync` when a pending import is already there (or waits for the share and taps the row's `Replace` pill), waits for `frames scanned successfully`, hides the status bar with `policy_control` for the shot, and discards the copy so the attached replay stays. Rows in `Choose a lap` have no click action of their own: the pill is the target, which is why `demo.py tap-row-pill` matches it by the row's vertical range. If the phone leaves adb between runs the serial changes; take it from `adb mdns services`.
+Add `--video` to `--stills sync` or `--stills all` to record the read itself to `beats/sync.mkv`. scrcpy starts once `Choose a lap` is up, the take runs through the pill tap to the landed screen, and the recording stops before the still is taken, because `adb screencap` during a recording stalls the wireless stream.
+
+The sync still needs a clip whose HUD timer matches the lap time, and the app's copy of an attached clip is private, so the human step is sharing that lap's clip from the PlayStation App to LapCraft. The script then opens the lap, uses `Edit lap` → `Resume sync` when a pending import is already there (or waits for the share and taps the row's `Replace` pill), waits for `frames scanned successfully`, hides the status bar with `policy_control` for the shot, and discards the copy so the attached replay stays. Rows in `Choose a lap` have no click action of their own: the pill is the target, which is why `demo.py tap-row-pill` matches it by the row's vertical range. If the phone leaves adb between runs the serial changes; `capture.sh` reads it from `adb mdns services` when only one phone answers, otherwise pass `--serial`.
 
 ## Checks before publishing
 
