@@ -36,10 +36,15 @@ class CaptureStatusService : Service() {
     override fun onCreate() {
         super.onCreate()
         manager = getSystemService(NotificationManager::class.java)
+        // IMPORTANCE_DEFAULT, not LOW: Android hides the status bar icon for silent
+        // channels, and the icon is the whole point. The capture script turns DND on
+        // before it sets a phase, so the single alert never makes a sound.
+        // Channel importance cannot be changed after creation, so drop the old low
+        // channel once. A channel the user changed themselves is left alone.
+        manager.getNotificationChannel(CHANNEL_ID)
+            ?.takeIf { it.importance == NotificationManager.IMPORTANCE_LOW }
+            ?.let { manager.deleteNotificationChannel(CHANNEL_ID) }
         manager.createNotificationChannel(
-            // IMPORTANCE_DEFAULT, not LOW: Android hides the status bar icon for silent
-            // channels, and the icon is the whole point. The capture script turns DND on
-            // before it sets a phase, so the single alert never makes a sound.
             NotificationChannel(CHANNEL_ID, "Capture status", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Shows what the capture script is doing on this phone"
                 setShowBadge(false)
