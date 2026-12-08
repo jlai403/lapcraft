@@ -128,14 +128,17 @@ def print_lap_rows() -> None:
         print(f"{lap_time} {pill}".strip())
 
 
-def tap_row_pill(time_label: str, label: str = "Replace", attempts: int = 5) -> None:
-    """Tap the [label] pill on the row whose lap time is [time_label].
+def tap_row_pill(time_label: str, label: str = "", attempts: int = 5) -> None:
+    """Tap the pill on the row whose lap time is [time_label].
 
     Rows in Choose a lap carry no click action: the lap time text sits beside a
-    Replace/Attach pill, and the pill is the only target. Tapping the time does nothing
-    and a clickable-ancestor walk finds nothing, so match the row by vertical overlap.
-    Five attempts at one dump each fail in about 15 s, not the 80 s the old 20 took.
+    Replace/Attach pill, and the pill is the only target. A lap with a replay reads
+    Replace and one without reads Attach, so an empty [label] accepts either. Tapping
+    the time does nothing and a clickable-ancestor walk finds nothing, so match the
+    row by vertical overlap. Five attempts at one dump each fail in about 15 s, not
+    the 80 s the old 20 took.
     """
+    labels = (label,) if label else ("Replace", "Attach")
     for attempt in range(1, attempts + 1):
         root = dump_root()
         if root is not None:
@@ -149,18 +152,19 @@ def tap_row_pill(time_label: str, label: str = "Replace", attempts: int = 5) -> 
             )
             if row is not None:
                 for node in root.iter("node"):
-                    if (node.get("text") or "").strip() != label:
+                    name = (node.get("text") or "").strip()
+                    if name not in labels:
                         continue
                     box = bounds(node)
                     if row[1] <= (box[1] + box[3]) // 2 <= row[3]:
                         x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
                         adb("shell", "input", "tap", str(x), str(y))
-                        print(f"tap {label} on the {time_label} row at {x},{y}")
+                        print(f"tap {name} on the {time_label} row at {x},{y}")
                         return
-        print(f"attempt {attempt}/{attempts}: no {label} pill on the {time_label} row", flush=True)
+        print(f"attempt {attempt}/{attempts}: no pill on the {time_label} row", flush=True)
         time.sleep(0.5)
     visible = ", ".join(lap_time for lap_time, _ in lap_rows()) or "none"
-    raise SystemExit(f"no {label} pill on the {time_label} row (visible: {visible})")
+    raise SystemExit(f"no {label or 'Replace or Attach'} pill on the {time_label} row (visible: {visible})")
 
 
 def target(pattern: str, min_y: int = 0, row: bool = False) -> ET.Element:
@@ -419,7 +423,7 @@ def main() -> None:
         help="tap the Replace/Attach pill on the row with this lap time",
     )
     pill_cmd.add_argument("time")
-    pill_cmd.add_argument("--label", default="Replace")
+    pill_cmd.add_argument("--label", default="", help="Replace or Attach; empty accepts either")
 
     swipe_cmd = commands.add_parser("swipe", help="drag a UI node horizontally")
     swipe_cmd.add_argument("pattern")

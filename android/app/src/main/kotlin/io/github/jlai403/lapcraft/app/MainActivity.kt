@@ -3,8 +3,12 @@ package io.github.jlai403.lapcraft.app
 import android.app.ActivityManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -17,6 +21,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import io.github.jlai403.lapcraft.app.service.CapturePhase
+import io.github.jlai403.lapcraft.app.service.CaptureStatusService
 import io.github.jlai403.lapcraft.app.service.TelemetryService
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.app.ui.App
@@ -100,6 +106,44 @@ class MainActivity : ComponentActivity() {
                     onCheckUpdate = { UpdateManager.check(applicationContext) },
                 )
             }
+        }
+    }
+
+    private val capturePhaseObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = syncCaptureStatus()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!CaptureStatusService.enabled) return
+        contentResolver.registerContentObserver(
+            Settings.Global.getUriFor(CapturePhase.KEY),
+            false,
+            capturePhaseObserver,
+        )
+        syncCaptureStatus()
+    }
+
+    override fun onStop() {
+        if (CaptureStatusService.enabled) {
+            contentResolver.unregisterContentObserver(capturePhaseObserver)
+        }
+        super.onStop()
+    }
+
+    /**
+     * The demo capture script drives the phone from adb and cannot post a notification
+     * itself, so it writes a phase to a global setting. Mirror it into the status bar
+     * for the preview and debug builds.
+     */
+    private fun syncCaptureStatus() {
+        if (!CaptureStatusService.enabled) return
+        val intent = Intent(this, CaptureStatusService::class.java)
+        val phase = CapturePhase.parse(Settings.Global.getString(contentResolver, CapturePhase.KEY))
+        if (phase == null) {
+            stopService(intent)
+        } else {
+            ContextCompat.startForegroundService(this, intent)
         }
     }
 

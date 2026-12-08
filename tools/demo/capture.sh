@@ -21,7 +21,16 @@ ADB_SERIAL=""
 CONNECT=""
 
 log() { printf '%s\n' "$*"; }
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+die() {
+  # Leave a red icon on the phone for a moment so a failed run is visible there too.
+  if (( ! DRY_RUN )) && [[ -n "${ADB:-}" && -x "${ADB:-}" ]]; then
+    adb shell settings put global lapcraft_capture_phase failed >/dev/null 2>&1 || true
+    sleep 1.5
+    adb shell settings put global lapcraft_capture_phase off >/dev/null 2>&1 || true
+  fi
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
 
 adb() {
   local binary="${ADB:-adb}"
@@ -149,6 +158,9 @@ cleanup() {
     restore_status_bar "$STATUS_POLICY"
     STATUS_POLICY=""
   fi
+  if (( ! DRY_RUN )) && [[ -n "${ADB:-}" && -x "${ADB:-}" ]]; then
+    adb shell settings put global lapcraft_capture_phase off >/dev/null 2>&1 || true
+  fi
   restore_device
 }
 
@@ -160,14 +172,18 @@ preflight() {
     [[ -z "$ADB" && -x /opt/android-sdk/platform-tools/adb ]] && ADB=/opt/android-sdk/platform-tools/adb
     [[ -n "$ADB" ]] && export ADB
   fi
+  if (( ! DRY_RUN )) && [[ ! -x "${ADB:-}" ]]; then
+    die "adb is not on PATH or in ADB"
+  fi
   if [[ -n "${CONNECT:-}" ]]; then
     run adb connect "$CONNECT"
     [[ -z "${ADB_SERIAL:-}" ]] && export ADB_SERIAL="$CONNECT"
   fi
   if (( ! DRY_RUN )) && [[ -z "${ADB_SERIAL:-}" ]]; then
-    # One phone answering mDNS is unambiguous; more than one needs --serial.
+    # One phone answering mDNS is unambiguous; more than one needs --serial. The
+    # instance name alone is not a serial; adb wants instance + service type.
     local mdns
-    mdns="$(adb mdns services 2>/dev/null | awk '/_adb-tls-connect/ {print $1}')"
+    mdns="$(adb mdns services 2>/dev/null | awk '/_adb-tls-connect/ {printf "%s._adb-tls-connect._tcp\n", $1}')"
     if [[ -n "$mdns" ]] && [[ "$(printf '%s\n' "$mdns" | wc -l)" -eq 1 ]]; then
       ADB_SERIAL="$mdns"
       export ADB_SERIAL
@@ -642,28 +658,46 @@ raise_share_task() {
   return 1
 }
 
+CAPTURE_PHASE_KEY=lapcraft_capture_phase
+
+phase() {
+  # waiting:<seconds>, running, failed or off. The preview and debug builds render
+  # this as a status notification with a countdown; other builds ignore the key.
+  ( run adb shell settings put global "$CAPTURE_PHASE_KEY" "$1" ) || true
+}
+
+share_task_present() {
+  # The share opens LapCraft in a task owned by the PS App, so a second task with the
+  # same package can sit in the background while the app's own task has focus.
+  local count
+  count="$(adb shell "dumpsys activity activities | grep -c launchedFromPackage=com.scee.psxandroid" 2>/dev/null | tr -dc '0-9')"
+  [[ "${count:-0}" -gt 0 ]]
+}
+
 wait_for_share() {
-  # A reply in the chat client moves focus and buries the share. Raise it at most
-  # every 30 s, and say which package has focus so the wait is not silent.
+  # Raise a backgrounded share at most every 30 s, and say which package has focus
+  # so the wait is not silent.
   if (( DRY_RUN )); then
     printf 'DRY wait for the shared clip\n'
     return 0
   fi
-  local waited=0 last_raise=-30 focus
-  while (( waited < 240 )); do
+  local end=$((SECONDS + 240)) next_report=$((SECONDS + 30)) last_raise=-30 focus
+  phase "waiting:240"
+  while (( SECONDS < end )); do
     if python3 "$PY" wait "^Choose a lap$" --timeout 5 >/dev/null 2>&1; then
       return 0
     fi
     focus="$(python3 "$PY" focus 2>/dev/null || true)"
-    if (( waited % 30 == 0 )); then
-      log "waiting for the shared clip ($waited s, focus ${focus:-unknown})"
+    if (( SECONDS >= next_report )); then
+      log "waiting for the shared clip ($((end - SECONDS)) s left, focus ${focus:-unknown})"
+      phase "waiting:$((end - SECONDS))"
+      next_report=$((SECONDS + 30))
     fi
-    if [[ "$focus" != "${APP_PKG:-io.github.jlai403.lapcraft}" ]] && (( waited - last_raise >= 30 )); then
-      log "share not in front (focus ${focus:-unknown}); raising it from recents"
+    if share_task_present && (( SECONDS - last_raise >= 30 )); then
+      log "the share is in the background; raising it from recents"
       raise_share_task || true
-      last_raise=$waited
+      last_raise=$SECONDS
     fi
-    waited=$((waited + 5))
   done
   return 1
 }
@@ -684,11 +718,6 @@ open_sync_screen() {
   sleep 0.6
   log "share the $LAP clip from the PlayStation App to LapCraft now (waiting 4 min)"
   wait_for_share || return 1
-  if (( VIDEO )); then record_sync_start; fi
-  if ! ui tap-row-pill "$LAP"; then
-    if (( VIDEO )); then record_stop_now; fi
-    return 1
-  fi
   return 0
 }
 
@@ -703,19 +732,37 @@ capture_sync_stills() {
     return
   fi
   # The landed screen is the stable state worth a still: START, END, the scan line, the
-  # trim strip, the compression line and Save. The status bar is hidden before the run
-  # starts so the still and the video match the other how-to pages.
-  STATUS_POLICY="$(status_bar_policy)"
-  hide_status_bar
+  # trim strip, the compression line and Save. The status bar stays visible until the
+  # take so the capture notification can show the wait; it goes before recording.
+  phase running
   set_rotation 0
-  restart_app
-  set_rotation 0
-  ensure_library
-  scroll_to "$(time_pattern "$LAP")"
-  tap_row "$(time_pattern "$LAP")"
-  wait_ui "Frame ruler"
-  open_sync_screen || die "could not open the sync screen for $LAP"
-  wait_ui "^Sync clip$" --timeout 40 || die "sync screen did not open"
+  if wait_ui "^Choose a lap$" --timeout 2; then
+    log "the shared clip is already on screen"
+  else
+    restart_app
+    set_rotation 0
+    ensure_library
+    scroll_to "$(time_pattern "$LAP")"
+    tap_row "$(time_pattern "$LAP")"
+    wait_ui "Frame ruler"
+    open_sync_screen || die "could not open the sync screen for $LAP"
+  fi
+
+  # A pending import opens the sync screen directly; a share sits on Choose a lap.
+  if ! wait_ui "^Sync clip$" --timeout 3; then
+    STATUS_POLICY="$(status_bar_policy)"
+    hide_status_bar
+    if (( VIDEO )); then record_sync_start; fi
+    if ! ui tap-row-pill "$LAP"; then
+      if (( VIDEO )); then record_stop_now; fi
+      die "could not tap the $LAP row"
+    fi
+    wait_ui "^Sync clip$" --timeout 40 || die "sync screen did not open"
+  else
+    STATUS_POLICY="$(status_bar_policy)"
+    hide_status_bar
+  fi
+
   if ! wait_ui "frames scanned successfully" --timeout 240; then
     if (( VIDEO )); then record_stop_now; fi
     log "auto-sync did not read the lap timer on $LAP"
@@ -731,6 +778,7 @@ capture_sync_stills() {
   run python3 "$PY" screenshot "$STILLS/sync-result.png"
   restore_status_bar "$STATUS_POLICY"
   STATUS_POLICY=""
+  phase off
   # Leave the lap as it was: the copied clip is discarded and the attached replay stays.
   run adb shell input keyevent 4
   if wait_ui "^Discard this clip\\?$" --timeout 3; then
@@ -785,7 +833,6 @@ if [[ "$BEAT" == all ]]; then BEAT="01 02 04"; fi
 export ADB_SERIAL
 
 if (( ! DRY_RUN )); then
-  [[ -x "${ADB:-}" ]] || die "adb is not on PATH or in ADB"
   if (( ! STILLS_ONLY )) || (( VIDEO )); then
     command -v scrcpy >/dev/null || die "scrcpy is not on PATH"
   fi

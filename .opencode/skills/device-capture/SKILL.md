@@ -24,6 +24,10 @@ The script opens the lap, waits for the share, raises the PS App task from recen
 leaves, taps the row pill, records to `tools/demo/beats/sync.mkv`, stops, writes
 `tools/demo/stills/sync-result.png` and discards the copy. It prints one line per step.
 
+The phone shows an ongoing notification while it runs: an hourglass with a countdown while it
+waits for the share, a play glyph while it works, an alert glyph on failure. Use it to tell the
+user what the phone is doing without asking them to reply.
+
 Tell the user the share wait is up to 4 minutes and to leave the phone alone for it. Do not start a
 silent multi-minute command. Report each step line as it arrives.
 
