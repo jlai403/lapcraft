@@ -12,6 +12,7 @@ from pathlib import Path
 
 TIME = r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 FOCUS = re.compile(r"mCurrentFocus=Window\{\S+ \S+ ([^}\s]+)")
+LAP_TIME = re.compile(r"^\d{1,3}:\d{2}\.\d{3}$")
 
 
 def adb(*args: str) -> str:
@@ -85,6 +86,48 @@ def find(pattern: str, min_y: int = 0, row: bool = False) -> list[ET.Element]:
     return hits
 
 
+def lap_rows() -> list[tuple[str, str]]:
+    """The visible Choose a lap rows as (lap time, pill label).
+
+    The row time is what the user reads off their library, so this is the menu to
+    offer when the run does not know which lap to use.
+    """
+    root = dump_root()
+    if root is None:
+        return []
+    rows = []
+    for node in root.iter("node"):
+        lap_time = (node.get("text") or "").strip()
+        if not LAP_TIME.match(lap_time):
+            continue
+        try:
+            box = bounds(node)
+        except ValueError:
+            continue
+        pill = ""
+        for other in root.iter("node"):
+            name = (other.get("text") or "").strip()
+            if name not in ("Replace", "Attach"):
+                continue
+            try:
+                other_box = bounds(other)
+            except ValueError:
+                continue
+            if box[1] <= (other_box[1] + other_box[3]) // 2 <= box[3]:
+                pill = name
+                break
+        rows.append((lap_time, pill))
+    return rows
+
+
+def print_lap_rows() -> None:
+    rows = lap_rows()
+    if not rows:
+        raise SystemExit("no lap rows on screen; open Choose a lap first")
+    for lap_time, pill in rows:
+        print(f"{lap_time} {pill}".strip())
+
+
 def tap_row_pill(time_label: str, label: str = "Replace", attempts: int = 5) -> None:
     """Tap the [label] pill on the row whose lap time is [time_label].
 
@@ -116,7 +159,8 @@ def tap_row_pill(time_label: str, label: str = "Replace", attempts: int = 5) -> 
                         return
         print(f"attempt {attempt}/{attempts}: no {label} pill on the {time_label} row", flush=True)
         time.sleep(0.5)
-    raise SystemExit(f"no {label} pill on the {time_label} row")
+    visible = ", ".join(lap_time for lap_time, _ in lap_rows()) or "none"
+    raise SystemExit(f"no {label} pill on the {time_label} row (visible: {visible})")
 
 
 def target(pattern: str, min_y: int = 0, row: bool = False) -> ET.Element:
@@ -387,6 +431,8 @@ def main() -> None:
 
     commands.add_parser("dump", help="print the current uiautomator tree")
 
+    commands.add_parser("laps", help="print the visible Choose a lap rows")
+
     commands.add_parser("focus", help="print the package holding input focus")
 
     focus_wait = commands.add_parser("wait-focus", help="wait for a package to take focus")
@@ -435,6 +481,8 @@ def main() -> None:
     elif args.command == "dump":
         root = dump_root()
         print(ET.tostring(root, encoding="unicode") if root is not None else "no UI tree")
+    elif args.command == "laps":
+        print_lap_rows()
     elif args.command == "focus":
         print(focused_package())
     elif args.command == "wait-focus":

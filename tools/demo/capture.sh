@@ -14,6 +14,8 @@ STILLS_KIND="all"
 VIDEO=0
 TOUCHES_REQUESTED=""
 LAP="1:36.131"
+LAP_SET=0
+STATUS_POLICY=""
 REFERENCE="1:34.208"
 ADB_SERIAL=""
 CONNECT=""
@@ -142,6 +144,10 @@ cleanup() {
     kill -TERM "$CAPTURE_PID" 2>/dev/null || true
     wait "$CAPTURE_PID" 2>/dev/null || true
     CAPTURE_PID=""
+  fi
+  if [[ -n "${STATUS_POLICY:-}" ]]; then
+    restore_status_bar "$STATUS_POLICY"
+    STATUS_POLICY=""
   fi
   restore_device
 }
@@ -649,6 +655,9 @@ wait_for_share() {
       return 0
     fi
     focus="$(python3 "$PY" focus 2>/dev/null || true)"
+    if (( waited % 30 == 0 )); then
+      log "waiting for the shared clip ($waited s, focus ${focus:-unknown})"
+    fi
     if [[ "$focus" != "${APP_PKG:-io.github.jlai403.lapcraft}" ]] && (( waited - last_raise >= 30 )); then
       log "share not in front (focus ${focus:-unknown}); raising it from recents"
       raise_share_task || true
@@ -690,12 +699,14 @@ capture_sync_stills() {
       printf 'DRY scrcpy --no-window --record=%s/sync.mkv --no-audio --max-fps=30 --video-bit-rate=30M --time-limit=180\n' "$BEATS"
       printf 'DRY tap the row pill, wait for "frames scanned successfully", stop recording\n'
     fi
-    printf 'DRY hide the status bar, screenshot %s/sync-result.png, discard, back to Library\n' "$STILLS"
+    printf 'DRY hide the status bar first, screenshot %s/sync-result.png, discard, back to Library\n' "$STILLS"
     return
   fi
   # The landed screen is the stable state worth a still: START, END, the scan line, the
-  # trim strip, the compression line and Save. The probe grid only shows for a second or
-  # two, so it is not captured. The status bar is hidden to match the other how-to stills.
+  # trim strip, the compression line and Save. The status bar is hidden before the run
+  # starts so the still and the video match the other how-to pages.
+  STATUS_POLICY="$(status_bar_policy)"
+  hide_status_bar
   set_rotation 0
   restart_app
   set_rotation 0
@@ -716,12 +727,10 @@ capture_sync_stills() {
     pause 2.0
     record_stop_now
   fi
-  local policy
-  policy="$(status_bar_policy)"
-  hide_status_bar
-  pause 2.0
+  pause 1.0
   run python3 "$PY" screenshot "$STILLS/sync-result.png"
-  restore_status_bar "$policy"
+  restore_status_bar "$STATUS_POLICY"
+  STATUS_POLICY=""
   # Leave the lap as it was: the copied clip is discarded and the attached replay stays.
   run adb shell input keyevent 4
   if wait_ui "^Discard this clip\\?$" --timeout 3; then
@@ -744,7 +753,7 @@ while (( $# > 0 )); do
   case "$1" in
     --beat) BEAT="${2:-}"; shift 2 ;;
     --touches) TOUCHES_REQUESTED="${2:-}"; shift 2 ;;
-    --lap) LAP="${2:-}"; shift 2 ;;
+    --lap) LAP="${2:-}"; LAP_SET=1; shift 2 ;;
     --reference) REFERENCE="${2:-}"; shift 2 ;;
     --serial) ADB_SERIAL="${2:-}"; shift 2 ;;
     --connect) CONNECT="${2:-}"; shift 2 ;;
@@ -768,6 +777,9 @@ if (( VIDEO )); then
   if [[ "$STILLS_KIND" == "marketing" ]]; then
     die "--video records the sync flow only, use --stills sync or all"
   fi
+fi
+if (( STILLS_ONLY )) && [[ "$STILLS_KIND" != "marketing" ]] && (( ! LAP_SET )); then
+  die "--stills sync needs --lap '<time>', the lap time shown in the library"
 fi
 if [[ "$BEAT" == all ]]; then BEAT="01 02 04"; fi
 export ADB_SERIAL
