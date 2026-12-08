@@ -111,6 +111,11 @@ If the preview package is missing, install a signed APK from the `preview-latest
 
 Add `--video` to `--stills sync` or `--stills all` to record the read itself to `beats/sync.mkv`. scrcpy starts once `Choose a lap` is up, the take runs through the pill tap to the landed screen, and the recording stops before the still is taken, because `adb screencap` during a recording stalls the wireless stream.
 
+On preview and debug builds the run writes `lapcraft_capture_phase` and the app mirrors it into an ongoing notification, so the phone says what the script is doing while the user is in the PlayStation App. The status bar shows an hourglass while it waits for the share, a play glyph while it works and an alert glyph on failure; the shade carries the words and a countdown to the moment the script gives up. The status bar stays visible until the take and hides for the recording and the still, so the notification never reaches the frames.
+
+`--stills sync` requires `--lap '<time>'` and refuses to guess, so ask which lap before the run.
+`demo.py laps` prints the rows that are on screen when a time does not match.
+
 The sync still needs a clip whose HUD timer matches the lap time, and the app's copy of an attached clip is private, so the human step is sharing that lap's clip from the PlayStation App to LapCraft. The script then opens the lap, uses `Edit lap` → `Resume sync` when a pending import is already there (or waits for the share and taps the row's `Replace` pill), waits for `frames scanned successfully`, hides the status bar with `policy_control` for the shot, and discards the copy so the attached replay stays. Rows in `Choose a lap` have no click action of their own: the pill is the target, which is why `demo.py tap-row-pill` matches it by the row's vertical range. If the phone leaves adb between runs the serial changes; `capture.sh` reads it from `adb mdns services` when only one phone answers, otherwise pass `--serial`.
 
 ## Checks before publishing

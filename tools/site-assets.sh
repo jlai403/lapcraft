@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)/site"
 MASTER="$ROOT/../tools/demo/master.mp4"
 BEAT02="$ROOT/../tools/demo/beats/02.mkv"
 BEAT04="$ROOT/../tools/demo/beats/04.mkv"
+SYNC_TAKE="$ROOT/../tools/demo/beats/sync.mkv"
 
 ASSETS="$ROOT/src/assets"
 MEDIA="$ROOT/public/media"
@@ -53,15 +54,29 @@ if [ "$CHECK" -eq 0 ]; then
   # how-to stills: 864 wide, the same 0.8 scale as the hand-captured pages
   for name in sync-result; do
     out="$HOWTO/$name.png"
-    if [ "$FORCE" -eq 1 ] || [ ! -f "$out" ]; then
+    if [ "$FORCE" -eq 1 ] || [ ! -f "$out" ] || [ "$STILLS/$name.png" -nt "$out" ]; then
       if [ -f "$STILLS/$name.png" ]; then
         echo "how-to/$name.png"
         ffmpeg -y -hide_banner -loglevel error -i "$STILLS/$name.png" -frames:v 1 -vf "scale=864:-2" "$out"
       else
-        echo "missing $STILLS/$name.png (run tools/demo/capture.sh --stills sync)" >&2
+        echo "missing $STILLS/$name.png (run tools/demo/capture.sh --stills sync --lap '<time>')" >&2
       fi
     fi
   done
+
+  # how-to sync animation: the last 6s hold the pill tap, the read and the landed
+  # screen, so the cut does not depend on how long the reader took
+  anim="$MEDIA/sync.gif"
+  if [ -f "$SYNC_TAKE" ]; then
+    if [ "$FORCE" -eq 1 ] || [ ! -f "$anim" ] || [ "$SYNC_TAKE" -nt "$anim" ]; then
+      echo "media/sync.gif"
+      ffmpeg -y -hide_banner -loglevel error -sseof -6 -i "$SYNC_TAKE" \
+        -vf "fps=8,scale=640:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" \
+        -loop 0 "$anim"
+    fi
+  else
+    echo "missing $SYNC_TAKE (run tools/demo/capture.sh --stills sync --video --lap '<time>')" >&2
+  fi
 
   # stills
   for name in lap-player charts; do
@@ -141,8 +156,15 @@ if [ "$CHECK" -eq 1 ]; then
     s=$(sz "$MEDIA/$f"); echo "  $f: $s bytes (max 3145728)"; [ "$s" -le 3145728 ] || fail=1
   done
   for f in "$ASSETS"/*.png; do
-    s=$(sz "$f"); echo "  $(basename $f): $s bytes (max 800000)"; [ "$s" -le 800000 ] || fail=1
+    s=$(sz "$f"); echo "  $(basename "$f"): $s bytes (max 800000)"; [ "$s" -le 800000 ] || fail=1
   done
+  for f in "$ASSETS"/how-to/*.png; do
+    [ -f "$f" ] || continue
+    s=$(sz "$f"); echo "  how-to/$(basename "$f"): $s bytes (max 1200000)"; [ "$s" -le 1200000 ] || fail=1
+  done
+  if [ -f "$MEDIA/sync.gif" ]; then
+    s=$(sz "$MEDIA/sync.gif"); echo "  sync.gif: $s bytes (max 512000)"; [ "$s" -le 512000 ] || fail=1
+  fi
   if [ -f "$ROOT/public/og.png" ]; then
     dims=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$ROOT/public/og.png")
     echo "  og.png: $dims (expect 1200,630)"
