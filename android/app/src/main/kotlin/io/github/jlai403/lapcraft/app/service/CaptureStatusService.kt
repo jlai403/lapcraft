@@ -37,7 +37,10 @@ class CaptureStatusService : Service() {
         super.onCreate()
         manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Capture status", NotificationManager.IMPORTANCE_LOW).apply {
+            // IMPORTANCE_DEFAULT, not LOW: Android hides the status bar icon for silent
+            // channels, and the icon is the whole point. The capture script turns DND on
+            // before it sets a phase, so the single alert never makes a sound.
+            NotificationChannel(CHANNEL_ID, "Capture status", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Shows what the capture script is doing on this phone"
                 setShowBadge(false)
             },
@@ -66,6 +69,7 @@ class CaptureStatusService : Service() {
 
     override fun onDestroy() {
         contentResolver.unregisterContentObserver(observer)
+        stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
 
@@ -79,6 +83,7 @@ class CaptureStatusService : Service() {
     private fun render() {
         val phase = phaseNow()
         if (phase == null) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
