@@ -38,12 +38,8 @@ class CaptureStatusService : Service() {
         manager = getSystemService(NotificationManager::class.java)
         // IMPORTANCE_DEFAULT, not LOW: Android hides the status bar icon for silent
         // channels, and the icon is the whole point. The capture script turns DND on
-        // before it sets a phase, so the single alert never makes a sound.
-        // Channel importance cannot be changed after creation, so drop the old low
-        // channel once. A channel the user changed themselves is left alone.
-        manager.getNotificationChannel(CHANNEL_ID)
-            ?.takeIf { it.importance == NotificationManager.IMPORTANCE_LOW }
-            ?.let { manager.deleteNotificationChannel(CHANNEL_ID) }
+        // before it sets a phase, so the single alert never makes a sound. The id is
+        // v2 because channel importance cannot be changed after creation.
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Capture status", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Shows what the capture script is doing on this phone"
@@ -155,7 +151,7 @@ class CaptureStatusService : Service() {
     )
 
     companion object {
-        private const val CHANNEL_ID = "capture_status"
+        private const val CHANNEL_ID = "capture_status_v2"
         private const val NOTIFICATION_ID = 0x1A9
 
         /** Preview and debug only, so stable never carries a capture notification. */
