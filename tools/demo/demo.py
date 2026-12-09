@@ -86,6 +86,45 @@ def find(pattern: str, min_y: int = 0, row: bool = False) -> list[ET.Element]:
     return hits
 
 
+def find_row_pill(root: ET.Element | None, time_label: str) -> tuple[int, int, str] | None:
+    """The Replace/Attach pill on the row whose lap time is [time_label].
+
+    The lap time node's bounds cover just the text, and the pill sits lower in the row,
+    so a vertical-overlap test misses it. Rows are far apart, so the nearest pill to the
+    time wins.
+    """
+    if root is None:
+        return None
+    time_y = None
+    for node in root.iter("node"):
+        if (node.get("text") or "").strip() != time_label:
+            continue
+        try:
+            box = bounds(node)
+        except ValueError:
+            continue
+        time_y = (box[1] + box[3]) // 2
+        break
+    if time_y is None:
+        return None
+    best: tuple[int, str, tuple[int, int, int, int]] | None = None
+    for node in root.iter("node"):
+        name = (node.get("text") or "").strip()
+        if name not in ("Replace", "Attach"):
+            continue
+        try:
+            box = bounds(node)
+        except ValueError:
+            continue
+        distance = abs((box[1] + box[3]) // 2 - time_y)
+        if best is None or distance < best[0]:
+            best = (distance, name, box)
+    if best is None or best[0] > 160:
+        return None
+    _, name, box = best
+    return ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2, name)
+
+
 def lap_rows() -> list[tuple[str, str]]:
     """The visible Choose a lap rows as (lap time, pill label).
 
@@ -100,23 +139,8 @@ def lap_rows() -> list[tuple[str, str]]:
         lap_time = (node.get("text") or "").strip()
         if not LAP_TIME.match(lap_time):
             continue
-        try:
-            box = bounds(node)
-        except ValueError:
-            continue
-        pill = ""
-        for other in root.iter("node"):
-            name = (other.get("text") or "").strip()
-            if name not in ("Replace", "Attach"):
-                continue
-            try:
-                other_box = bounds(other)
-            except ValueError:
-                continue
-            if box[1] <= (other_box[1] + other_box[3]) // 2 <= box[3]:
-                pill = name
-                break
-        rows.append((lap_time, pill))
+        pill = find_row_pill(root, lap_time)
+        rows.append((lap_time, pill[2] if pill else ""))
     return rows
 
 
@@ -133,38 +157,34 @@ def tap_row_pill(time_label: str, label: str = "", attempts: int = 5) -> None:
 
     Rows in Choose a lap carry no click action: the lap time text sits beside a
     Replace/Attach pill, and the pill is the only target. A lap with a replay reads
-    Replace and one without reads Attach, so an empty [label] accepts either. Tapping
-    the time does nothing and a clickable-ancestor walk finds nothing, so match the
-    row by vertical overlap. Five attempts at one dump each fail in about 15 s, not
-    the 80 s the old 20 took.
+    Replace and one without reads Attach, so an empty [label] accepts either.
     """
-    labels = (label,) if label else ("Replace", "Attach")
     for attempt in range(1, attempts + 1):
-        root = dump_root()
-        if root is not None:
-            row = next(
-                (
-                    bounds(node)
-                    for node in root.iter("node")
-                    if (node.get("text") or "").strip() == time_label
-                ),
-                None,
-            )
-            if row is not None:
-                for node in root.iter("node"):
-                    name = (node.get("text") or "").strip()
-                    if name not in labels:
-                        continue
-                    box = bounds(node)
-                    if row[1] <= (box[1] + box[3]) // 2 <= row[3]:
-                        x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
-                        adb("shell", "input", "tap", str(x), str(y))
-                        print(f"tap {name} on the {time_label} row at {x},{y}")
-                        return
+        hit = find_row_pill(dump_root(), time_label)
+        if hit is not None and (not label or hit[2] == label):
+            adb("shell", "input", "tap", str(hit[0]), str(hit[1]))
+            print(f"tap {hit[2]} on the {time_label} row at {hit[0]},{hit[1]}")
+            return
         print(f"attempt {attempt}/{attempts}: no pill on the {time_label} row", flush=True)
         time.sleep(0.5)
+    raise SystemExit(pill_failure(time_label, label))
+
+
+def pill_failure(time_label: str, label: str = "") -> str:
     visible = ", ".join(lap_time for lap_time, _ in lap_rows()) or "none"
-    raise SystemExit(f"no {label or 'Replace or Attach'} pill on the {time_label} row (visible: {visible})")
+    return f"no {label or 'Replace or Attach'} pill on the {time_label} row (visible: {visible})"
+
+
+def find_pill_xy(time_label: str, attempts: int = 5) -> None:
+    """Print the pill's coordinates for the row, for a tap after recording starts."""
+    for attempt in range(1, attempts + 1):
+        hit = find_row_pill(dump_root(), time_label)
+        if hit is not None:
+            print(f"{hit[0]} {hit[1]} {hit[2]}")
+            return
+        print(f"attempt {attempt}/{attempts}: no pill on the {time_label} row", flush=True)
+        time.sleep(0.5)
+    raise SystemExit(pill_failure(time_label))
 
 
 def target(pattern: str, min_y: int = 0, row: bool = False) -> ET.Element:
@@ -425,6 +445,9 @@ def main() -> None:
     pill_cmd.add_argument("time")
     pill_cmd.add_argument("--label", default="", help="Replace or Attach; empty accepts either")
 
+    coords_pill = commands.add_parser("pill", help="print the pill coordinates for a lap row")
+    coords_pill.add_argument("time")
+
     swipe_cmd = commands.add_parser("swipe", help="drag a UI node horizontally")
     swipe_cmd.add_argument("pattern")
     swipe_cmd.add_argument("--min-y", type=int, default=0)
@@ -478,6 +501,8 @@ def main() -> None:
         coords(args.pattern, args.min_y, args.row)
     elif args.command == "tap-row-pill":
         tap_row_pill(args.time, args.label)
+    elif args.command == "pill":
+        find_pill_xy(args.time)
     elif args.command == "swipe":
         swipe(args.pattern, args.dx, args.duration, args.min_y, args.repeat, args.gap)
     elif args.command == "screenshot":

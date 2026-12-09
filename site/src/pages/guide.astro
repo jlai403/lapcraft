@@ -120,8 +120,9 @@ const description = 'Connect LapCraft to GT7, capture a lap of telemetry, attach
             <p>Pick a replay quality, then tap Save clip.</p>
           </div>
           <figure class="guide-media">
-            <Image src={syncResult} alt="Sync clip screen showing the start and end frames, the scanned frame count and Save clip" width={720} loading="lazy" decoding="async" />
-            <figcaption>Both ends are set before you save.</figcaption>
+            <img class="sync-live" src="/media/sync.gif" alt="Sync clip reading the lap timer off the replay, filling the probe grid, then landing on the start and end frames" width="540" height="1152" loading="lazy" decoding="async" />
+            <Image class="sync-still" src={syncResult} alt="Sync clip screen showing the start and end frames, the scanned frame count and Save clip" width={720} loading="lazy" decoding="async" />
+            <figcaption>Auto-sync reads the timer, then both ends land.</figcaption>
           </figure>
         </li>
       </ol>
@@ -216,6 +217,11 @@ const description = 'Connect LapCraft to GT7, capture a lap of telemetry, attach
     box-shadow: var(--shadow);
   }
   .guide-media :global(img) { width: 100%; height: auto; border-radius: 14px; display: block; }
+  .guide-media :global(.sync-still) { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .guide-media :global(.sync-live) { display: none; }
+    .guide-media :global(.sync-still) { display: block; }
+  }
   .guide-media figcaption { margin-top: 10px; color: var(--subtext); font-size: 0.88rem; text-align: center; padding: 0 4px 4px; }
   .guide-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 380px); gap: 48px; align-items: center; }
   .guide-review .head { margin-bottom: 0; }

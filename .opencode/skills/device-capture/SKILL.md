@@ -27,8 +27,9 @@ sheet, so nothing can leave the phone on a sheet while the run waits. It prints 
 
 The phone shows an ongoing notification while it runs: an hourglass with a countdown while it
 waits, a play glyph while it works, an alert glyph on failure. The text names the action, for
-example `Share the 1:54.821 clip in the PS App`. Use it to tell the user what the phone is doing
-without asking them to reply.
+example `Share the 1:54.821 clip in the PS App`, and a `Clip ready` action collapses the shade
+and acknowledges once the share is on screen. The script checks for Choose a lap every few
+seconds, so the action is a convenience, not a requirement.
 
 Tell the user the share wait is up to 4 minutes and to leave the phone alone for it. Do not start a
 silent multi-minute command. Report each step line as it arrives.
