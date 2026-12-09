@@ -37,9 +37,8 @@ class CaptureStatusService : Service() {
         super.onCreate()
         manager = getSystemService(NotificationManager::class.java)
         // IMPORTANCE_DEFAULT, not LOW: Android hides the status bar icon for silent
-        // channels, and the icon is the whole point. The capture script turns DND on
-        // before it sets a phase, so the single alert never makes a sound. The id is
-        // v2 because channel importance cannot be changed after creation.
+        // channels, and the icon is the whole point. The first post may alert once.
+        // The id is v2 because channel importance cannot be changed after creation.
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Capture status", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Shows what the capture script is doing on this phone"
@@ -109,13 +108,10 @@ class CaptureStatusService : Service() {
                 },
             )
             .setContentTitle("LapCraft capture")
-            .setContentText(
-                when (phase.kind) {
-                    CapturePhase.Kind.Waiting -> "Waiting for the share"
-                    CapturePhase.Kind.Running -> "Running the capture"
-                    CapturePhase.Kind.Failed -> "Capture failed"
-                },
-            )
+            .setContentText(phase.message ?: defaultText(phase.kind))
+            .apply {
+                phase.message?.let { setStyle(NotificationCompat.BigTextStyle().bigText(it)) }
+            }
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(true)
@@ -133,6 +129,12 @@ class CaptureStatusService : Service() {
             else -> builder.setShowWhen(false)
         }
         return builder.build()
+    }
+
+    private fun defaultText(kind: CapturePhase.Kind): String = when (kind) {
+        CapturePhase.Kind.Waiting -> "Waiting for the share"
+        CapturePhase.Kind.Running -> "Running the capture"
+        CapturePhase.Kind.Failed -> "Capture failed"
     }
 
     private fun idleNotification(): Notification =

@@ -12,8 +12,20 @@ class CapturePhaseTest {
     }
 
     @Test
+    fun waitingCarriesItsMessage() {
+        val phase = CapturePhase.parse("waiting:240:Share the 1:54.821 clip in the PS App")
+        assertEquals("Share the 1:54.821 clip in the PS App", phase?.message)
+    }
+
+    @Test
     fun runningHasNoBudget() {
         assertEquals(CapturePhase(CapturePhase.Kind.Running), CapturePhase.parse("running"))
+    }
+
+    @Test
+    fun noMessageIsNull() {
+        assertNull(CapturePhase.parse("running")?.message)
+        assertNull(CapturePhase.parse("waiting:240")?.message)
     }
 
     @Test
