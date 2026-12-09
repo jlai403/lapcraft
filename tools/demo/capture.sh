@@ -704,8 +704,13 @@ capture_sync_stills() {
   if ! wait_ui "^Sync clip$" --timeout 3; then
     STATUS_POLICY="$(status_bar_policy)"
     hide_status_bar
+    # Find the pill before the take so a miss fails without recording junk.
+    local pill px py plabel
+    pill="$(ui pill "$LAP")" || die "no pill on the $LAP row"
+    read -r px py plabel <<< "$pill"
+    log "pill $plabel on the $LAP row at $px,$py"
     if (( VIDEO )); then record_sync_start; fi
-    if ! ui tap-row-pill "$LAP"; then
+    if ! ui tap-xy "$px" "$py" --expect "^Choose a lap$"; then
       if (( VIDEO )); then record_stop_now; fi
       die "could not tap the $LAP row"
     fi

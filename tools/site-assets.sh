@@ -57,7 +57,10 @@ if [ "$CHECK" -eq 0 ]; then
     if [ "$FORCE" -eq 1 ] || [ ! -f "$out" ] || [ "$STILLS/$name.png" -nt "$out" ]; then
       if [ -f "$STILLS/$name.png" ]; then
         echo "how-to/$name.png"
-        ffmpeg -y -hide_banner -loglevel error -i "$STILLS/$name.png" -frames:v 1 -vf "scale=864:-2" "$out"
+        # policy_control no longer hides the status bar on Android 17, so crop the top
+        # bar out of the asset. 120 px matches the bar on a 1080x2424 capture.
+        ffmpeg -y -hide_banner -loglevel error -i "$STILLS/$name.png" -frames:v 1 \
+          -vf "crop=iw:ih-120:0:120,scale=864:-2" "$out"
       else
         echo "missing $STILLS/$name.png (run tools/demo/capture.sh --stills sync --lap '<time>')" >&2
       fi
@@ -70,8 +73,10 @@ if [ "$CHECK" -eq 0 ]; then
   if [ -f "$SYNC_TAKE" ]; then
     if [ "$FORCE" -eq 1 ] || [ ! -f "$anim" ] || [ "$SYNC_TAKE" -nt "$anim" ]; then
       echo "media/sync.gif"
+      # The last six seconds hold the tap, the read and the landed screen. Crop the
+      # status bar, then keep the GIF under the 500 KB budget at 540 wide.
       ffmpeg -y -hide_banner -loglevel error -sseof -6 -i "$SYNC_TAKE" \
-        -vf "fps=8,scale=640:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" \
+        -vf "crop=iw:ih-120:0:120,fps=8,scale=540:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=bayer:bayer_scale=4" \
         -loop 0 "$anim"
     fi
   else

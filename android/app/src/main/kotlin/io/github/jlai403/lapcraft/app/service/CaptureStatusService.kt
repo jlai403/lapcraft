@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.github.jlai403.lapcraft.BuildConfig
 import io.github.jlai403.lapcraft.R
@@ -28,6 +29,7 @@ class CaptureStatusService : Service() {
     private lateinit var manager: NotificationManager
     private var runningSince = 0L
     private var lastRaw = ""
+    private var ready = false
 
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = render()
@@ -53,6 +55,15 @@ class CaptureStatusService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_READY) {
+            // The user tapped "Clip ready". Collapse the shade and acknowledge; the
+            // script checks Choose a lap every three seconds, so the button only has to
+            // get the screen in front and say it was heard.
+            ready = true
+            Log.i("LapCraft", "capture-ready")
+            phaseNow()?.let { manager.notify(NOTIFICATION_ID, notification(it)) }
+            return START_NOT_STICKY
+        }
         val phase = phaseNow()
         if (phase == null) {
             // startForegroundService requires a foreground notification even when the
@@ -99,6 +110,7 @@ class CaptureStatusService : Service() {
     }
 
     private fun notification(phase: CapturePhase): Notification {
+        if (phase.kind != CapturePhase.Kind.Waiting) ready = false
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(
                 when (phase.kind) {
@@ -108,9 +120,15 @@ class CaptureStatusService : Service() {
                 },
             )
             .setContentTitle("LapCraft capture")
-            .setContentText(phase.message ?: defaultText(phase.kind))
+            .setContentText(
+                if (ready) "Clip ready, checking the share" else phase.message ?: defaultText(phase.kind),
+            )
             .apply {
-                phase.message?.let { setStyle(NotificationCompat.BigTextStyle().bigText(it)) }
+                val text = if (ready) "Clip ready, checking the share" else phase.message
+                text?.let { setStyle(NotificationCompat.BigTextStyle().bigText(it)) }
+                if (!ready && phase.kind == CapturePhase.Kind.Waiting) {
+                    addAction(0, "Clip ready", readyIntent())
+                }
             }
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -152,9 +170,17 @@ class CaptureStatusService : Service() {
         PendingIntent.FLAG_IMMUTABLE,
     )
 
+    private fun readyIntent(): PendingIntent = PendingIntent.getService(
+        this,
+        7,
+        Intent(this, CaptureStatusService::class.java).setAction(ACTION_READY),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
+
     companion object {
         private const val CHANNEL_ID = "capture_status_v2"
         private const val NOTIFICATION_ID = 0x1A9
+        private const val ACTION_READY = "io.github.jlai403.lapcraft.action.CAPTURE_READY"
 
         /** Preview and debug only, so stable never carries a capture notification. */
         val enabled: Boolean
