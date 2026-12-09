@@ -196,11 +196,14 @@ preflight() {
   run adb shell input keyevent 224
   run adb shell wm dismiss-keyguard
   run adb shell am start -n ${APP_PKG:-io.github.jlai403.lapcraft}/io.github.jlai403.lapcraft.app.MainActivity
-  ensure_chrome
+  # The sync pass waits for a share, and a chrome check would press Back and could cancel
+  # it. Beats and marketing still need the Library on screen.
+  if (( ! STILLS_ONLY )) || [[ "$STILLS_KIND" == "marketing" ]]; then
+    ensure_chrome
+  fi
   run adb shell settings put system pointer_location 0
   run adb shell settings put global stay_awake 1
   run adb shell settings put system screen_off_timeout 600000
-  run adb shell cmd notification set_dnd on || true
   run mkdir -p "$BEATS" "$STILLS"
 }
 
@@ -640,49 +643,25 @@ restore_status_bar() {
   sleep 0.4
 }
 
-raise_share_task() {
-  # `am start` of the PS App launcher shows its home screen. Only the recents card
-  # raises a backgrounded share task, and the switcher labels that card "PS App".
-  if (( DRY_RUN )); then
-    printf 'DRY raise the PS App share task from recents\n'
-    return 0
-  fi
-  run adb shell input keyevent KEYCODE_APP_SWITCH
-  sleep 1.2
-  if python3 "$PY" wait "^PS App$" --timeout 3 >/dev/null 2>&1; then
-    ui tap "^PS App$"
-    sleep 1.5
-    return 0
-  fi
-  run adb shell input keyevent KEYCODE_BACK
-  return 1
-}
-
 CAPTURE_PHASE_KEY=lapcraft_capture_phase
 
 phase() {
-  # waiting:<seconds>, running, failed or off. The preview and debug builds render
-  # this as a status notification with a countdown; other builds ignore the key.
-  ( run adb shell settings put global "$CAPTURE_PHASE_KEY" "$1" ) || true
-}
-
-share_task_present() {
-  # The share opens LapCraft in a task owned by the PS App, so a second task with the
-  # same package can sit in the background while the app's own task has focus.
-  local count
-  count="$(adb shell "dumpsys activity activities | grep -c launchedFromPackage=com.scee.psxandroid" 2>/dev/null | tr -dc '0-9')"
-  [[ "${count:-0}" -gt 0 ]]
+  # waiting:<seconds>:<message>, running, failed or off. The message is what the
+  # notification shows, so the phone says what the script is waiting for. The value is
+  # single quoted for the device shell because the message has spaces.
+  local remote="settings put global $CAPTURE_PHASE_KEY '$1'"
+  ( run adb shell "$remote" ) || true
 }
 
 wait_for_share() {
-  # Raise a backgrounded share at most every 30 s, and say which package has focus
-  # so the wait is not silent.
+  # Share while this runs: the share sheet opens LapCraft on top, so Choose a lap
+  # appears without touching the phone's tasks. Nothing here may pin or switch tasks.
   if (( DRY_RUN )); then
     printf 'DRY wait for the shared clip\n'
     return 0
   fi
-  local end=$((SECONDS + 240)) next_report=$((SECONDS + 30)) last_raise=-30 focus
-  phase "waiting:240"
+  local end=$((SECONDS + 240)) next_report=$((SECONDS + 30)) focus
+  phase "waiting:240:Share the $LAP clip in the PS App"
   while (( SECONDS < end )); do
     if python3 "$PY" wait "^Choose a lap$" --timeout 5 >/dev/null 2>&1; then
       return 0
@@ -690,65 +669,38 @@ wait_for_share() {
     focus="$(python3 "$PY" focus 2>/dev/null || true)"
     if (( SECONDS >= next_report )); then
       log "waiting for the shared clip ($((end - SECONDS)) s left, focus ${focus:-unknown})"
-      phase "waiting:$((end - SECONDS))"
+      phase "waiting:$((end - SECONDS)):Share the $LAP clip in the PS App"
       next_report=$((SECONDS + 30))
-    fi
-    if share_task_present && (( SECONDS - last_raise >= 30 )); then
-      log "the share is in the background; raising it from recents"
-      raise_share_task || true
-      last_raise=$SECONDS
     fi
   done
   return 1
 }
 
-open_sync_screen() {
-  # A pending import on this lap reopens through Edit lap -> Resume sync. Anything else
-  # needs the clip shared from the PlayStation App: only the PS App still holds a clip
-  # whose HUD timer matches the lap time, and the app's own copy is private.
-  tap "^More$" || return 1
-  wait_ui "^Edit lap$" --timeout 3 || return 1
-  tap "^Edit lap$"
-  sleep 1.0
-  if wait_ui "^Resume sync$" --timeout 2; then
-    tap "^Resume sync$"
-    return 0
-  fi
-  tap_if_present "^Done$" || true
-  sleep 0.6
-  log "share the $LAP clip from the PlayStation App to LapCraft now (waiting 4 min)"
-  wait_for_share || return 1
-  return 0
-}
-
 capture_sync_stills() {
   if (( DRY_RUN )); then
-    printf 'DRY open %s, More > Edit lap > Resume sync (or wait for the shared clip, raising the PS App task from recents when focus leaves)\n' "$LAP"
+    printf 'DRY wait for the %s clip shared from the PlayStation App (or use an open Sync clip screen)\n' "$LAP"
     if (( VIDEO )); then
       printf 'DRY scrcpy --no-window --record=%s/sync.mkv --no-audio --max-fps=30 --video-bit-rate=30M --time-limit=180\n' "$BEATS"
       printf 'DRY tap the row pill, wait for "frames scanned successfully", stop recording\n'
     fi
-    printf 'DRY hide the status bar first, screenshot %s/sync-result.png, discard, back to Library\n' "$STILLS"
+    printf 'DRY hide the status bar, screenshot %s/sync-result.png, discard, back to Library\n' "$STILLS"
     return
   fi
-  # The landed screen is the stable state worth a still: START, END, the scan line, the
-  # trim strip, the compression line and Save. The status bar stays visible until the
-  # take so the capture notification can show the wait; it goes before recording.
+  # No lap or edit-sheet navigation: the share opens LapCraft on Choose a lap by itself,
+  # and the sheet only added taps that could miss and leave the screen stuck. The landed
+  # screen is what the still needs: START, END, the scan line, the trim strip, the
+  # compression line and Save.
   phase running
   set_rotation 0
-  if wait_ui "^Choose a lap$" --timeout 2; then
+  if wait_ui "^Sync clip$" --timeout 2; then
+    log "a sync screen is already open"
+  elif wait_ui "^Choose a lap$" --timeout 2; then
     log "the shared clip is already on screen"
   else
-    restart_app
-    set_rotation 0
-    ensure_library
-    scroll_to "$(time_pattern "$LAP")"
-    tap_row "$(time_pattern "$LAP")"
-    wait_ui "Frame ruler"
-    open_sync_screen || die "could not open the sync screen for $LAP"
+    log "share the $LAP clip from the PlayStation App to LapCraft now (waiting 4 min)"
+    wait_for_share || die "the shared clip did not arrive"
   fi
 
-  # A pending import opens the sync screen directly; a share sits on Choose a lap.
   if ! wait_ui "^Sync clip$" --timeout 3; then
     STATUS_POLICY="$(status_bar_policy)"
     hide_status_bar
@@ -763,6 +715,7 @@ capture_sync_stills() {
     hide_status_bar
   fi
 
+  phase "waiting:240:Reading the lap timer"
   if ! wait_ui "frames scanned successfully" --timeout 240; then
     if (( VIDEO )); then record_stop_now; fi
     log "auto-sync did not read the lap timer on $LAP"

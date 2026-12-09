@@ -8,7 +8,11 @@ package io.github.jlai403.lapcraft.app.service
  * remaining budget so the notification can count down and the user knows when the
  * script will give up.
  */
-data class CapturePhase(val kind: Kind, val budgetSeconds: Int = 0) {
+data class CapturePhase(
+    val kind: Kind,
+    val budgetSeconds: Int = 0,
+    val message: String? = null,
+) {
     enum class Kind { Waiting, Running, Failed }
 
     companion object {
@@ -17,15 +21,16 @@ data class CapturePhase(val kind: Kind, val budgetSeconds: Int = 0) {
         fun parse(raw: String?): CapturePhase? {
             val value = raw.orEmpty().trim()
             if (value.isEmpty() || value == "off") return null
-            val name = value.substringBefore(':')
-            val kind = when (name) {
+            val parts = value.split(':', limit = 3)
+            val kind = when (parts[0]) {
                 "waiting" -> Kind.Waiting
                 "running" -> Kind.Running
                 "failed" -> Kind.Failed
                 else -> return null
             }
-            val seconds = value.substringAfter(':', "").toIntOrNull() ?: 0
-            return CapturePhase(kind, seconds.coerceAtLeast(0))
+            val seconds = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            val message = parts.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }
+            return CapturePhase(kind, seconds.coerceAtLeast(0), message)
         }
     }
 }

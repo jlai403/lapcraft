@@ -20,13 +20,15 @@ chosen records the wrong thing.
 ./tools/demo/capture.sh --stills sync --video --lap '<time>'
 ```
 
-The script opens the lap, waits for the share, raises the PS App task from recents when focus
-leaves, taps the row pill, records to `tools/demo/beats/sync.mkv`, stops, writes
-`tools/demo/stills/sync-result.png` and discards the copy. It prints one line per step.
+Start the run, then tell the user to share while it waits. The script waits for the share, taps
+the row pill on Choose a lap, records to `tools/demo/beats/sync.mkv`, stops, writes
+`tools/demo/stills/sync-result.png` and discards the copy. It does not open the lap or the edit
+sheet, so nothing can leave the phone on a sheet while the run waits. It prints one line per step.
 
 The phone shows an ongoing notification while it runs: an hourglass with a countdown while it
-waits for the share, a play glyph while it works, an alert glyph on failure. Use it to tell the
-user what the phone is doing without asking them to reply.
+waits, a play glyph while it works, an alert glyph on failure. The text names the action, for
+example `Share the 1:54.821 clip in the PS App`. Use it to tell the user what the phone is doing
+without asking them to reply.
 
 Tell the user the share wait is up to 4 minutes and to leave the phone alone for it. Do not start a
 silent multi-minute command. Report each step line as it arrives.
