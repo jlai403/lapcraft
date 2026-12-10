@@ -2,6 +2,7 @@
 import Base from '../layouts/Base.astro'
 import Connector from '../components/Connector.astro'
 import { Image } from 'astro:assets'
+import { breadcrumbs, toJsonLd } from '../lib/seo'
 import capture from '../assets/capture.png'
 import charts from '../assets/charts.png'
 import captureReady from '../assets/how-to/capture-ready.png'
@@ -9,11 +10,15 @@ import psAppCaptures from '../assets/how-to/ps-app-captures.png'
 import chooseLap from '../assets/how-to/choose-lap.png'
 import syncResult from '../assets/how-to/sync-result.png'
 
-const title = 'How to capture a lap · LapCraft'
-const description = 'Connect LapCraft to GT7, capture a lap of telemetry, attach the PS5 replay, and sync the first frame.'
+const title = 'How to capture a GT7 lap · LapCraft'
+const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of telemetry, attach the PS5 replay, and sync the first frame from the HUD lap timer.'
 ---
 
-<Base title={title} description={description} path="/guide/">
+<Base title={title} description={description} path="/guide/" imageAlt="LapCraft guide: connect to GT7, capture a lap, attach the PS5 replay, and sync the clip.">
+  <script is:inline type="application/ld+json" set:html={toJsonLd(breadcrumbs([
+    { name: 'LapCraft', path: '/' },
+    { name: 'How to capture a lap', path: '/guide/' },
+  ]))} />
   <section class="hero">
     <div class="wrap">
       <div>

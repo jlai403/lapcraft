@@ -2,6 +2,8 @@
 import Base from '../layouts/Base.astro'
 import Connector from '../components/Connector.astro'
 import { Image } from 'astro:assets'
+import { latestRelease } from '../lib/releases'
+import { softwareApplication, toJsonLd } from '../lib/seo'
 import ScrollVideo from '../islands/ScrollVideo.svelte'
 import capture from '../assets/capture.png'
 import compareVideo from '../assets/compare-video.png'
@@ -15,23 +17,10 @@ const title = 'LapCraft · GT7 telemetry and replay sync'
 const description = 'LapCraft records Gran Turismo 7 telemetry at 60 Hz, syncs it to your PS5 replay, and keeps the charts on the same frame. Free on Android.'
 ---
 <Base title={title} description={description}>
-  <script is:inline type="application/ld+json" set:html={JSON.stringify({
-    '@context': 'https://schema.org',
-    '@type': 'SoftwareApplication',
-    name: 'LapCraft',
+  <script is:inline type="application/ld+json" set:html={toJsonLd(softwareApplication({
     description,
-    image: 'https://lapcraft.jlai.ca/og.png',
-    screenshot: 'https://lapcraft.jlai.ca/media/replay-poster.jpg',
-    url: 'https://lapcraft.jlai.ca/',
-    operatingSystem: 'Android 10 or later',
-    applicationCategory: 'UtilitiesApplication',
-    offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
-    downloadUrl: 'https://github.com/jlai403/lapcraft/releases/latest',
-    author: { '@type': 'Person', name: 'jlai403', url: 'https://github.com/jlai403' },
-    license: 'https://www.gnu.org/licenses/gpl-3.0.html',
-    sameAs: ['https://github.com/jlai403/lapcraft'],
-    inLanguage: 'en'
-  }).replace(/</g, '\\u003c')} />
+    version: latestRelease.version,
+  }))} />
 
   <!-- Hero -->
   <section class="hero">
@@ -232,12 +221,12 @@ const description = 'LapCraft records Gran Turismo 7 telemetry at 60 Hz, syncs i
           <p style="margin:0;color:var(--subtext);max-width:34em">No account required to get started. Anonymous usage is optional and off by default.</p>
         </div>
         <div class="window reveal">
-          <div class="window-bar"><span class="dots"><i></i><i></i><i></i></span>stable release</div>
+          <div class="window-bar"><span class="dots"><i></i><i></i><i></i></span>stable release · v{latestRelease.version}</div>
           <div style="padding:24px">
             <p style="margin:0 0 12px;font-weight:600">LapCraft</p>
             <p style="margin:0 0 16px;color:var(--subtext);font-size:0.9rem">Android 10 or later. The latest stable build from GitHub.</p>
             <a class="btn primary" href="https://github.com/jlai403/lapcraft/releases/latest">Download latest stable</a>
-            <a class="btn" href="https://github.com/jlai403/lapcraft/releases" style="margin-top:10px">All releases</a>
+            <a class="btn" href="/releases/" style="margin-top:10px">What changed</a>
           </div>
         </div>
       </div>
