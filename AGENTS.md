@@ -274,11 +274,15 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 
 ## Compare
 
-- `LapCompareScreen` is landscape-only: it requests `SCREEN_ORIENTATION_LANDSCAPE` on entry and
-  restores the previous value in `onDispose`; portrait pauses playback behind a rotate prompt.
+- `LapCompareScreen` works in both orientations: landscape puts the two clips side by side, portrait
+  stacks them full width at 16:9 with each pane centred in its half. It never requests an orientation,
+  and `MainActivity` handles the orientation config change, so rotating keeps both players and the
+  play position. In portrait the delta moves under the chrome row and the Telemetry tab puts the map
+  above full-width charts.
 - The primary lap (first opened or first picked) owns the clock. Only its player calls `play()`;
   the reference is muted and seeked frame-exactly to the primary's place on track via `ScrubSeeker`.
-- The screen is two tabs under a 44 dp chrome row (back, `Video`/`Telemetry`, delta). `Video` shows
+- The screen is two tabs under a 44 dp chrome row (back, `Video`/`Telemetry`, delta; in portrait the
+  delta takes its own line under the row). `Video` shows
   both panes, each with `TelemetryHud` at the top centre and `CompareReadoutRow` underneath; the
   panes carry no text overlay. GT7's own HUD is in the frame, so the lap and cursor times live in
   the pane's accessibility label (`compare-cursor-<tag>`). `Telemetry` shows the map in a fixed
