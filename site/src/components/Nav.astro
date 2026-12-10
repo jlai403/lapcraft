@@ -15,6 +15,7 @@ const here = path.replace(/\/$/, '') || '/'
     <div class="links">
       <a href="/" aria-current={here === '/' ? 'page' : undefined}>Home</a>
       <a href="/guide/" aria-current={here === '/guide' ? 'page' : undefined}>Guide</a>
+      <a href="/releases/" aria-current={here === '/releases' ? 'page' : undefined}>Releases</a>
     </div>
     <a class="btn small primary" href="https://github.com/jlai403/lapcraft/releases/latest" rel="noopener">Download</a>
   </div>
@@ -23,4 +24,8 @@ const here = path.replace(/\/$/, '') || '/'
 <style>
   .links a[aria-current='page'] { color: var(--text); }
   .links a[aria-current='page']::after { transform: scaleX(1); }
+  @media (max-width: 520px) {
+    /* The brand already links home; the third link needs the space. */
+    .links a[href='/'] { display: none; }
+  }
 </style>
