@@ -1,6 +1,7 @@
 package io.github.jlai403.lapcraft.app.ui
 
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.net.Uri
 import android.view.LayoutInflater
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -106,13 +106,23 @@ fun LapCompareScreen(
     val scope = rememberCoroutineScope()
     val store = remember { lapStore(context) }
     val settings = remember { SettingsStore(context) }
-    val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     val primary by produceState<CompareLap?>(null, primaryLapId) {
         value = loadLap(store, primaryLapId)
     }
     val reference by produceState<CompareLap?>(null, referenceLapId) {
         value = loadLap(store, referenceLapId)
+    }
+
+    val activity = remember(context) { context.findActivity() }
+    DisposableEffect(activity) {
+        val previous = activity?.requestedOrientation
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        onDispose {
+            activity?.requestedOrientation =
+                previous ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
     }
 
     val primaryPlayer = remember(primary?.clip?.path) {
@@ -262,6 +272,9 @@ fun LapCompareScreen(
         primaryPlayer?.repeatMode =
             if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
+    LaunchedEffect(landscape) {
+        if (!landscape) primaryPlayer?.pause()
+    }
 
     val primaryLap = primary?.lap
     val framesLive = tab == 0
@@ -366,74 +379,40 @@ fun LapCompareScreen(
         if (scrubTargetMs == target) scrubTargetMs = null
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        CompareChrome(
-            deltaMs = deltaMs,
-            tab = tab,
-            onTabChange = { tab = it },
-            onBack = onBack,
-            portrait = portrait,
-        )
-        message?.let {
-            Text(
-                it,
-                modifier = Modifier.padding(horizontal = 12.dp),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            CompareChrome(
+                deltaMs = deltaMs,
+                tab = tab,
+                onTabChange = { tab = it },
+                onBack = onBack,
             )
-        }
-        val active = primary
-        val contentModifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-        if (active == null) {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
+            message?.let {
                 Text(
-                    "Loading lap…",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    it,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
-        } else if (tab == 0) {
-            if (portrait) {
-                Column(
-                    modifier = contentModifier,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            val active = primary
+            if (active == null) {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    ComparePane(
-                        lap = primary,
-                        player = primaryPlayer,
-                        title = "Lap ${active.lap.index}",
-                        tag = "primary",
-                        cursorMs = primaryCursorMs,
-                        imperial = settings.imperialUnits,
-                        showHud = settings.telemetryHud,
-                        captionColor = MaterialTheme.colorScheme.secondary,
-                        onAddClip = { onAddClip(primaryLapId) },
-                        fillHeight = false,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                    )
-                    ComparePane(
-                        lap = reference,
-                        player = referencePlayer,
-                        title = reference?.let { "Ref · Lap ${it.lap.index}" } ?: "Reference",
-                        tag = "reference",
-                        cursorMs = referenceCursorMs,
-                        imperial = settings.imperialUnits,
-                        showHud = settings.telemetryHud,
-                        captionColor = MaterialTheme.colorScheme.tertiary,
-                        onAddClip = { onAddClip(referenceLapId) },
-                        fillHeight = false,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    Text(
+                        "Loading lap…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else {
+            } else if (tab == 0) {
                 Row(
-                    modifier = contentModifier,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ComparePane(
@@ -446,7 +425,6 @@ fun LapCompareScreen(
                         showHud = settings.telemetryHud,
                         captionColor = MaterialTheme.colorScheme.secondary,
                         onAddClip = { onAddClip(primaryLapId) },
-                        fillHeight = true,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     ComparePane(
@@ -459,122 +437,133 @@ fun LapCompareScreen(
                         showHud = settings.telemetryHud,
                         captionColor = MaterialTheme.colorScheme.tertiary,
                         onAddClip = { onAddClip(referenceLapId) },
-                        fillHeight = true,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
-            }
-        } else if (portrait) {
-            Column(
-                modifier = contentModifier,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CompareMapPane(
-                    lap = active,
-                    reference = reference,
-                    cursorMs = primaryCursorMs,
-                    referenceCursorMs = referenceCursorMs,
-                    view = mapView,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
-                CompareCharts(
-                    samples = active.samples,
-                    lap = active.lap,
-                    reference = reference?.let { LoadedLap(it.lap, it.samples) },
-                    cursorMs = primaryCursorMs,
-                    imperial = settings.imperialUnits,
-                    alignment = alignment,
-                    referenceCursorMs = referenceCursorMs,
-                    windowMs = settings.chartWindowSeconds * 2_000,
+            } else {
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .testTag("compare-charts"),
-                )
-            }
-        } else {
-            BoxWithConstraints(modifier = contentModifier) {
-                val mapPaneWidth = minOf(COMPARE_MAP_PANE_WIDTH, maxWidth * 0.42f)
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
-                    CompareMapPane(
-                        lap = active,
-                        reference = reference,
-                        cursorMs = primaryCursorMs,
-                        referenceCursorMs = referenceCursorMs,
-                        view = mapView,
-                        modifier = Modifier.width(mapPaneWidth).fillMaxHeight(),
-                    )
-                    CompareCharts(
-                        samples = active.samples,
-                        lap = active.lap,
-                        reference = reference?.let { LoadedLap(it.lap, it.samples) },
-                        cursorMs = primaryCursorMs,
-                        imperial = settings.imperialUnits,
-                        alignment = alignment,
-                        referenceCursorMs = referenceCursorMs,
-                        windowMs = settings.chartWindowSeconds * 2_000,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .testTag("compare-charts"),
-                    )
+                    val mapPaneWidth = minOf(COMPARE_MAP_PANE_WIDTH, maxWidth * 0.42f)
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(mapPaneWidth)
+                                .fillMaxHeight()
+                                .testTag("compare-map-pane"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TrackMap(
+                                samples = active.samples,
+                                lap = active.lap,
+                                cursorMs = primaryCursorMs,
+                                follow = true,
+                                centeredFollow = true,
+                                reference = reference?.let { LoadedLap(it.lap, it.samples) },
+                                referenceCursorMs = referenceCursorMs,
+                                fillHeight = true,
+                                view = mapView,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TrackMapLegend(showReference = true, horizontal = true)
+                        }
+                        CompareCharts(
+                            samples = active.samples,
+                            lap = active.lap,
+                            reference = reference?.let { LoadedLap(it.lap, it.samples) },
+                            cursorMs = primaryCursorMs,
+                            imperial = settings.imperialUnits,
+                            alignment = alignment,
+                            referenceCursorMs = referenceCursorMs,
+                            windowMs = settings.chartWindowSeconds * 2_000,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .testTag("compare-charts"),
+                        )
+                    }
                 }
+            }
+
+            if (primaryPlayer != null) {
+                PlaybackFooter(
+                    cursorMs = primaryLapCursorMs,
+                    endMs = primaryLap?.lapTimeMs ?: 0,
+                    frameStepMs = frameStepMs,
+                    enabled = durationMs > 0,
+                    playing = playing,
+                    looping = looping,
+                    speed = playbackSpeed,
+                    events = events,
+                    hapticsEnabled = settings.hapticsEnabled,
+                    compact = true,
+                    onScrubStart = {
+                        scrubBaseUs = displayedUs
+                        scrubTargetMs = null
+                        scrubbing = true
+                        primaryPlayer.pause()
+                    },
+                    onScrub = { frames ->
+                        scrubTarget(scrubBaseUs, frames)?.let { target ->
+                            scrubTargetMs = target
+                            primarySeeker.submit(target)
+                        }
+                    },
+                    onScrubEnd = {
+                        scrubbing = false
+                        scrubTargetMs?.let { target ->
+                            seekPrimary(target)
+                            primaryPlayer.pause()
+                        }
+                    },
+                    onSeekFraction = { fraction ->
+                        seekLap((fraction * (primaryLap?.lapSpanMs ?: 0)).roundToLong())
+                    },
+                    onRewind = { seekBrake(-1) },
+                    rewindEnabled = brakeTimes.any { it < primaryCursorMs - 200 },
+                    forwardEnabled = brakeTimes.any { it > primaryCursorMs + 200 },
+                    onPlayPause = {
+                        if (primaryPlayer.isPlaying) {
+                            primaryPlayer.pause()
+                        } else {
+                            if (primaryCursorMs >= (primaryLap?.lapSpanMs ?: 0)) seekLap(0)
+                            primaryPlayer.play()
+                        }
+                    },
+                    onForward = { seekBrake(1) },
+                    onToggleLoop = { looping = !looping },
+                    onSpeedChange = { playbackSpeed = it },
+                    onStep = { stepFrames(it) },
+                )
             }
         }
 
-        if (primaryPlayer != null) {
-            PlaybackFooter(
-                cursorMs = primaryLapCursorMs,
-                endMs = primaryLap?.lapTimeMs ?: 0,
-                frameStepMs = frameStepMs,
-                enabled = durationMs > 0,
-                playing = playing,
-                looping = looping,
-                speed = playbackSpeed,
-                events = events,
-                hapticsEnabled = settings.hapticsEnabled,
-                compact = true,
-                onScrubStart = {
-                    scrubBaseUs = displayedUs
-                    scrubTargetMs = null
-                    scrubbing = true
-                    primaryPlayer.pause()
-                },
-                onScrub = { frames ->
-                    scrubTarget(scrubBaseUs, frames)?.let { target ->
-                        scrubTargetMs = target
-                        primarySeeker.submit(target)
-                    }
-                },
-                onScrubEnd = {
-                    scrubbing = false
-                    scrubTargetMs?.let { target ->
-                        seekPrimary(target)
-                        primaryPlayer.pause()
-                    }
-                },
-                onSeekFraction = { fraction ->
-                    seekLap((fraction * (primaryLap?.lapSpanMs ?: 0)).roundToLong())
-                },
-                onRewind = { seekBrake(-1) },
-                rewindEnabled = brakeTimes.any { it < primaryCursorMs - 200 },
-                forwardEnabled = brakeTimes.any { it > primaryCursorMs + 200 },
-                onPlayPause = {
-                    if (primaryPlayer.isPlaying) {
-                        primaryPlayer.pause()
-                    } else {
-                        if (primaryCursorMs >= (primaryLap?.lapSpanMs ?: 0)) seekLap(0)
-                        primaryPlayer.play()
-                    }
-                },
-                onForward = { seekBrake(1) },
-                onToggleLoop = { looping = !looping },
-                onSpeedChange = { playbackSpeed = it },
-                onStep = { stepFrames(it) },
-            )
+        if (!landscape) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .testTag("compare-rotate"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("Rotate to landscape", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Compare needs a landscape screen.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }
@@ -585,81 +574,70 @@ internal fun CompareChrome(
     tab: Int,
     onTabChange: (Int) -> Unit,
     onBack: () -> Unit,
-    portrait: Boolean,
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Row(
+        modifier = Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .testTag("compare-back"),
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .testTag("compare-back"),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilterChip(
-                    selected = tab == 0,
-                    onClick = { onTabChange(0) },
-                    label = { Text("Video", maxLines = 1) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                )
-                Spacer(Modifier.width(6.dp))
-                FilterChip(
-                    selected = tab == 1,
-                    onClick = { onTabChange(1) },
-                    label = { Text("Telemetry", maxLines = 1) },
-                    modifier = Modifier.testTag("compare-tab-telemetry"),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                )
-            }
-            if (!portrait) CompareDelta(deltaMs, Modifier.padding(end = 8.dp))
-        }
-        if (portrait) {
-            CompareDelta(deltaMs, Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 4.dp))
-        }
-    }
-}
-
-@Composable
-private fun CompareDelta(deltaMs: Int?, modifier: Modifier = Modifier) {
-    Text(
-        deltaMs?.let { d ->
-            if (d == 0) "Δ 0.000 s" else "%s Δ %+.3f s".format(
-                if (d < 0) "▲" else "▼",
-                d / 1000.0,
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = MaterialTheme.colorScheme.onSurface,
             )
-        } ?: "Δ —",
-        modifier = modifier.testTag("compare-delta"),
-        maxLines = 1,
-        softWrap = false,
-        style = MaterialTheme.typography.labelLarge,
-        color = when {
-            deltaMs == null -> MaterialTheme.colorScheme.onSurfaceVariant
-            deltaMs <= 0 -> MaterialTheme.colorScheme.primary
-            else -> MaterialTheme.colorScheme.tertiary
-        },
-    )
+        }
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = tab == 0,
+                onClick = { onTabChange(0) },
+                label = { Text("Video", maxLines = 1) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+            Spacer(Modifier.width(6.dp))
+            FilterChip(
+                selected = tab == 1,
+                onClick = { onTabChange(1) },
+                label = { Text("Telemetry", maxLines = 1) },
+                modifier = Modifier.testTag("compare-tab-telemetry"),
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+        }
+        Text(
+            deltaMs?.let { d ->
+                if (d == 0) "Δ 0.000 s" else "%s Δ %+.3f s".format(
+                    if (d < 0) "▲" else "▼",
+                    d / 1000.0,
+                )
+            } ?: "Δ —",
+            modifier = Modifier.testTag("compare-delta").padding(end = 8.dp),
+            maxLines = 1,
+            softWrap = false,
+            style = MaterialTheme.typography.labelLarge,
+            color = when {
+                deltaMs == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                deltaMs <= 0 -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.tertiary
+            },
+        )
+    }
 }
 
 @Composable
@@ -673,17 +651,9 @@ private fun ComparePane(
     showHud: Boolean,
     captionColor: Color,
     onAddClip: () -> Unit,
-    fillHeight: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = if (fillHeight) {
-            Arrangement.spacedBy(2.dp)
-        } else {
-            Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
-        },
-    ) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -708,7 +678,7 @@ private fun ComparePane(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (fillHeight) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f))
+                .weight(1f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color.Black)
                 .then(
@@ -775,35 +745,6 @@ private fun ComparePane(
                 imperial = imperial,
             )
         }
-    }
-}
-
-@Composable
-private fun CompareMapPane(
-    lap: CompareLap,
-    reference: CompareLap?,
-    cursorMs: Int,
-    referenceCursorMs: Int,
-    view: MapViewState,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.testTag("compare-map-pane"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        TrackMap(
-            samples = lap.samples,
-            lap = lap.lap,
-            cursorMs = cursorMs,
-            follow = true,
-            centeredFollow = true,
-            reference = reference?.let { LoadedLap(it.lap, it.samples) },
-            referenceCursorMs = referenceCursorMs,
-            fillHeight = true,
-            view = view,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
-        TrackMapLegend(showReference = true, horizontal = true)
     }
 }
 
