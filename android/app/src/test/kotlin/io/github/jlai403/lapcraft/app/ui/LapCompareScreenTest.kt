@@ -139,12 +139,39 @@ class LapCompareScreenTest {
 
     @Test
     @Config(qualifiers = "w360dp-h640dp-port")
-    fun `portrait shows the rotate prompt`() {
+    fun `portrait stacks the clips above the reference`() {
         installLaps()
         setCompareScreen()
 
-        compose.onNodeWithTag("compare-rotate").assertExists()
-        compose.onNodeWithText("Rotate to landscape").assertExists()
+        waitForPanes()
+        compose.onNodeWithTag("compare-rotate").assertDoesNotExist()
+        compose.onNodeWithTag("compare-delta").assertExists()
+        val primary = compose.onNodeWithTag("compare-cursor-primary")
+            .fetchSemanticsNode().boundsInRoot
+        val reference = compose.onNodeWithTag("compare-cursor-reference")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(primary.bottom <= reference.top)
+        assertTrue(primary.width > primary.height)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port")
+    fun `portrait puts the map above full width charts`() {
+        installLaps()
+        setCompareScreen()
+
+        waitForPanes()
+        compose.onNodeWithTag("compare-tab-telemetry").performClick()
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("\u00b15 s").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("compare-map-pane").assertWidthIsEqualTo(336.dp)
+        val map = compose.onNodeWithTag("compare-map-pane")
+            .fetchSemanticsNode().boundsInRoot
+        val charts = compose.onNodeWithTag("compare-charts")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(map.bottom <= charts.top)
     }
 
     @Test
@@ -277,7 +304,13 @@ class LapCompareScreenTest {
                     androidx.compose.foundation.layout.Row(
                         modifier = androidx.compose.ui.Modifier.fillMaxWidth(),
                     ) {
-                        CompareChrome(deltaMs = 1234, tab = 1, onTabChange = {}, onBack = {})
+                        CompareChrome(
+                            deltaMs = 1234,
+                            tab = 1,
+                            onTabChange = {},
+                            onBack = {},
+                            portrait = false,
+                        )
                     }
                 }
             }
