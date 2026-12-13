@@ -190,7 +190,7 @@ persisted. In track mode the feed has no past-events fold and each row shows its
 - A row is a flat feed row: flag, driver PSN, track, lap time, car, event label when the group header is not enough, and `In your library` once fetched.
 - Tapping a row fetches the telemetry and opens the lap player. The row shows progress while it fetches. A row already in your library opens without a fetch.
 - The header carries `Published · N`, which opens a sheet of your published laps with `Unpublish` and, when the clip upload failed, `Upload replay`. There is no `Copy id` and no fetch-by-id.
-- The feed pages: the first page loads on open, and the next loads as the list nears its end. Search, kind and sort reset the page.
+- The feed pages: the first page loads on open and a `Load more` row fetches the next. Search, kind and sort reset the page.
 
 ### Record
 
@@ -301,6 +301,7 @@ The phone records no video and no audio. The foreground telemetry service is the
 | `ui/App.kt` | tab state, safe-area root, bottom navigation |
 | `ui/LibraryScreen.kt` | flat lap feed, compare mode, filters |
 | `ui/CommunityScreen.kt` | community tab: search feed, fetch on tap, published sheet |
+| `ui/AccountDialog.kt` | shared email-code sign-in and sign-out dialog |
 | `ui/RecordScreen.kt` | telemetry + capture arm |
 | `ui/LapPlayerScreen.kt` | video, sync, charts, map |
 | `ui/LapCompareScreen.kt` | landscape two-lap comparison, track-progress sync |

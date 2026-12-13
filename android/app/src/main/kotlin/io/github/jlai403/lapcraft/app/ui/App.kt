@@ -102,8 +102,9 @@ fun App(
     var currentBrakeBalance by remember { mutableStateOf(settings.currentBrakeBalance) }
     val activeTab = when (screen) {
         Screen.Library -> 0
-        Screen.Record -> 1
-        Screen.Settings -> 2
+        Screen.Community -> 1
+        Screen.Record -> 2
+        Screen.Settings -> 3
         else -> null
     }
 
@@ -134,7 +135,6 @@ fun App(
         val current = screen
         screen = when (current) {
             is Screen.Compare -> Screen.Player(current.primaryLapId)
-            Screen.Community -> Screen.Settings
             else -> Screen.Library
         }
     }
@@ -236,12 +236,11 @@ fun App(
                         Screen.Settings -> SettingsScreen(
                             update = update,
                             onCheckUpdate = onCheckUpdate,
-                            onOpenCommunity = { screen = Screen.Community },
                             settingsSync = settingsSync,
                         )
 
                         Screen.Community -> CommunityScreen(
-                            onBack = { screen = Screen.Settings },
+                            onOpenLap = { lapId -> screen = Screen.Player(lapId) },
                         )
                     }
                 }
@@ -294,7 +293,8 @@ fun App(
                     AppBottomBar(selected = activeTab) { tab ->
                         screen = when (tab) {
                             0 -> Screen.Library
-                            1 -> Screen.Record
+                            1 -> Screen.Community
+                            2 -> Screen.Record
                             else -> Screen.Settings
                         }
                     }
@@ -363,14 +363,22 @@ private fun AppBottomBar(selected: Int, onSelect: (Int) -> Unit) {
         NavigationBarItem(
             selected = selected == 1,
             onClick = { onSelect(1) },
+            icon = { Icon(FilterIcons.Groups, contentDescription = null) },
+            label = { Text("Community") },
+            colors = colors,
+            modifier = Modifier.testTag("tab-community"),
+        )
+        NavigationBarItem(
+            selected = selected == 2,
+            onClick = { onSelect(2) },
             icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
             label = { Text("Record") },
             colors = colors,
             modifier = Modifier.testTag("tab-record"),
         )
         NavigationBarItem(
-            selected = selected == 2,
-            onClick = { onSelect(2) },
+            selected = selected == 3,
+            onClick = { onSelect(3) },
             icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
             label = { Text("Settings") },
             colors = colors,

@@ -50,7 +50,6 @@ internal fun AccountSection(
     reconcileKey: Long,
     onAccountClick: () -> Unit,
     onSyncSettingsChange: (Boolean) -> Unit,
-    onOpenCommunity: () -> Unit,
     lookupProfile: (suspend (String) -> DriverProfile)? = null,
     onPsnChanged: (String?) -> Unit = {},
 ) {
@@ -398,14 +397,6 @@ internal fun AccountSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-
-        SettingRow(
-            label = "Publish and fetch",
-            supporting = if (signedIn) null else "Sign in to publish and fetch laps.",
-            trailing = { ChevronDown() },
-            onClick = onOpenCommunity,
-            modifier = Modifier.testTag("settings-community"),
-        )
     }
 
     if (psnDialog) {

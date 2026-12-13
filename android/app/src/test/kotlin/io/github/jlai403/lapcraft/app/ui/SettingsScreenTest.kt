@@ -29,6 +29,7 @@ import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.settings.ReplayPreset
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.app.updater.UpdateManager
+import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.session.LapRecord
 import io.github.jlai403.lapcraft.core.update.UpdateManifest
 import org.junit.Assert.assertEquals

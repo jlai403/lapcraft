@@ -63,6 +63,7 @@ import io.github.jlai403.lapcraft.core.events.toTag
 import io.github.jlai403.lapcraft.core.events.weekStartLabel
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
 import io.github.jlai403.lapcraft.core.session.BRAKE_BALANCE_LEVELS
+import io.github.jlai403.lapcraft.core.session.LapAction
 import io.github.jlai403.lapcraft.core.session.LapSummary
 import io.github.jlai403.lapcraft.core.session.TCS_LEVELS
 import io.github.jlai403.lapcraft.core.tire.TyreCompound
@@ -99,6 +100,9 @@ internal fun EditLapSheet(
     onAssignTcs: (Int?) -> Unit = {},
     brakeBalance: Int? = null,
     onAssignBrakeBalance: (Int?) -> Unit = {},
+    publishing: Boolean = false,
+    publishMessage: String? = null,
+    onPublish: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -679,6 +683,44 @@ internal fun EditLapSheet(
                             onClick = { confirmRemoveReplay = false },
                             modifier = Modifier.testTag("edit-replay-remove-cancel"),
                         ) { Text("Cancel") }
+                    },
+                )
+            }
+
+            if (LapAction.Publish in lap.actions || lap.published != null) {
+                EditRow(
+                    label = "Published",
+                    value = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                lap.published?.let {
+                                    if (it.visibility == "listed") "Listed in the community." else "Unlisted, but reachable."
+                                } ?: "Only on this device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (lap.published == null) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                            publishMessage?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (lap.published == null) {
+                            GhostPill(
+                                text = if (publishing) "Publishing…" else "Publish",
+                                onClick = onPublish,
+                                enabled = !publishing,
+                                modifier = Modifier.testTag("edit-publish"),
+                            )
+                        }
                     },
                 )
             }

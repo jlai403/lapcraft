@@ -72,7 +72,6 @@ import java.util.Date
 fun SettingsScreen(
     update: UpdateManager.State = UpdateManager.State.Idle,
     onCheckUpdate: () -> Unit = {},
-    onOpenCommunity: () -> Unit = {},
     lookupProfile: (suspend (String) -> DriverProfile)? = null,
     accountApi: CommunityApi? = null,
     settingsSync: SettingsSync? = null,
@@ -91,11 +90,6 @@ fun SettingsScreen(
     var accountEmail by remember { mutableStateOf(settings.accountEmail) }
     var accountStatus by remember { mutableStateOf<String?>(null) }
     var accountDialog by remember { mutableStateOf(false) }
-    var signInEmail by remember { mutableStateOf("") }
-    var signInCode by remember { mutableStateOf("") }
-    var codeSent by remember { mutableStateOf(false) }
-    var authBusy by remember { mutableStateOf(false) }
-    var authError by remember { mutableStateOf<String?>(null) }
     var driverReconcileKey by remember { mutableLongStateOf(0L) }
     var syncEnabled by remember { mutableStateOf(settings.syncSettings) }
 
@@ -150,48 +144,7 @@ fun SettingsScreen(
     }
 
     fun openAccount() {
-        authError = null
-        if (token == null) {
-            if (signInEmail.isBlank()) signInEmail = accountEmail
-            signInCode = ""
-            codeSent = false
-        }
         accountDialog = true
-    }
-
-    fun submitAccount() {
-        if (authBusy) return
-        val address = signInEmail.trim()
-        if (address.isEmpty()) {
-            authError = "Enter your email."
-            return
-        }
-        authBusy = true
-        authError = null
-        scope.launch {
-            if (!codeSent) {
-                when (val result = api.requestCode(address)) {
-                    is CommunityOutcome.Ok -> codeSent = true
-                    is CommunityOutcome.Refused -> authError = result.displayMessage
-                    is CommunityOutcome.Failed -> authError = result.message
-                }
-            } else {
-                when (val result = api.signIn(address, signInCode.trim())) {
-                    is CommunityOutcome.Ok -> {
-                        tokens.save(result.value)
-                        token = result.value
-                        settings.accountEmail = address
-                        accountEmail = address
-                        signInCode = ""
-                        codeSent = false
-                        accountDialog = false
-                    }
-                    is CommunityOutcome.Refused -> authError = result.displayMessage
-                    is CommunityOutcome.Failed -> authError = result.message
-                }
-            }
-            authBusy = false
-        }
     }
 
     fun signOut() {
@@ -235,6 +188,7 @@ fun SettingsScreen(
     var chartWindowSeconds by remember { mutableStateOf(settings.chartWindowSeconds) }
     var chartWindowMenu by remember { mutableStateOf(false) }
     var previewEmpty by remember { mutableStateOf(settings.previewEmptyLibrary) }
+    var communityUrlDialog by remember { mutableStateOf(false) }
     var developerTools by remember { mutableStateOf(settings.developerTools) }
     var eventTags by remember { mutableStateOf(settings.eventTags) }
     var openEditAfterCapture by remember { mutableStateOf(settings.openEditAfterCapture) }
@@ -276,7 +230,6 @@ fun SettingsScreen(
                 settings.syncSettings = it
                 if (it) scope.launch { settingsSync?.merge() }
             },
-            onOpenCommunity = onOpenCommunity,
             lookupProfile = resolvedLookup,
             onPsnChanged = { pushPsn(it) },
         )
@@ -475,6 +428,13 @@ fun SettingsScreen(
                     developerTools = it
                     settings.developerTools = it
                 }
+                SettingRow(
+                    label = "Community server",
+                    supporting = "Point the app at a local or staging API.",
+                    value = settings.communityApiUrl.removePrefix("https://").removePrefix("http://"),
+                    onClick = { communityUrlDialog = true },
+                    modifier = Modifier.testTag("dev-community-server"),
+                )
                 SettingToggleRow(
                     label = "Preview empty library",
                     supporting = "Shows the empty state while your laps stay saved.",
@@ -571,90 +531,47 @@ fun SettingsScreen(
     }
 
     if (accountDialog) {
+        AccountDialog(
+            api = api,
+            tokens = tokens,
+            email = accountEmail,
+            signedIn = token != null,
+            tagPrefix = "settings-account",
+            onDismiss = { accountDialog = false },
+            onSignedIn = { address, newToken ->
+                settings.accountEmail = address
+                accountEmail = address
+                token = newToken
+            },
+            onSignedOut = { signOut() },
+        )
+    }
+
+    if (communityUrlDialog) {
+        var draft by remember { mutableStateOf(settings.communityApiUrl) }
         AlertDialog(
-            onDismissRequest = { accountDialog = false },
-            title = { Text("Account") },
+            onDismissRequest = { communityUrlDialog = false },
+            title = { Text("Community server") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (token != null) {
-                        Text(
-                            accountEmail.ifBlank { "Signed in" },
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            "Publishing and fetching use this account.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = signInEmail,
-                            onValueChange = {
-                                signInEmail = it
-                                authError = null
-                            },
-                            label = { Text("Email") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Email,
-                                imeAction = ImeAction.Next,
-                            ),
-                            modifier = Modifier.fillMaxWidth().testTag("settings-account-email"),
-                        )
-                        if (codeSent) {
-                            OutlinedTextField(
-                                value = signInCode,
-                                onValueChange = {
-                                    signInCode = it
-                                    authError = null
-                                },
-                                label = { Text("Sign in code") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Number,
-                                    imeAction = ImeAction.Done,
-                                ),
-                                modifier = Modifier.fillMaxWidth().testTag("settings-account-code"),
-                            )
-                        }
-                        authError?.let {
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                        Text(
-                            "We email a six-digit code. No password.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("API address") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             },
             confirmButton = {
-                if (token != null) {
-                    TextButton(
-                        onClick = { signOut() },
-                        modifier = Modifier.testTag("settings-account-signout"),
-                    ) {
-                        Text("Sign out", color = MaterialTheme.colorScheme.error)
-                    }
-                } else {
-                    TextButton(
-                        onClick = { submitAccount() },
-                        enabled = !authBusy && signInEmail.isNotBlank() &&
-                            (!codeSent || signInCode.length >= 4),
-                        modifier = Modifier.testTag("settings-account-primary"),
-                    ) {
-                        Text(if (codeSent) "Sign in" else "Send code")
-                    }
-                }
+                TextButton(
+                    enabled = draft.startsWith("http"),
+                    onClick = {
+                        settings.communityApiUrl = draft.trim()
+                        communityUrlDialog = false
+                    },
+                ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { accountDialog = false }) {
-                    Text(if (token != null) "Close" else "Cancel")
-                }
+                TextButton(onClick = { communityUrlDialog = false }) { Text("Cancel") }
             },
         )
     }
