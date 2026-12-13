@@ -8,8 +8,22 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+enum class LapOrigin {
+    @SerialName("captured") Captured,
+    @SerialName("fetched") Fetched,
+}
+
+/** The server identity of a published lap. Cleared on unpublish. */
+@Serializable
+data class PublishedRef(
+    val id: String,
+    val visibility: String,
+    val publishedAt: String? = null,
+)
+
+@Serializable
 data class LapRecord(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val capturedAt: String,
     val lapTimeMs: Int,
     val lapTimeSource: LapTimeSource = LapTimeSource.Reported,
@@ -29,6 +43,8 @@ data class LapRecord(
     val tcs: Int? = null,
     val brakeBalance: Int? = null,
     val lapCount: Int = 0,
+    val origin: LapOrigin = LapOrigin.Captured,
+    val published: PublishedRef? = null,
 )
 
 // toLapView() lives in LapView.kt

@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
 import io.github.jlai403.lapcraft.app.profile.countryFlagEmoji
 import io.github.jlai403.lapcraft.app.profile.ratingLabel
+import io.github.jlai403.lapcraft.core.session.LapAction
+import io.github.jlai403.lapcraft.core.session.LapOrigin
 import io.github.jlai403.lapcraft.core.session.LapSummary
 import kotlin.math.roundToInt
 
@@ -297,6 +299,7 @@ internal fun LapCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         when {
+                            lap.origin == LapOrigin.Fetched -> ReplayState("Fetched", MaterialTheme.colorScheme.secondary)
                             lap.hasReplay -> ReplayState("Replay", MaterialTheme.colorScheme.primary)
                             lap.replayPending -> ReplayState("Sync pending", MaterialTheme.colorScheme.tertiary)
                         }
@@ -312,13 +315,15 @@ internal fun LapCard(
             }
 
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("Edit lap") },
-                    onClick = {
-                        menuOpen = false
-                        onEdit(lap)
-                    },
-                )
+                if (LapAction.Edit in lap.actions) {
+                    DropdownMenuItem(
+                        text = { Text("Edit lap") },
+                        onClick = {
+                            menuOpen = false
+                            onEdit(lap)
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Delete lap") },
                     onClick = {

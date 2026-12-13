@@ -26,7 +26,18 @@ data class LapSummary(
     val pendingBytes: Long = 0,
     val carCode: Int = 0,
     val lapCount: Int = 0,
+    val origin: LapOrigin = LapOrigin.Captured,
+    val published: PublishedRef? = null,
+    val actions: Set<LapAction> = lapActions(origin, published),
 )
+
+/** What the UI may offer for a lap. A fetched lap is read-only. */
+enum class LapAction { Publish, Unpublish, Edit }
+
+fun lapActions(origin: LapOrigin, published: PublishedRef?): Set<LapAction> {
+    if (origin == LapOrigin.Fetched) return emptySet()
+    return if (published == null) setOf(LapAction.Publish, LapAction.Edit) else setOf(LapAction.Unpublish, LapAction.Edit)
+}
 
 enum class LapSort { Newest, Fastest, Track, Event }
 

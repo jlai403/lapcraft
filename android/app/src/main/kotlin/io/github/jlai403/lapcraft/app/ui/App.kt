@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,7 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.account.SettingsSync
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
+import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.core.capture.CaptureState
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.app.telemetry.Telemetry
@@ -55,6 +59,23 @@ fun App(
     var screen by remember { mutableStateOf<Screen>(Screen.Library) }
     val context = LocalContext.current
     val settings = remember(context) { SettingsStore(context) }
+    val tokens = remember(context) { AccountTokenStore(context) }
+    val settingsSync = remember(context) {
+        SettingsSync(
+            context = context,
+            settings = settings,
+            signedIn = { tokens.token() != null },
+            api = { HttpCommunityApi(settings.communityApiUrl) { tokens.token() } },
+        )
+    }
+
+    LaunchedEffect(settingsSync) {
+        settingsSync.start()
+        settingsSync.merge()
+    }
+    DisposableEffect(settingsSync) {
+        onDispose { settingsSync.close() }
+    }
     var editingLapId by remember { mutableStateOf<LapId?>(null) }
     var lastOpenedSave by remember { mutableStateOf<String?>(null) }
     var pendingImportLapId by remember { mutableStateOf<LapId?>(null) }
@@ -97,6 +118,7 @@ fun App(
             Screen.Library -> "library"
             Screen.Record -> "record"
             Screen.Settings -> "settings"
+            Screen.Community -> "community"
             is Screen.Player -> "player"
             is Screen.Compare -> "compare"
             is Screen.ImportPick -> "import_pick"
@@ -112,6 +134,7 @@ fun App(
         val current = screen
         screen = when (current) {
             is Screen.Compare -> Screen.Player(current.primaryLapId)
+            Screen.Community -> Screen.Settings
             else -> Screen.Library
         }
     }
@@ -213,6 +236,12 @@ fun App(
                         Screen.Settings -> SettingsScreen(
                             update = update,
                             onCheckUpdate = onCheckUpdate,
+                            onOpenCommunity = { screen = Screen.Community },
+                            settingsSync = settingsSync,
+                        )
+
+                        Screen.Community -> CommunityScreen(
+                            onBack = { screen = Screen.Settings },
                         )
                     }
                 }
