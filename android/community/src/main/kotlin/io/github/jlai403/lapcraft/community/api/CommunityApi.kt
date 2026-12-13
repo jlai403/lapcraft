@@ -1,5 +1,7 @@
 package io.github.jlai403.lapcraft.community.api
 
+import io.github.jlai403.lapcraft.core.events.EventKind
+import io.github.jlai403.lapcraft.core.events.EventTag
 import io.github.jlai403.lapcraft.core.session.LapRecord
 
 /** What a caller gets back from the community. Expected refusals are values, never exceptions. */
@@ -51,6 +53,33 @@ data class FetchedLap(
     val telemetry: ByteArray,
 )
 
+enum class BoardSort(val wire: String) {
+    Fastest("fastest"),
+    Newest("newest"),
+}
+
+/**
+ * A published lap as the board shows it. There is no telemetry and no record here:
+ * a row becomes a library lap only when the driver fetches it.
+ */
+data class BoardLap(
+    val id: String,
+    val lapTimeMs: Int,
+    val trackId: String,
+    val trackLabel: String,
+    val carName: String,
+    val driverPsnId: String?,
+    val capturedAt: String,
+    val publishedAt: String?,
+    val event: EventTag?,
+    val hasClip: Boolean,
+)
+
+data class BoardPage(
+    val laps: List<BoardLap>,
+    val next: String?,
+)
+
 interface CommunityApi {
     suspend fun requestCode(email: String): CommunityOutcome<Unit>
     suspend fun signIn(email: String, code: String): CommunityOutcome<String>
@@ -58,6 +87,14 @@ interface CommunityApi {
     suspend fun setPsn(psn: String?): CommunityOutcome<AccountProfile>
     suspend fun settings(): CommunityOutcome<Map<String, String>>
     suspend fun putSettings(values: Map<String, String>): CommunityOutcome<Map<String, String>>
+    suspend fun browse(
+        q: String,
+        kind: EventKind?,
+        trackId: String?,
+        carName: String?,
+        sort: BoardSort,
+        cursor: String?,
+    ): CommunityOutcome<BoardPage>
     suspend fun createDraft(record: LapRecord, serverId: String): CommunityOutcome<Unit>
     suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray): CommunityOutcome<Unit>
     suspend fun publish(serverId: String, visibility: CommunityVisibility): CommunityOutcome<PublishedLap>

@@ -12,6 +12,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.MessageDigest
 
 /**
@@ -77,8 +78,56 @@ class HttpCommunityApi(
         return CommunityOutcome.Ok(decoded.settings)
     }
 
-    override suspend fun createDraft(record: LapRecord, serverId: String): CommunityOutcome<Unit> {
-        val body = json.encodeToString(draftOf(record, serverId))
+    override suspend fun browse(
+        q: String,
+        kind: EventKind?,
+        trackId: String?,
+        carName: String?,
+        sort: BoardSort,
+        cursor: String?,
+    ): CommunityOutcome<BoardPage> {
+        val params = buildList {
+            if (q.isNotBlank()) add("q=" + encode(q))
+            kind?.let { add("kind=" + it.wire) }
+            trackId?.let { add("track=" + encode(it)) }
+            carName?.let { add("car=" + encode(it)) }
+            add("sort=" + sort.wire)
+            cursor?.let { add("cursor=" + encode(it)) }
+        }
+        val response = send("GET", "/v1/community/laps?" + params.joinToString("&"))
+        if (!response.ok) return refused(response)
+        val body = decode<BoardResponse>(response)
+            ?: return CommunityOutcome.Failed("The server returned an unreadable board.")
+        return CommunityOutcome.Ok(
+            BoardPage(
+                laps = body.laps.map { lap ->
+                    BoardLap(
+                        id = lap.id,
+                        lapTimeMs = lap.lapTimeMs,
+                        trackId = lap.trackId,
+                        trackLabel = lap.trackLabel,
+                        carName = lap.carName,
+                        driverPsnId = lap.driverPsnId,
+                        capturedAt = lap.capturedAt,
+                        publishedAt = lap.publishedAt,
+                        event = lap.event?.let {
+                            EventTag(
+                                id = it.id,
+                                kind = EventKind.fromWire(it.kind),
+                                label = it.label,
+                                startMs = it.startMs,
+                                endMs = it.endMs,
+                            )
+                        },
+                        hasClip = lap.hasClip,
+                    )
+                },
+                next = body.next,
+            ),
+        )
+    }
+
+    override suspend fun createDraft(record: LapRecord, serverId: String): CommunityOutcome<Unit> {        val body = json.encodeToString(draftOf(record, serverId))
         val response = send("POST", "/v1/laps", body.encodeToByteArray(), JSON)
         if (response.ok || response.status == 409) return CommunityOutcome.Ok(Unit)
         return refused(response)
@@ -221,6 +270,8 @@ class HttpCommunityApi(
             connection.disconnect()
         }
     }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)

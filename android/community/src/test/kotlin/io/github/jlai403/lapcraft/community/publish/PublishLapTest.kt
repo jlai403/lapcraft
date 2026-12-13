@@ -1,11 +1,14 @@
 package io.github.jlai403.lapcraft.community.publish
 
 import io.github.jlai403.lapcraft.community.api.AccountProfile
+import io.github.jlai403.lapcraft.community.api.BoardPage
+import io.github.jlai403.lapcraft.community.api.BoardSort
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.CommunityVisibility
 import io.github.jlai403.lapcraft.community.api.FetchedLap
 import io.github.jlai403.lapcraft.community.api.PublishedLap
+import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapOrigin
 import io.github.jlai403.lapcraft.core.session.LapRecord
@@ -98,6 +101,15 @@ class PublishLapTest {
         override suspend fun setPsn(psn: String?) = CommunityOutcome.Ok(AccountProfile("driver@example.com", psn))
         override suspend fun settings(): CommunityOutcome<Map<String, String>> = CommunityOutcome.Ok(emptyMap())
         override suspend fun putSettings(values: Map<String, String>) = CommunityOutcome.Ok(values)
+        override suspend fun browse(
+            q: String,
+            kind: EventKind?,
+            trackId: String?,
+            carName: String?,
+            sort: BoardSort,
+            cursor: String?,
+        ): CommunityOutcome<BoardPage> = CommunityOutcome.Failed("not used")
+
         override suspend fun createDraft(record: LapRecord, serverId: String) = CommunityOutcome.Ok(Unit)
 
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray): CommunityOutcome<Unit> =

@@ -15,6 +15,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.community.api.AccountProfile
+import io.github.jlai403.lapcraft.community.api.BoardPage
+import io.github.jlai403.lapcraft.community.api.BoardSort
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.CommunityVisibility
@@ -505,6 +507,15 @@ class SettingsScreenTest {
         override suspend fun settings(): CommunityOutcome<Map<String, String>> = CommunityOutcome.Ok(emptyMap())
         override suspend fun putSettings(values: Map<String, String>): CommunityOutcome<Map<String, String>> =
             CommunityOutcome.Ok(values)
+
+        override suspend fun browse(
+            q: String,
+            kind: EventKind?,
+            trackId: String?,
+            carName: String?,
+            sort: BoardSort,
+            cursor: String?,
+        ): CommunityOutcome<BoardPage> = CommunityOutcome.Failed("not used")
 
         override suspend fun createDraft(record: LapRecord, serverId: String) = CommunityOutcome.Ok(Unit)
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) =

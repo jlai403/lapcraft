@@ -7,6 +7,8 @@ import io.github.jlai403.lapcraft.app.settings.LibraryGrouping
 import io.github.jlai403.lapcraft.app.settings.ReplayPreset
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.community.api.AccountProfile
+import io.github.jlai403.lapcraft.community.api.BoardPage
+import io.github.jlai403.lapcraft.community.api.BoardSort
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.CommunityVisibility
@@ -122,6 +124,15 @@ class SettingsSyncTest {
         override suspend fun signIn(email: String, code: String) = CommunityOutcome.Ok("token")
         override suspend fun me() = CommunityOutcome.Ok(AccountProfile("driver@example.com", null))
         override suspend fun setPsn(psn: String?) = CommunityOutcome.Ok(AccountProfile("driver@example.com", psn))
+        override suspend fun browse(
+            q: String,
+            kind: EventKind?,
+            trackId: String?,
+            carName: String?,
+            sort: BoardSort,
+            cursor: String?,
+        ): CommunityOutcome<BoardPage> = CommunityOutcome.Failed("not used")
+
         override suspend fun createDraft(record: LapRecord, serverId: String) = CommunityOutcome.Ok(Unit)
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) =
             CommunityOutcome.Ok(Unit)
