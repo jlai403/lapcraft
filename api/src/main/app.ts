@@ -3,6 +3,7 @@ import type { Env } from '../config/env'
 import { requireAccount } from '../http/auth'
 import { problem } from '../http/problem'
 import { lapRoutes } from '../http/routes/laps'
+import { communityRoutes } from '../http/routes/community'
 import { meRoutes } from '../http/routes/me'
 import type { OtpMessage } from '../persistence/resend/email'
 import { createAuth } from './auth'
@@ -32,6 +33,7 @@ export function createApp(options: AppOptions = {}) {
 
   app.route('/v1/me', meRoutes(createContainer))
   app.route('/v1/laps', lapRoutes(createContainer))
+  app.route('/v1/community', communityRoutes(createContainer))
 
   app.on(['GET', 'POST'], '/api/auth/*', (c) => createAuth(c.env, options.sendOtp).handler(c.req.raw))
 

@@ -67,12 +67,8 @@ The set of published laps belonging to signed-in accounts. Only accounts can see
 _Avoid_: cloud, backend, network
 
 **Library**:
-The laps on this device, whether captured here or fetched. The feed's `Library` scope shows them; the `Community` scope shows published laps instead.
+The laps on this device, whether captured here or fetched.
 _Avoid_: my laps, local set
-
-**Community scope**:
-The library feed's second mode, showing published laps grouped and sorted the same way as the Library scope.
-_Avoid_: community tab, network view
 
 ## Video
 

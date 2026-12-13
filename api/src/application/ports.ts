@@ -1,5 +1,6 @@
 import type { Policy } from '../config/limits'
 import type { AccountRepository } from '../domain/account/ports'
+import type { CommunityQuery } from '../domain/community/board'
 import type { Clock } from '../domain/core/clock'
 import type { IdGen } from '../domain/core/ids'
 import type { LapRepository, ObjectStore } from '../domain/community/ports'
@@ -8,6 +9,7 @@ import type { LapRepository, ObjectStore } from '../domain/community/ports'
 export type Deps = {
   account: AccountRepository
   laps: LapRepository
+  community: CommunityQuery
   objects: ObjectStore
   clock: Clock
   ids: IdGen

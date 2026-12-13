@@ -1,4 +1,5 @@
 import type { Lap } from '../domain/community/lap'
+import type { BoardRow } from '../domain/community/board'
 
 export type LapDto = {
   id: string
@@ -47,5 +48,33 @@ export function lapDto(lap: Lap): LapDto {
     event: lap.event,
     telemetry: lap.telemetry === null ? null : { sha256: lap.telemetry.sha256, bytes: lap.telemetry.bytes },
     publishedAt: lap.publishedAt,
+  }
+}
+
+export type BoardLapDto = {
+  id: string
+  lapTimeMs: number
+  trackId: string
+  trackLabel: string
+  carName: string
+  driverPsnId: string | null
+  capturedAt: string
+  publishedAt: string | null
+  event: BoardRow['event']
+  hasClip: boolean
+}
+
+export function boardLapDto(row: BoardRow): BoardLapDto {
+  return {
+    id: row.id,
+    lapTimeMs: row.lapTimeMs,
+    trackId: row.trackId,
+    trackLabel: row.trackLabel,
+    carName: row.carName,
+    driverPsnId: row.driverPsnId,
+    capturedAt: row.capturedAt,
+    publishedAt: row.publishedAt,
+    event: row.event,
+    hasClip: row.hasClip,
   }
 }

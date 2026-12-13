@@ -271,20 +271,26 @@ main          imports everything
 
 ### Task 17: Board query and route
 
-**Files:** `api/src/domain/community/groups.ts`, `api/src/persistence/d1/community-queries.ts` (listed), `api/src/http/routes/community.ts`.
+**Files:** `api/src/domain/community/board.ts`, `api/src/domain/community/ports.ts`, `api/src/persistence/d1/community-query.ts`, `api/src/application/browse-community.ts`, `api/src/http/routes/community.ts`, `api/test/worker/community.test.ts`.
 
-- [ ] Group order matches `EventGroups`: current, then no event, then lapsed.
-- [ ] Keyset pagination on `(lap_time_ms, id)`; group summaries carry count and best.
-- [ ] Only `published` and `listed` rows appear.
+- [ ] `GET /v1/community/laps` returns listed, published laps, never the caller's own, newest or fastest first.
+- [ ] Filters: `q` matches track, car, driver PSN and event label; `kind` is daily, time-trial or championship; `track` and `car` are exact.
+- [ ] Keyset pagination on `(lap_time_ms, id)` or `(published_at, id)` with an opaque cursor bound to its sort.
+- [ ] Each row carries id, track, car, driver PSN, lap time, captured and published dates, event fields and whether a clip exists.
+- [ ] Tests: own laps excluded, unlisted and deleted rows excluded, each filter, cursor paging under both sorts, refusal on a malformed cursor.
 
-### Task 18: Community scope in the library
+### Task 18: The Community tab
 
-**Files:** `app/src/main/kotlin/.../ui/LibraryScreen.kt`, `.../ui/LibraryEventSection.kt`, `.../settings/SettingsStore.kt`.
+**Files:** `app/src/main/kotlin/.../ui/App.kt`, `.../ui/CommunityScreen.kt`, `.../ui/AccountDialogs.kt`, `.../ui/EditLapSheet.kt`, `.../ui/LapEditHost.kt`, `.../ui/SettingsScreen.kt`, `community/src/main/kotlin/.../api/BoardDto.kt`, `community/src/main/kotlin/.../api/CommunityApi.kt`, `app/src/test/kotlin/.../CommunityScreenTest.kt`.
 
-- [ ] Segmented scope `Library` / `Community`.
-- [ ] `Community` defaults to fastest, opens past events, keeps the track toggle.
-- [ ] Row action is fetch; report action on rows.
-- [ ] Tests: scope persists; sort defaults differ per scope; lapsed groups open in `Community`.
+- [ ] The bottom bar is `Library · Community · Record · Settings`, with a vendored `groups` glyph.
+- [ ] Signed out, the tab shows one line and a `Sign in` that opens the shared account dialog.
+- [ ] The feed is search-first with the library's kind tabs and fastest or newest sort, grouped by event, paged as the list nears its end.
+- [ ] Tapping a row fetches the telemetry and opens `LapPlayerScreen`; the `Compare with` picker is unchanged.
+- [ ] `Publish` moves to the lap's edit sheet; the tab's `Published · N` sheet offers `Unpublish` and a replay retry.
+- [ ] `CommunityScreen`'s login, fetch-by-id and copy-id paths are deleted, along with the Settings `Publish and fetch` row.
+- [ ] Tests: signed-out state, search resets the page, a tap fetches then opens, own laps absent.
+- [ ] Verify: `:community:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`.
 
 ---
 

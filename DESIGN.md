@@ -157,7 +157,7 @@ Defined in `ui/Components.kt` unless noted.
 | `SetupRow` / `SetupPickerDialog` | one-line label, value, and `Set` / `Change` pill for traction control and brake balance; the picker lists the allowed levels with `Current` and `Clear` |
 | `ReplaySourcePill` | one pill that opens Files or the PlayStation App |
 | `Replay source menu` | pill with a trailing chevron; dropdown rows for Files and PlayStation App, each with a one-line subtitle |
-| `AppBottomBar` (App.kt) | Library / Record / Settings tabs, green indicator, no elevation |
+| `AppBottomBar` (App.kt) | Library / Community / Record / Settings tabs, green indicator, no elevation |
 
 Dialogs use Material 3 `AlertDialog`. Destructive confirmation labels are red; cancel stays neutral.
 
@@ -181,6 +181,16 @@ persisted. In track mode the feed has no past-events fold and each row shows its
 - Edit sheet: every field is an `EditRow` with a label, a value, and one or more pills flush to the right edge, matching the driver picker. Track shows the name plus `Rename` (unknown laps open straight in the field), the event row is a text field with cached-event suggestions and a `Refresh events` pill when the cache is empty, the driver row is the shared picker without profile links (each saved friend carries a `×` to remove them), the replay row holds `Add a replay` / `Replace replay` / `Resume sync`, and a data row shows `N MB total` with the replay/pending/telemetry breakdown. Edits commit as you make them; the footer is `Done`.
 - Empty state: `No laps yet`, the Record instruction, and `Go to Record`. A filtered empty list adds `Clear filters`.
 - Developer: Settings → Developer → `Developer tools` exposes maintenance actions such as `Re-encode clip` in the Edit lap sheet. `Preview empty library` renders the empty state over a banner with `Turn off` while the laps stay on disk. Preview builds only.
+
+### Community
+
+- Signed out: `Community` title, one line `See laps other drivers have published, and share yours.`, and a `Sign in` pill that opens the same email/code dialog as the Account card. No feed, no search field.
+- Signed in: a search field pinned under the title, placeholder `Search track, car, or driver`, debounced, matching track, car, driver PSN and event label. The library's kind tabs sit under it; the track and car pills do not appear here. Sort is `Fastest` or `Newest`, fastest by default.
+- The feed groups rows by event in first-appearance order, current events before lapsed, with a header carrying the label and `best`. Your own published laps never appear.
+- A row is a flat feed row: flag, driver PSN, track, lap time, car, event label when the group header is not enough, and `In your library` once fetched.
+- Tapping a row fetches the telemetry and opens the lap player. The row shows progress while it fetches. A row already in your library opens without a fetch.
+- The header carries `Published · N`, which opens a sheet of your published laps with `Unpublish` and, when the clip upload failed, `Upload replay`. There is no `Copy id` and no fetch-by-id.
+- The feed pages: the first page loads on open, and the next loads as the list nears its end. Search, kind and sort reset the page.
 
 ### Record
 
@@ -218,7 +228,7 @@ persisted. In track mode the feed has no past-events fold and each row shows its
 - Header: `Settings`, subtitle `Account, display, capture, and data`.
 - Cards in order: **Account**, **Display & playback**, **Capture**, **Replay compression**, **Library**, **Event tags**, **Privacy**, **Developer** (preview channel only), **About**.
 - Every setting uses `SettingRow`: label left, at most one line of supporting text, value and trailing control flush right; the whole row is the 44 dp target. `SettingToggleRow` uses `toggleable` with `Role.Switch` and a display-only `Switch`, so a row is one semantic node. Toggle rows are fully clickable; the switch is display-only.
-- Account card: `Account` row (the signed-in email, or `Not signed in`) opens a dialog with the email/code sign-in or `Sign out`; `PSN ID` row opens a dialog with the PSN field, `Save`, and `Remove`, and the saved value is the default driver for new laps. The cached profile shows the flag, nickname, `DR (B) · SR (S) · updated Nov 3` and a `Refresh` action. `Sync settings` appears when signed in. `Drivers and ratings` is a disclosure holding the saved drivers (each with `Rating` / `Refresh` / `Remove`), `Refresh profiles (N)`, and the optional GT GridStats API key. `Publish and fetch` opens the Community screen.
+- Account card: `Account` row (the signed-in email, or `Not signed in`) opens a dialog with the email/code sign-in or `Sign out`; `PSN ID` row opens a dialog with the PSN field, `Save`, and `Remove`, and the saved value is the default driver for new laps. The cached profile shows the flag, nickname, `DR (B) · SR (S) · updated Nov 3` and a `Refresh` action. `Sync settings` appears when signed in. `Drivers and ratings` is a disclosure holding the saved drivers (each with `Rating` / `Refresh` / `Remove`), `Refresh profiles (N)`, and the optional GT GridStats API key.
 - The account owns the PSN ID. Signing in adopts the account's PSN as the default driver; an account without one takes this device's PSN; editing it from the card saves locally first and pushes to the account. Signing out keeps the local driver, and existing laps keep the PSN they were saved with.
 - Settings sync: when signed in and `Sync settings` is on (the default), `imperial_units`, `frame_ruler_haptics`, `telemetry_hud`, `default_playback_speed`, `chart_window_seconds`, the five replay defaults, `open_edit_after_capture`, `event_tags`, and `library_grouping` follow the account. The first sync adopts the account copy and pushes only local values that differ from the defaults; later syncs push keys changed since the last sync and adopt the rest. The PS5 address, usage sharing and the internal marker, developer tools, preview empty library, seed and track versions, the Community API address, the GridStats key, the current tyre/TCS/brake balance, and the toggle itself stay on this device.
 - Display & playback: `Imperial units`, `Frame ruler haptics` (supporting text `Ticks as you drag the ruler.`), `Telemetry HUD`, plus `Default playback speed` (0.5×/1×/1.5×/2×) and `Chart window` (±2/±3/±5/±10 s) dropdown rows. Tapping the row opens its menu. Haptics and HUD are on by default.
@@ -290,6 +300,7 @@ The phone records no video and no audio. The foreground telemetry service is the
 | `ui/VectorIcons.kt` / `ui/TransportIcons.kt` / `ui/FilterIcons.kt` | vendored Material Symbols paths: transport controls, funnel and sort |
 | `ui/App.kt` | tab state, safe-area root, bottom navigation |
 | `ui/LibraryScreen.kt` | flat lap feed, compare mode, filters |
+| `ui/CommunityScreen.kt` | community tab: search feed, fetch on tap, published sheet |
 | `ui/RecordScreen.kt` | telemetry + capture arm |
 | `ui/LapPlayerScreen.kt` | video, sync, charts, map |
 | `ui/LapCompareScreen.kt` | landscape two-lap comparison, track-progress sync |

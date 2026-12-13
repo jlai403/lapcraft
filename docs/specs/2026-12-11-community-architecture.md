@@ -353,11 +353,11 @@ Not content-addressed: cross-account dedupe saves bytes that are not scarce, and
 | GET | `/v1/laps/{id}` | metadata |
 | GET | `/v1/laps/{id}/telemetry` | bytes, ETag, immutable |
 | GET | `/v1/laps/{id}/clip` | phase 4 |
-| GET | `/v1/community` | grouped feed, keyset paginated |
+| GET | `/v1/community/laps` | the board: listed published laps, filtered and paged |
 | POST | `/v1/laps/{id}/report` | report a lap or a handle |
 | DELETE | `/v1/me` | erasure |
 
-Two calls to publish: metadata as JSON, then raw bytes. Multipart through a Worker is awkward and cannot retry per part.
+Two calls to publish: metadata as JSON, then raw telemetry bytes. Telemetry goes in one `PUT`, because a lap is under 5 MB. Clips are larger and use a multipart upload through the Worker's R2 binding, so a failed part retries on its own and no request approaches the zone's 100 MB body limit.
 
 ### Caching
 
@@ -367,6 +367,34 @@ Two calls to publish: metadata as JSON, then raw bytes. Multipart through a Work
 ### Pagination
 
 Keyset on `(lap_time_ms, id)` for the board, `(published_at, id)` for an account's list. No offsets.
+
+### The board
+
+```
+GET /v1/community/laps?q=&kind=&track=&car=&sort=fastest|newest&cursor=
+```
+
+`q` matches the track label, car name, driver PSN and event label, case-insensitively. `kind` is `daily`, `time-trial`, `championship` or absent. `track` and `car` are exact. The caller's own laps, unlisted laps, deleted laps and rows without telemetry are excluded.
+
+```ts
+type BoardPage = {
+  laps: Array<{
+    id: string
+    lapTimeMs: number
+    trackId: string
+    trackLabel: string
+    carName: string
+    driverPsnId: string | null
+    capturedAt: string
+    publishedAt: string | null
+    event: { id: string; kind: 'daily' | 'time-trial' | 'championship'; label: string; startMs: number | null; endMs: number | null } | null
+    hasClip: boolean
+  }>
+  next: string | null
+}
+```
+
+The cursor is opaque to the client and carries its sort, so a cursor from one sort is refused rather than silently reinterpreted. The feed groups rows by event in first-appearance order, so a page boundary can split a group.
 
 ### Errors
 
@@ -438,6 +466,7 @@ android/
 - `:core` gains no networking and no Android.
 - `:community` has no Android and no Compose. `HttpURLConnection` and kotlinx.serialization, as with GridStats.
 - `:app` supplies the token through a `TokenProvider` port.
+- `:app` shows the community in its own tab, between Library and Record. The tab is search-first and paged; the library keeps showing only local laps.
 - `LapRecord.schemaVersion = 3` gains `published: PublishedRef?` (id, state, visibility, publishedAt). Readers tolerate v2.
 - **Capabilities are computed once**, in `:core`, as `LapSummary.actions` derived from `origin` and publish state. A fetched lap yields no `Publish` and no `Edit`. Screens and the edit sheet read that set instead of testing `origin`.
 
