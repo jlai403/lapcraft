@@ -189,7 +189,7 @@ persisted. In track mode the feed has no past-events fold and each row shows its
 - The feed groups rows by event in first-appearance order, current events before lapsed, with a header carrying the label and `best`. Your own published laps never appear.
 - A row is a flat feed row: flag, driver PSN, track, lap time, car, event label when the group header is not enough, and `In your library` once fetched.
 - Tapping a row fetches the telemetry and opens the lap player. The row shows progress while it fetches. A row already in your library opens without a fetch.
-- The header carries `Published · N`, which opens a sheet of your published laps with `Unpublish` and, when the clip upload failed, `Upload replay`. There is no `Copy id` and no fetch-by-id.
+- The header carries `Published · N`, which opens a sheet of your published laps with `Unpublish`. There is no `Copy id` and no fetch-by-id. The clip upload and its `Upload replay` retry arrive with clip publishing, which is not built yet.
 - The feed pages: the first page loads on open and a `Load more` row fetches the next. Search, kind and sort reset the page.
 
 ### Record
