@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -153,8 +154,83 @@ class HttpCommunityApi(
         return CommunityOutcome.Ok(PublishedLap(lap.id, CommunityVisibility.fromWire(lap.visibility), lap.publishedAt))
     }
 
-    override suspend fun fetch(serverId: String): CommunityOutcome<FetchedLap> {
-        val metadata = send("GET", "/v1/laps/$serverId")
+    override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> {
+        val body = json.encodeToString(ClipStartBody(bytes))
+        val response = send("POST", "/v1/laps/$serverId/clip", body.encodeToByteArray(), JSON)
+        if (!response.ok) return refused(response)
+        val ticket = decode<ClipTicketBody>(response)
+            ?: return CommunityOutcome.Failed("The server returned an unreadable upload.")
+        return CommunityOutcome.Ok(ClipTicket(ticket.uploadId, ticket.partBytes, ticket.maxBytes))
+    }
+
+    override suspend fun putClipPart(
+        serverId: String,
+        uploadId: String,
+        partNumber: Int,
+        bytes: ByteArray,
+    ): CommunityOutcome<ClipPart> {
+        val path = "/v1/laps/$serverId/clip/parts/$partNumber?uploadId=" + encode(uploadId)
+        val response = send("PUT", path, bytes, OCTETS)
+        if (!response.ok) return refused(response)
+        val part = decode<ClipPartBody>(response)
+            ?: return CommunityOutcome.Failed("The server returned an unreadable upload part.")
+        return CommunityOutcome.Ok(ClipPart(part.partNumber, part.etag))
+    }
+
+    override suspend fun completeClip(
+        serverId: String,
+        uploadId: String,
+        parts: List<ClipPart>,
+        bytes: Long,
+    ): CommunityOutcome<Long> {
+        val body = json.encodeToString(
+            ClipCompleteBody(uploadId, bytes, parts.map { ClipPartBody(it.partNumber, it.etag) }),
+        )
+        val response = send("POST", "/v1/laps/$serverId/clip/complete", body.encodeToByteArray(), JSON)
+        if (!response.ok) return refused(response)
+        val receipt = decode<ClipReceiptBody>(response)
+            ?: return CommunityOutcome.Failed("The server returned an unreadable clip.")
+        return CommunityOutcome.Ok(receipt.bytes)
+    }
+
+    override suspend fun downloadClip(serverId: String, target: File): CommunityOutcome<Long> =
+        withContext(Dispatchers.IO) {
+            val connection = (URL(root + "/v1/laps/$serverId/clip").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 120_000
+                setRequestProperty("Accept", "video/mp4")
+                token()?.let { setRequestProperty("Authorization", "Bearer $it") }
+            }
+
+            try {
+                val status = connection.responseCode
+                if (status !in 200..299) {
+                    val errorBytes = connection.errorStream?.use { it.readBytes() } ?: ByteArray(0)
+                    return@withContext refused(Response(status, errorBytes, null))
+                }
+
+                target.parentFile?.mkdirs()
+                val temp = File(target.parentFile, "${target.name}.tmp")
+                connection.inputStream.use { input ->
+                    temp.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (target.exists() && !target.delete()) {
+                    return@withContext CommunityOutcome.Failed("The replay could not be replaced.")
+                }
+                if (!temp.renameTo(target)) {
+                    temp.delete()
+                    return@withContext CommunityOutcome.Failed("The replay could not be saved.")
+                }
+                CommunityOutcome.Ok(target.length())
+            } catch (error: Exception) {
+                CommunityOutcome.Failed(error.message ?: "network error")
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+    override suspend fun fetch(serverId: String): CommunityOutcome<FetchedLap> {        val metadata = send("GET", "/v1/laps/$serverId")
         if (!metadata.ok) return refused(metadata)
         val lap = decode<LapBody>(metadata) ?: return CommunityOutcome.Failed("The server returned an unreadable lap.")
         val reference = lap.telemetry ?: return CommunityOutcome.Failed("This lap has no telemetry.")

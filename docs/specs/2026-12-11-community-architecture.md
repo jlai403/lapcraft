@@ -327,10 +327,12 @@ The soft-deleted row is the work item. The sweep is `state = 'deleted' and telem
 
 ```
 laps/{id}/telemetry.gt7lap    immutable, ETag = sha256
-laps/{id}/clip.mp4            phase 4
+laps/{id}/clip.mp4            the driver's own replay, as their settings produced it
 ```
 
 Not content-addressed: cross-account dedupe saves bytes that are not scarce, and it complicates erasure.
+
+A clip is uploaded after the lap is published, in 8 MiB parts through the Worker's R2 binding, so no request approaches the zone's 100 MB body limit. The parts are invisible until they are assembled, so the container check runs on the finished object: it must open with an MP4 `ftyp` box and sit under the size ceiling. A refusal deletes the object and leaves the lap published without a clip. Codec and duration checks are deliberately absent for now; a moov box may sit at the end of a capture, and refusing a valid replay is worse than accepting one the player will not open. The ceilings are 500 MB per clip and 2 GB per account, summed over `clip_bytes`. Unpublishing deletes the object with the telemetry.
 
 ## HTTP
 
@@ -346,13 +348,15 @@ Not content-addressed: cross-account dedupe saves bytes that are not scarce, and
 | PUT | `/v1/me/settings` | merge preference keys and return the full set |
 | POST | `/v1/laps` | create draft, returns `{id}` |
 | PUT | `/v1/laps/{id}/telemetry` | `application/octet-stream`, validate and store |
-| PUT | `/v1/laps/{id}/clip` | phase 4 |
+| POST | `/v1/laps/{id}/clip` | begin a multipart clip upload |
+| PUT | `/v1/laps/{id}/clip/parts/{n}` | one part, 8 MiB, retried on its own |
+| POST | `/v1/laps/{id}/clip/complete` | assemble, check the container, attach |
 | POST | `/v1/laps/{id}/publish` | `{visibility}` |
 | POST | `/v1/laps/{id}/visibility` | listed <-> unlisted |
 | DELETE | `/v1/laps/{id}` | unpublish, or clean up a draft |
 | GET | `/v1/laps/{id}` | metadata |
 | GET | `/v1/laps/{id}/telemetry` | bytes, ETag, immutable |
-| GET | `/v1/laps/{id}/clip` | phase 4 |
+| GET | `/v1/laps/{id}/clip` | the clip, for a signed-in account |
 | GET | `/v1/community/laps` | the board: listed published laps, filtered and paged |
 | POST | `/v1/laps/{id}/report` | report a lap or a handle |
 | DELETE | `/v1/me` | erasure |
@@ -406,6 +410,8 @@ type Refusal =
   | { code: 'not_found' }
   | { code: 'invalid_request'; fields: FieldIssue[] }
   | { code: 'bad_telemetry'; reason: TelemetryRefusal }
+  | { code: 'bad_clip'; reason: 'bad_container' }
+  | { code: 'quota_exceeded' }
   | { code: 'track_required_for_listing' }
   | { code: 'driver_required_for_listing' }
   | { code: 'not_checked' }
@@ -421,6 +427,8 @@ type Refusal =
 | `invalid_request` | 400 |
 | `bad_telemetry`, `track_required_for_listing`, `driver_required_for_listing` | 422 |
 | `not_checked`, `conflict` | 409 |
+| `bad_clip` | 422 |
+| `quota_exceeded` | 409 |
 | `not_entitled` | 402 |
 | `rate_limited` | 429 |
 | unhandled | 500, `code: internal`, no detail |

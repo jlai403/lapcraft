@@ -17,4 +17,8 @@ export const DEFAULT_POLICY: Policy = Object.freeze({
   minTrackDistanceM: 500,
   maxTrackDistanceM: 30_000,
   draftTtlHours: 24,
+  maxClipBytes: 500 * 1024 * 1024,
+  maxAccountClipBytes: 2 * 1024 * 1024 * 1024,
+  clipPartBytes: 8 * 1024 * 1024,
+  clipHeadBytes: 64 * 1024,
 })

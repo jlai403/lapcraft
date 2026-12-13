@@ -24,6 +24,8 @@ import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.community.api.displayMessage
 import io.github.jlai403.lapcraft.community.publish.PublishLap
+import io.github.jlai403.lapcraft.community.publish.UploadClip
+import java.io.File
 import io.github.jlai403.lapcraft.core.events.CachedEvent
 import io.github.jlai403.lapcraft.core.events.EventSuggestion
 import io.github.jlai403.lapcraft.core.events.EventTag
@@ -183,7 +185,6 @@ fun LapEditHost(
                 scope.launch {
                     val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) { currentToken }
                     val result = runCatching { PublishLap(store, api).publish(lapId, listed = true) }.getOrNull()
-                    publishing = false
                     publishMessage = when (result) {
                         is CommunityOutcome.Ok -> result.value.demotedBy
                             ?.let { CommunityOutcome.Refused(it).displayMessage }
@@ -192,6 +193,28 @@ fun LapEditHost(
                         else -> result.displayMessage
                     }
                     summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+
+                    // The lap is already live. A failed replay upload costs the video only.
+                    if (result is CommunityOutcome.Ok) {
+                        val replay = File(store.lapDir(lapId), "replay.mp4")
+                        if (replay.isFile) {
+                            publishMessage = "Uploading replay…"
+                            val uploaded = UploadClip(api).upload(result.value.id, replay) { sent, total ->
+                                val percent = if (total > 0) (sent * 100 / total).toInt() else 0
+                                publishMessage = "Uploading replay $percent%"
+                            }
+                            publishMessage = when (uploaded) {
+                                is CommunityOutcome.Ok ->
+                                    if (result.value.demotedBy != null) {
+                                        "Published unlisted, with its replay."
+                                    } else {
+                                        "Published with its replay."
+                                    }
+                                else -> "${uploaded.displayMessage} The lap is published without a replay."
+                            }
+                        }
+                    }
+                    publishing = false
                 }
             }
         },

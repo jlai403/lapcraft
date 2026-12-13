@@ -29,6 +29,18 @@ export const publishSchema = z.object({
   visibility: z.enum(['listed', 'unlisted']),
 })
 
+export const clipStartSchema = z.object({
+  bytes: z.number().int().positive(),
+})
+
+export const clipCompleteSchema = z.object({
+  uploadId: z.string().min(1),
+  bytes: z.number().int().positive(),
+  parts: z
+    .array(z.object({ partNumber: z.number().int().min(1), etag: z.string().min(1) }))
+    .min(1),
+})
+
 export const psnSchema = z.object({
   psn: z.string().nullable(),
 })

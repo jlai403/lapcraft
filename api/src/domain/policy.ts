@@ -24,4 +24,12 @@ export type Policy = {
   minTrackDistanceM: number
   maxTrackDistanceM: number
   draftTtlHours: number
+  /** A published clip is the driver's own replay, so the ceiling is generous. */
+  maxClipBytes: number
+  /** Everything one account may store as clips, across every published lap. */
+  maxAccountClipBytes: number
+  /** R2 multipart parts. All but the last must be at least 5 MiB. */
+  clipPartBytes: number
+  /** The bytes read from the head of a clip to check its container. */
+  clipHeadBytes: number
 }

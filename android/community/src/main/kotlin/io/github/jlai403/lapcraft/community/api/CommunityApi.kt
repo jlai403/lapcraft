@@ -21,6 +21,8 @@ val CommunityOutcome<*>.displayMessage: String
             "track_required_for_listing" -> "Add a track to list this lap. It was published unlisted."
             "driver_required_for_listing" -> "Add a driver to list this lap. It was published unlisted."
             "bad_telemetry" -> "The telemetry did not pass the check, so the lap is unlisted."
+            "bad_clip" -> "The replay was rejected. The lap is published without it."
+            "quota_exceeded" -> "This account has no room for another replay. Unpublish a lap first."
             "not_checked" -> "Upload the telemetry before publishing."
             "conflict" -> "The lap changed on the server. Try again."
             "rate_limited" -> "Too many requests. Wait a minute."
@@ -80,6 +82,17 @@ data class BoardPage(
     val next: String?,
 )
 
+data class ClipTicket(
+    val uploadId: String,
+    val partBytes: Int,
+    val maxBytes: Long,
+)
+
+data class ClipPart(
+    val partNumber: Int,
+    val etag: String,
+)
+
 interface CommunityApi {
     suspend fun requestCode(email: String): CommunityOutcome<Unit>
     suspend fun signIn(email: String, code: String): CommunityOutcome<String>
@@ -98,6 +111,20 @@ interface CommunityApi {
     suspend fun createDraft(record: LapRecord, serverId: String): CommunityOutcome<Unit>
     suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray): CommunityOutcome<Unit>
     suspend fun publish(serverId: String, visibility: CommunityVisibility): CommunityOutcome<PublishedLap>
+    suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket>
+    suspend fun putClipPart(
+        serverId: String,
+        uploadId: String,
+        partNumber: Int,
+        bytes: ByteArray,
+    ): CommunityOutcome<ClipPart>
+    suspend fun completeClip(
+        serverId: String,
+        uploadId: String,
+        parts: List<ClipPart>,
+        bytes: Long,
+    ): CommunityOutcome<Long>
+    suspend fun downloadClip(serverId: String, target: java.io.File): CommunityOutcome<Long>
     suspend fun fetch(serverId: String): CommunityOutcome<FetchedLap>
     suspend fun unpublish(serverId: String): CommunityOutcome<Unit>
 }

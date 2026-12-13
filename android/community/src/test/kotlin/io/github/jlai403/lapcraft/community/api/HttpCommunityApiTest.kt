@@ -8,8 +8,14 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.net.InetSocketAddress
+import java.io.File
+import java.nio.file.Path
+import org.junit.jupiter.api.io.TempDir
 
 class HttpCommunityApiTest {
+    @TempDir
+    lateinit var root: Path
+
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private var body = ""
     private var method = ""
@@ -80,6 +86,32 @@ class HttpCommunityApiTest {
         assertEquals("PUT", method)
         assertEquals("/v1/me/settings", path)
         assertTrue(body.contains("\"imperial_units\":\"false\""))
+    }
+
+    @Test
+    fun `beginClip sends the size and reads the ticket`() = runBlocking {
+        val api = HttpCommunityApi(
+            start("""{"uploadId":"u1","partBytes":8388608,"maxBytes":524288000}"""),
+        ) { "token" }
+
+        val result = api.beginClip("lap-1", 1234)
+
+        assertEquals(CommunityOutcome.Ok(ClipTicket("u1", 8_388_608, 524_288_000L)), result)
+        assertEquals("POST", method)
+        assertEquals("/v1/laps/lap-1/clip", path)
+        assertTrue(body.contains("\"bytes\":1234"))
+    }
+
+    @Test
+    fun `downloadClip writes the body to the target`() = runBlocking {
+        val api = HttpCommunityApi(start("clip-bytes")) { "token" }
+        val target = File(root.toFile(), "replay.mp4")
+
+        val result = api.downloadClip("lap-1", target)
+
+        assertEquals(CommunityOutcome.Ok(10L), result)
+        assertEquals("clip-bytes", target.readText())
+        assertEquals("/v1/laps/lap-1/clip", path)
     }
 
     @Test

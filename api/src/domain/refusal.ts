@@ -27,6 +27,8 @@ export type Refusal =
   | { code: 'not_found' }
   | { code: 'invalid_request'; fields: FieldIssue[] }
   | { code: 'bad_telemetry'; reason: TelemetryRefusal }
+  | { code: 'bad_clip'; reason: 'bad_container' }
+  | { code: 'quota_exceeded' }
   | { code: 'track_required_for_listing' }
   | { code: 'driver_required_for_listing' }
   | { code: 'not_checked' }

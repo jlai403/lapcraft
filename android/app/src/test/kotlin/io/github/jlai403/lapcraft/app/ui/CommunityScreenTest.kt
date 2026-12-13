@@ -15,6 +15,9 @@ import io.github.jlai403.lapcraft.community.api.AccountProfile
 import io.github.jlai403.lapcraft.community.api.BoardLap
 import io.github.jlai403.lapcraft.community.api.BoardPage
 import io.github.jlai403.lapcraft.community.api.BoardSort
+import io.github.jlai403.lapcraft.community.api.ClipPart
+import io.github.jlai403.lapcraft.community.api.ClipTicket
+import java.io.File
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.CommunityVisibility
@@ -131,6 +134,26 @@ class CommunityScreenTest {
             }
             return CommunityOutcome.Ok(BoardPage(listOf(row()), null))
         }
+
+        override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> =
+            CommunityOutcome.Failed("not used")
+
+        override suspend fun putClipPart(
+            serverId: String,
+            uploadId: String,
+            partNumber: Int,
+            bytes: ByteArray,
+        ): CommunityOutcome<ClipPart> = CommunityOutcome.Failed("not used")
+
+        override suspend fun completeClip(
+            serverId: String,
+            uploadId: String,
+            parts: List<ClipPart>,
+            bytes: Long,
+        ): CommunityOutcome<Long> = CommunityOutcome.Failed("not used")
+
+        override suspend fun downloadClip(serverId: String, target: File): CommunityOutcome<Long> =
+            CommunityOutcome.Failed("not used")
 
         override suspend fun fetch(serverId: String): CommunityOutcome<FetchedLap> {
             assertNotNull(serverId)

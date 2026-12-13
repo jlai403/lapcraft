@@ -38,5 +38,15 @@ export function d1LapRepository(db: D1Database): LapRepository {
         .run()
       return result.meta.changes === 1
     },
+
+    async sumClipBytes(ownerId) {
+      const row = await db
+        .prepare(
+          'select coalesce(sum(clip_bytes), 0) as total from laps where owner_id = ? and clip_key is not null',
+        )
+        .bind(ownerId)
+        .first<{ total: number }>()
+      return row?.total ?? 0
+    },
   }
 }

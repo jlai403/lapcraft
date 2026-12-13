@@ -40,10 +40,12 @@ import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.community.api.displayMessage
 import io.github.jlai403.lapcraft.community.fetch.FetchLap
+import io.github.jlai403.lapcraft.community.publish.UploadClip
 import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapSummary
 import kotlinx.coroutines.delay
+import java.io.File
 import kotlinx.coroutines.launch
 
 /**
@@ -84,6 +86,7 @@ fun CommunityScreen(
     var fetching by remember { mutableStateOf<String?>(null) }
     var publishedOpen by remember { mutableStateOf(false) }
     var published by remember { mutableStateOf<List<LapSummary>>(emptyList()) }
+    var uploadingId by remember { mutableStateOf<String?>(null) }
 
     /** Which board rows are already on this device, so a row never offers a fetch it does not need. */
     val local = remember(laps) {
@@ -317,6 +320,13 @@ fun CommunityScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    status?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     published.forEach { lap ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -326,6 +336,26 @@ fun CommunityScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                            if (lap.hasReplay) {
+                                TextButton(
+                                    enabled = uploadingId == null,
+                                    onClick = {
+                                        val ref = lap.published ?: return@TextButton
+                                        val replay = File(store.lapDir(lap.lapId), "replay.mp4")
+                                        uploadingId = ref.id
+                                        status = "Uploading replay…"
+                                        scope.launch {
+                                            when (val result = UploadClip(api).upload(ref.id, replay)) {
+                                                is CommunityOutcome.Ok -> status = "Replay uploaded."
+                                                else -> status = result.displayMessage
+                                            }
+                                            uploadingId = null
+                                        }
+                                    },
+                                ) {
+                                    Text(if (uploadingId == lap.published?.id) "Uploading…" else "Upload replay")
+                                }
                             }
                             TextButton(onClick = { unpublish(lap) }) { Text("Unpublish") }
                         }

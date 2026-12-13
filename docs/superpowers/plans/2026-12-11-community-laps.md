@@ -321,15 +321,16 @@ main          imports everything
 
 **Files:** `api/src/domain/community/mp4.ts`, `api/src/http/routes/clips.ts`, `api/src/persistence/r2/object-store.ts`.
 
+- [x] Parse the `ftyp` box and the size ceiling; codec and duration checks are deferred.
 - [ ] Parse MP4 boxes: one video track, HEVC or H.264, duration within 1 s of the span, plausible dimensions.
-- [ ] `PUT /v1/laps/{id}/clip`, `GET /v1/laps/{id}/clip`, byte ceiling from `Policy`.
+- [x] `POST /v1/laps/{id}/clip`, parts, complete, and `GET /v1/laps/{id}/clip`, byte ceiling from `Policy`.
 
 ### Task 22: Clip compare
 
 **Files:** `app/community/.../fetch/FetchClip.kt`, `app/src/main/kotlin/.../ui/LapCompareScreen.kt`.
 
-- [ ] Fetch into a local cache and play from disk; never stream.
-- [ ] Video tab unlocks when the reference clip is present.
+- [x] Fetch into `laps/<id>/replay.mp4` and play from disk; never stream.
+- [x] Video tab unlocks when the reference clip is present.
 
 ---
 

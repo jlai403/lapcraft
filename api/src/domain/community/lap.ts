@@ -218,6 +218,12 @@ export function deleteLap(lap: Lap, nowIso: string): Result<Lap, Refusal> {
   return ok({ ...lap, state: 'deleted', deletedAt: nowIso, updatedAt: nowIso })
 }
 
+/** A clip is attached after the lap is published, so it never delays the telemetry. */
+export function attachClip(lap: Lap, clip: { key: string; bytes: number }, nowIso: string): Result<Lap, Refusal> {
+  if (lap.state !== 'published') return err({ code: 'conflict', current: lap.state })
+  return ok({ ...lap, clip, updatedAt: nowIso })
+}
+
 /** After the bytes are gone, the row keeps no personal data. */
 export function tombstone(lap: Lap, nowIso: string): Lap {
   return { ...lap, telemetry: null, driver: null, updatedAt: nowIso }
