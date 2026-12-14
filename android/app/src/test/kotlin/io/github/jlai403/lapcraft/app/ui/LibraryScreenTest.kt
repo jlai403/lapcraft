@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -414,6 +415,24 @@ class LibraryScreenTest {
         assertEquals(TyreCompound.RACING_SOFT, record.tyre)
         assertEquals(3, record.tcs)
         assertEquals(-2, record.brakeBalance)
+    }
+
+    @Test
+    fun `the row menu offers publish for a captured lap`() {
+        SessionFixtures.install(context, SessionFixtures.session(lapTimesMs = listOf(90_000)))
+
+        compose.setContent {
+            LapCraftTheme { LibraryScreen(onOpenLap = { _ -> }) }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("1:30.000").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("lap-card").performTouchInput { longClick() }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Publish to community").fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Test

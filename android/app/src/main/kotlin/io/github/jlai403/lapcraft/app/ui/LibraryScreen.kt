@@ -73,7 +73,10 @@ import io.github.jlai403.lapcraft.core.session.LapSummary
 import io.github.jlai403.lapcraft.core.session.trackGroups
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapStore
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.catalog.lapStore
+import io.github.jlai403.lapcraft.app.community.PublishFlow
+import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
 import io.github.jlai403.lapcraft.core.session.applyFilter
@@ -122,6 +125,7 @@ fun LibraryScreen(
     var reencoding by remember { mutableStateOf(false) }
     var reencodeResult by remember { mutableStateOf<Boolean?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var publishing by remember { mutableStateOf<String?>(null) }
     var trackMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var viewMenu by remember { mutableStateOf(false) }
@@ -226,6 +230,27 @@ fun LibraryScreen(
                 }
                 if (editingId == lap.lapId) candidates = found
             }
+        }
+    }
+
+    fun publish(lap: LapSummary) {
+        val tokens = AccountTokenStore(context)
+        if (tokens.token() == null) {
+            message = "Sign in from Settings to publish."
+            return
+        }
+        scope.launch {
+            publishing = "Publishing…"
+            message = null
+            val api = HttpCommunityApi(settings.communityApiUrl) { tokens.token() }
+            val outcome = PublishFlow(store, api).publish(lap.lapId) { publishing = it }
+            if (outcome.published) {
+                publishing = outcome.message
+            } else {
+                publishing = null
+                message = outcome.message
+            }
+            reload++
         }
     }
 
@@ -495,6 +520,15 @@ fun LibraryScreen(
             )
         }
 
+        publishing?.let {
+            Text(
+                it,
+                modifier = Modifier.padding(horizontal = 20.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+
         if (compareMode) {
             Row(
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -638,6 +672,7 @@ fun LibraryScreen(
                                         },
                                         onEdit = ::edit,
                                         onDelete = { deleting = it },
+                                            onPublish = ::publish,
                                         compareMode = compareMode,
                                         pick = when {
                                             picks.getOrNull(0)?.lapId == lap.lapId -> LapPick.Primary
@@ -698,6 +733,7 @@ fun LibraryScreen(
                                             },
                                             onEdit = ::edit,
                                             onDelete = { deleting = it },
+                                            onPublish = ::publish,
                                             compareMode = compareMode,
                                             pick = when {
                                                 picks.getOrNull(0)?.lapId == lap.lapId -> LapPick.Primary
@@ -757,6 +793,7 @@ fun LibraryScreen(
                                                 },
                                                 onEdit = ::edit,
                                                 onDelete = { deleting = it },
+                                            onPublish = ::publish,
                                                 compareMode = compareMode,
                                                 pick = when {
                                                     picks.getOrNull(0)?.lapId == lap.lapId -> LapPick.Primary

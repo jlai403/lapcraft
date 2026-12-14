@@ -71,6 +71,7 @@ internal fun LapCard(
     onOpen: (LapSummary) -> Unit,
     onEdit: (LapSummary) -> Unit,
     onDelete: (LapSummary) -> Unit,
+    onPublish: (LapSummary) -> Unit = {},
     modifier: Modifier = Modifier,
     compareMode: Boolean = false,
     pick: LapPick? = null,
@@ -315,6 +316,16 @@ internal fun LapCard(
             }
 
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (LapAction.Publish in lap.actions) {
+                    DropdownMenuItem(
+                        text = { Text("Publish to community") },
+                        onClick = {
+                            menuOpen = false
+                            onPublish(lap)
+                        },
+                        modifier = Modifier.testTag("lap-menu-publish"),
+                    )
+                }
                 if (LapAction.Edit in lap.actions) {
                     DropdownMenuItem(
                         text = { Text("Edit lap") },

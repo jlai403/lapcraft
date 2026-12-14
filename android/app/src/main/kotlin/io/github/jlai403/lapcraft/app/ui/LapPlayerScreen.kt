@@ -72,6 +72,7 @@ import io.github.jlai403.lapcraft.app.share.Sharing
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.community.PublishFlow
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
@@ -85,6 +86,7 @@ import io.github.jlai403.lapcraft.core.clip.FrameTimeline
 import io.github.jlai403.lapcraft.core.session.LapSummary
 
 import io.github.jlai403.lapcraft.core.session.LapId
+import io.github.jlai403.lapcraft.core.session.LapAction
 import io.github.jlai403.lapcraft.core.session.LapOrigin
 import io.github.jlai403.lapcraft.core.session.LapRecord
 import io.github.jlai403.lapcraft.core.session.toLapView
@@ -207,6 +209,7 @@ fun LapPlayerScreen(
     var frameTimeline by remember { mutableStateOf<FrameTimeline?>(null) }
     var scrubBaseUs by remember { mutableLongStateOf(0L) }
     var message by remember { mutableStateOf<String?>(null) }
+    var publishing by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(settings.defaultPlaybackSpeed) }
     var scrubTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -283,6 +286,27 @@ fun LapPlayerScreen(
             message = "No video yet"
         } else {
             Sharing.shareFile(context, file, "video/mp4", "Share lap")
+        }
+    }
+
+    fun publish() {
+        val tokens = AccountTokenStore(context)
+        if (tokens.token() == null) {
+            message = "Sign in from Settings to publish."
+            return
+        }
+        scope.launch {
+            publishing = "Publishing…"
+            message = null
+            val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) { tokens.token() }
+            val outcome = PublishFlow(store, api).publish(lapId) { publishing = it }
+            if (outcome.published) {
+                publishing = outcome.message
+            } else {
+                publishing = null
+                message = outcome.message
+            }
+            sessionReload++
         }
     }
 
@@ -503,6 +527,18 @@ fun LapPlayerScreen(
                                 exportCsv()
                             },
                         )
+                        val publishable = summary?.let { LapAction.Publish in it.actions } == true
+                        if (publishable) {
+                            DropdownMenuItem(
+                                text = { Text("Publish to community") },
+                                enabled = publishing == null,
+                                onClick = {
+                                    menuOpen = false
+                                    publish()
+                                },
+                                modifier = Modifier.testTag("player-publish"),
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Edit lap") },
                             onClick = {
@@ -613,6 +649,10 @@ fun LapPlayerScreen(
 
             message?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+
+            publishing?.let {
+                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
 
             if (!hasClip && summary?.origin == LapOrigin.Fetched) {
