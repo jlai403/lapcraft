@@ -1,0 +1,31 @@
+{
+  "name": "lapcraft-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "varlock-wrangler dev --ip 0.0.0.0 --port 8787",
+    "db:migrate": "wrangler d1 migrations apply lapcraft --local",
+    "env:check": "varlock load",
+    "smoke": "bun tools/smoke.ts",
+    "typecheck": "tsc --noEmit",
+    "lint:boundaries": "bun tools/check-boundaries.ts",
+    "test": "vitest run && vitest run --config vitest.worker.config.ts"
+  },
+  "dependencies": {
+    "@better-auth/passkey": "^1.7.30",
+    "better-auth": "^1.7.30",
+    "hono": "^5.0.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@cloudflare/workers-types": "^4.20251211.0",
+    "@types/node": "^24.10.2",
+    "@varlock/1password-plugin": "^2.0.7",
+    "@varlock/cloudflare-integration": "^1.6.5",
+    "typescript": "7.0.2",
+    "varlock": "^1.26.0",
+    "vitest": "^4.0.15",
+    "wrangler": "4.166.0"
+  }
+}
