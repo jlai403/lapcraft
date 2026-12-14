@@ -13,13 +13,13 @@ class LapActionsTest {
     @Test
     fun `a fetched lap offers no publish and no edit`() {
         assertEquals(emptySet<LapAction>(), lapActions(LapOrigin.Fetched, null))
-        assertEquals(emptySet<LapAction>(), lapActions(LapOrigin.Fetched, PublishedRef("lap-1", "listed")))
+        assertEquals(emptySet<LapAction>(), lapActions(LapOrigin.Fetched, PublishedRef("lap-1")))
     }
 
     @Test
     fun `an own lap publishes until it is published`() {
         assertEquals(setOf(LapAction.Publish, LapAction.Edit), lapActions(LapOrigin.Captured, null))
-        assertEquals(setOf(LapAction.Unpublish, LapAction.Edit), lapActions(LapOrigin.Captured, PublishedRef("lap-1", "listed")))
+        assertEquals(setOf(LapAction.Unpublish, LapAction.Edit), lapActions(LapOrigin.Captured, PublishedRef("lap-1")))
     }
 
     @Test

@@ -693,9 +693,7 @@ internal fun EditLapSheet(
                     value = {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                lap.published?.let {
-                                    if (it.visibility == "listed") "Listed in the community." else "Unlisted, but reachable."
-                                } ?: "Only on this device.",
+                                if (lap.published == null) "Only on this device." else "Published.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (lap.published == null) {
                                     MaterialTheme.colorScheme.onSurfaceVariant

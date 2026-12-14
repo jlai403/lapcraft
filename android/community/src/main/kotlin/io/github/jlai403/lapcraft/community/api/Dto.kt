@@ -13,6 +13,7 @@ internal data class DraftBody(
     val carCode: Int,
     val carName: String,
     val driverPsnId: String?,
+    val driverCountry: String? = null,
     val tyre: String?,
     val tcs: Int?,
     val brakeBalance: Int?,
@@ -29,9 +30,6 @@ internal data class EventBody(
 )
 
 @Serializable
-internal data class PublishBody(val visibility: String)
-
-@Serializable
 internal data class IdBody(val id: String)
 
 @Serializable
@@ -44,7 +42,6 @@ internal data class TelemetryBody(val sha256: String, val bytes: Int)
 internal data class LapBody(
     val id: String,
     val state: String,
-    val visibility: String,
     val check: CheckBody,
     val lapTimeMs: Int,
     val spanMs: Int,
@@ -54,6 +51,7 @@ internal data class LapBody(
     val carCode: Int,
     val carName: String,
     val driverPsnId: String?,
+    val driverCountry: String? = null,
     val capturedAt: String,
     val tyre: String?,
     val tcs: Int?,

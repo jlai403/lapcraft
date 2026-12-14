@@ -109,6 +109,7 @@ class HttpCommunityApi(
                         trackLabel = lap.trackLabel,
                         carName = lap.carName,
                         driverPsnId = lap.driverPsnId,
+                        driverCountry = lap.driverCountry,
                         capturedAt = lap.capturedAt,
                         publishedAt = lap.publishedAt,
                         event = lap.event?.let {
@@ -146,12 +147,11 @@ class HttpCommunityApi(
         return if (response.ok) CommunityOutcome.Ok(Unit) else refused(response)
     }
 
-    override suspend fun publish(serverId: String, visibility: CommunityVisibility): CommunityOutcome<PublishedLap> {
-        val body = json.encodeToString(PublishBody(visibility.wire))
-        val response = send("POST", "/v1/laps/$serverId/publish", body.encodeToByteArray(), JSON)
+    override suspend fun publish(serverId: String): CommunityOutcome<PublishedLap> {
+        val response = send("POST", "/v1/laps/$serverId/publish", "{}".encodeToByteArray(), JSON)
         if (!response.ok) return refused(response)
         val lap = decode<LapBody>(response) ?: return CommunityOutcome.Failed("The server returned an unreadable lap.")
-        return CommunityOutcome.Ok(PublishedLap(lap.id, CommunityVisibility.fromWire(lap.visibility), lap.publishedAt))
+        return CommunityOutcome.Ok(PublishedLap(lap.id, lap.publishedAt))
     }
 
     override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> {
@@ -263,6 +263,7 @@ class HttpCommunityApi(
         carCode = record.carCode,
         carName = record.carName,
         driverPsnId = record.driverPsnId,
+        driverCountry = record.driverCountry,
         tyre = record.tyre?.code,
         tcs = record.tcs,
         brakeBalance = record.brakeBalance,
@@ -284,6 +285,7 @@ class HttpCommunityApi(
         sampleRateHz = lap.sampleRateHz,
         leadInMs = 0,
         driverPsnId = lap.driverPsnId,
+        driverCountry = lap.driverCountry,
         event = lap.event?.let {
             EventTag(
                 id = it.id,
@@ -297,7 +299,7 @@ class HttpCommunityApi(
         tcs = lap.tcs,
         brakeBalance = lap.brakeBalance,
         origin = LapOrigin.Fetched,
-        published = PublishedRef(lap.id, lap.visibility, lap.publishedAt),
+        published = PublishedRef(lap.id, lap.publishedAt),
     )
 
     private inline fun <reified T> decode(response: Response): T? =

@@ -17,7 +17,6 @@ enum class LapOrigin {
 @Serializable
 data class PublishedRef(
     val id: String,
-    val visibility: String,
     val publishedAt: String? = null,
 )
 
@@ -38,6 +37,7 @@ data class LapRecord(
     val sampleRateHz: Int = 60,
     val leadInMs: Int = 0,
     val driverPsnId: String? = null,
+    val driverCountry: String? = null,
     val event: EventTag? = null,
     val tyre: TyreCompound? = null,
     val tcs: Int? = null,

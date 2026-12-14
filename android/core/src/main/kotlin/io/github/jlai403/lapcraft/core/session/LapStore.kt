@@ -181,6 +181,7 @@ open class LapStore(
                 hasReplay = replayFile != null,
                 replayPending = pendingFile != null,
                 driverPsnId = record.driverPsnId,
+                driverCountry = record.driverCountry,
                 event = record.event,
                 tyre = record.tyre,
                 tcs = record.tcs,

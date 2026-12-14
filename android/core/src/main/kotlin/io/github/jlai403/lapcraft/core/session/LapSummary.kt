@@ -17,6 +17,7 @@ data class LapSummary(
     val hasReplay: Boolean,
     val replayPending: Boolean,
     val driverPsnId: String? = null,
+    val driverCountry: String? = null,
     val event: io.github.jlai403.lapcraft.core.events.EventTag? = null,
     val tyre: TyreCompound? = null,
     val tcs: Int? = null,

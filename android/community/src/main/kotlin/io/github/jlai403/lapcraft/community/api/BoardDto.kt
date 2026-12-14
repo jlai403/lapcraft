@@ -10,6 +10,7 @@ internal data class BoardLapBody(
     val trackLabel: String,
     val carName: String,
     val driverPsnId: String?,
+    val driverCountry: String? = null,
     val capturedAt: String,
     val publishedAt: String?,
     val event: EventBody?,

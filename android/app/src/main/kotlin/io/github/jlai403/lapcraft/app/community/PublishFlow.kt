@@ -26,17 +26,14 @@ class PublishFlow(
 
     suspend fun publish(lapId: LapId, onProgress: (String) -> Unit = {}): Outcome {
         onProgress("Publishing…")
-        val result = runCatching { PublishLap(store, api).publish(lapId, listed = true) }.getOrNull()
+        val result = runCatching { PublishLap(store, api).publish(lapId) }.getOrNull()
             ?: return Outcome("Publishing did not finish.", published = false)
         if (result !is CommunityOutcome.Ok) return Outcome(result.displayMessage, published = false)
 
         val report = result.value
-        val publishedMessage = report.demotedBy
-            ?.let { CommunityOutcome.Refused(it).displayMessage }
-            ?: "Published."
 
         val replay = File(store.lapDir(lapId), "replay.mp4")
-        if (!replay.isFile) return Outcome(publishedMessage, published = true, publishedId = report.id)
+        if (!replay.isFile) return Outcome("Published.", published = true, publishedId = report.id)
 
         onProgress("Uploading replay…")
         val uploaded = UploadClip(api).upload(report.id, replay) { sent, total ->
@@ -45,11 +42,7 @@ class PublishFlow(
         }
 
         return when (uploaded) {
-            is CommunityOutcome.Ok -> Outcome(
-                if (report.demotedBy != null) "Published unlisted, with its replay." else "Published with its replay.",
-                published = true,
-                publishedId = report.id,
-            )
+            is CommunityOutcome.Ok -> Outcome("Published with its replay.", published = true, publishedId = report.id)
             else -> Outcome(
                 "${uploaded.displayMessage} The lap is published without a replay.",
                 published = true,

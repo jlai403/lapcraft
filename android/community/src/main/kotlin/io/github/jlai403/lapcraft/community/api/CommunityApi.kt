@@ -32,19 +32,8 @@ val CommunityOutcome<*>.displayMessage: String
         }
     }
 
-enum class CommunityVisibility(val wire: String) {
-    Listed("listed"),
-    Unlisted("unlisted"),
-    ;
-
-    companion object {
-        fun fromWire(value: String): CommunityVisibility = if (value == "listed") Listed else Unlisted
-    }
-}
-
 data class PublishedLap(
     val id: String,
-    val visibility: CommunityVisibility,
     val publishedAt: String?,
 )
 
@@ -71,6 +60,7 @@ data class BoardLap(
     val trackLabel: String,
     val carName: String,
     val driverPsnId: String?,
+    val driverCountry: String?,
     val capturedAt: String,
     val publishedAt: String?,
     val event: EventTag?,
@@ -110,7 +100,7 @@ interface CommunityApi {
     ): CommunityOutcome<BoardPage>
     suspend fun createDraft(record: LapRecord, serverId: String): CommunityOutcome<Unit>
     suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray): CommunityOutcome<Unit>
-    suspend fun publish(serverId: String, visibility: CommunityVisibility): CommunityOutcome<PublishedLap>
+    suspend fun publish(serverId: String): CommunityOutcome<PublishedLap>
     suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket>
     suspend fun putClipPart(
         serverId: String,

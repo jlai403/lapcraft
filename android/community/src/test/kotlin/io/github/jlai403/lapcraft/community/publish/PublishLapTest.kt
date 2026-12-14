@@ -7,7 +7,6 @@ import io.github.jlai403.lapcraft.community.api.ClipPart
 import io.github.jlai403.lapcraft.community.api.ClipTicket
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
-import io.github.jlai403.lapcraft.community.api.CommunityVisibility
 import io.github.jlai403.lapcraft.community.api.FetchedLap
 import io.github.jlai403.lapcraft.community.api.PublishedLap
 import io.github.jlai403.lapcraft.core.events.EventKind
@@ -30,27 +29,23 @@ class PublishLapTest {
         val store = store(root, "lap-1")
         val api = FakeApi()
 
-        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-1"), listed = true) }
+        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-1")) }
 
         assertTrue(result is CommunityOutcome.Ok<*>)
         val report = (result as CommunityOutcome.Ok<PublishReport>).value
-        assertEquals(CommunityVisibility.Listed, report.visibility)
-        assertNull(report.demotedBy)
-        assertEquals("listed", store.load(LapId("lap-1"))?.published?.visibility)
+        assertEquals("2026-12-12T00:00:00Z", report.publishedAt)
+        assertEquals(report.id, store.load(LapId("lap-1"))?.published?.id)
     }
 
     @Test
-    fun `falls back to unlisted when a listed gate refuses`(@TempDir root: Path) {
+    fun `a gate refusal leaves the lap local`(@TempDir root: Path) {
         val store = store(root, "lap-2")
-        val api = FakeApi().apply { listedRefusal = "driver_required_for_listing" }
+        val api = FakeApi().apply { gateRefusal = "driver_required_for_listing" }
 
-        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-2"), listed = true) }
+        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-2")) }
 
-        assertTrue(result is CommunityOutcome.Ok<*>)
-        val report = (result as CommunityOutcome.Ok<PublishReport>).value
-        assertEquals(CommunityVisibility.Unlisted, report.visibility)
-        assertEquals("driver_required_for_listing", report.demotedBy)
-        assertEquals("unlisted", store.load(LapId("lap-2"))?.published?.visibility)
+        assertEquals(CommunityOutcome.Refused("driver_required_for_listing"), result)
+        assertNull(store.load(LapId("lap-2"))?.published)
     }
 
     @Test
@@ -58,7 +53,7 @@ class PublishLapTest {
         val store = store(root, "lap-3")
         val api = FakeApi().apply { uploadRefusal = "bad_magic" }
 
-        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-3"), listed = true) }
+        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-3")) }
 
         assertEquals(CommunityOutcome.Refused("bad_magic"), result)
         assertNull(store.load(LapId("lap-3"))?.published)
@@ -68,7 +63,7 @@ class PublishLapTest {
     fun `a fetched lap is not the account's to publish`(@TempDir root: Path) {
         val store = store(root, "lap-4", origin = LapOrigin.Fetched)
 
-        val result = runBlocking { PublishLap(store, FakeApi()).publish(LapId("lap-4"), listed = true) }
+        val result = runBlocking { PublishLap(store, FakeApi()).publish(LapId("lap-4")) }
 
         assertEquals(CommunityOutcome.Refused("forbidden"), result)
     }
@@ -94,7 +89,7 @@ class PublishLapTest {
     }
 
     private class FakeApi : CommunityApi {
-        var listedRefusal: String? = null
+        var gateRefusal: String? = null
         var uploadRefusal: String? = null
 
         override suspend fun requestCode(email: String) = CommunityOutcome.Ok(Unit)
@@ -117,13 +112,9 @@ class PublishLapTest {
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray): CommunityOutcome<Unit> =
             uploadRefusal?.let { CommunityOutcome.Refused(it) } ?: CommunityOutcome.Ok(Unit)
 
-        override suspend fun publish(serverId: String, visibility: CommunityVisibility): CommunityOutcome<PublishedLap> {
-            val refusal = listedRefusal
-            if (visibility == CommunityVisibility.Listed && refusal != null) {
-                listedRefusal = null
-                return CommunityOutcome.Refused(refusal)
-            }
-            return CommunityOutcome.Ok(PublishedLap(serverId, visibility, "2026-12-12T00:00:00Z"))
+        override suspend fun publish(serverId: String): CommunityOutcome<PublishedLap> {
+            gateRefusal?.let { return CommunityOutcome.Refused(it) }
+            return CommunityOutcome.Ok(PublishedLap(serverId, "2026-12-12T00:00:00Z"))
         }
 
         override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> =

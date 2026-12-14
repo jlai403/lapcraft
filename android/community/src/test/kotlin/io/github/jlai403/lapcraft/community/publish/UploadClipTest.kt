@@ -7,7 +7,6 @@ import io.github.jlai403.lapcraft.community.api.ClipPart
 import io.github.jlai403.lapcraft.community.api.ClipTicket
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
-import io.github.jlai403.lapcraft.community.api.CommunityVisibility
 import io.github.jlai403.lapcraft.community.api.FetchedLap
 import io.github.jlai403.lapcraft.community.api.PublishedLap
 import io.github.jlai403.lapcraft.core.events.EventKind
@@ -107,8 +106,8 @@ class UploadClipTest {
         override suspend fun createDraft(record: LapRecord, serverId: String) = CommunityOutcome.Ok(Unit)
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) =
             CommunityOutcome.Ok(Unit)
-        override suspend fun publish(serverId: String, visibility: CommunityVisibility) =
-            CommunityOutcome.Ok(PublishedLap(serverId, visibility, null))
+        override suspend fun publish(serverId: String) =
+            CommunityOutcome.Ok(PublishedLap(serverId, null))
         override suspend fun fetch(serverId: String): CommunityOutcome<FetchedLap> = CommunityOutcome.Refused("not_found")
         override suspend fun unpublish(serverId: String) = CommunityOutcome.Ok(Unit)
     }

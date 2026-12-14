@@ -8,7 +8,6 @@ import io.github.jlai403.lapcraft.community.api.ClipTicket
 import java.io.File
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
-import io.github.jlai403.lapcraft.community.api.CommunityVisibility
 import io.github.jlai403.lapcraft.community.api.FetchedLap
 import io.github.jlai403.lapcraft.community.api.PublishedLap
 import io.github.jlai403.lapcraft.core.session.LapAction
@@ -40,7 +39,7 @@ class FetchLapTest {
             endTickNanos = 94_208_000_000,
             driverPsnId = "other_driver",
             origin = LapOrigin.Fetched,
-            published = PublishedRef(id, "listed", "2026-12-12T00:00:00Z"),
+            published = PublishedRef(id, "2026-12-12T00:00:00Z"),
         )
         val api = FakeApi(FetchedLap(id, record, byteArrayOf(0x47, 0x37, 0x4C, 0x50)))
         val store = LapStore(root.toFile())
@@ -83,8 +82,8 @@ class FetchLapTest {
 
         override suspend fun createDraft(record: LapRecord, serverId: String) = CommunityOutcome.Ok(Unit)
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) = CommunityOutcome.Ok(Unit)
-        override suspend fun publish(serverId: String, visibility: CommunityVisibility) =
-            CommunityOutcome.Ok(PublishedLap(serverId, visibility, null))
+        override suspend fun publish(serverId: String) =
+            CommunityOutcome.Ok(PublishedLap(serverId, null))
         override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> =
             CommunityOutcome.Failed("not used")
 

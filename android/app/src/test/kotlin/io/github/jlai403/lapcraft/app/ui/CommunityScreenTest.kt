@@ -20,7 +20,6 @@ import io.github.jlai403.lapcraft.community.api.ClipTicket
 import java.io.File
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
-import io.github.jlai403.lapcraft.community.api.CommunityVisibility
 import io.github.jlai403.lapcraft.community.api.FetchedLap
 import io.github.jlai403.lapcraft.community.api.PublishedLap
 import io.github.jlai403.lapcraft.core.events.EventKind
@@ -170,8 +169,8 @@ class CommunityScreenTest {
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) =
             CommunityOutcome.Ok(Unit)
 
-        override suspend fun publish(serverId: String, visibility: CommunityVisibility) =
-            CommunityOutcome.Ok(PublishedLap(serverId, visibility, null))
+        override suspend fun publish(serverId: String) =
+            CommunityOutcome.Ok(PublishedLap(serverId, null))
 
         override suspend fun unpublish(serverId: String) = CommunityOutcome.Ok(Unit)
 
@@ -182,6 +181,7 @@ class CommunityScreenTest {
             trackLabel = "Suzuka Circuit",
             carName = "Dallara SF23",
             driverPsnId = "other_driver",
+            driverCountry = "GB",
             capturedAt = "2026-12-11T20:00:00.000Z",
             publishedAt = "2026-12-11T20:00:10.000Z",
             event = null,
@@ -202,7 +202,7 @@ class CommunityScreenTest {
             leadInMs = 0,
             driverPsnId = "other_driver",
             origin = LapOrigin.Fetched,
-            published = PublishedRef(id, "listed", "2026-12-11T20:00:10.000Z"),
+            published = PublishedRef(id, "2026-12-11T20:00:10.000Z"),
         )
     }
 

@@ -14,7 +14,6 @@ import io.github.jlai403.lapcraft.community.api.ClipTicket
 import java.io.File
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
-import io.github.jlai403.lapcraft.community.api.CommunityVisibility
 import io.github.jlai403.lapcraft.community.api.FetchedLap
 import io.github.jlai403.lapcraft.community.api.PublishedLap
 import io.github.jlai403.lapcraft.core.events.EventKind
@@ -141,8 +140,8 @@ class SettingsSyncTest {
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) =
             CommunityOutcome.Ok(Unit)
 
-        override suspend fun publish(serverId: String, visibility: CommunityVisibility) =
-            CommunityOutcome.Ok(PublishedLap(serverId, visibility, null))
+        override suspend fun publish(serverId: String) =
+            CommunityOutcome.Ok(PublishedLap(serverId, null))
 
         override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> =
             CommunityOutcome.Failed("not used")
