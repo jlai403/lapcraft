@@ -73,7 +73,12 @@ import io.github.jlai403.lapcraft.core.session.LapSummary
 import io.github.jlai403.lapcraft.core.session.trackGroups
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapStore
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.catalog.lapStore
+import io.github.jlai403.lapcraft.app.community.PublishFlow
+import io.github.jlai403.lapcraft.community.api.CommunityOutcome
+import io.github.jlai403.lapcraft.community.api.displayMessage
+import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
 import io.github.jlai403.lapcraft.core.session.applyFilter
@@ -122,6 +127,7 @@ fun LibraryScreen(
     var reencoding by remember { mutableStateOf(false) }
     var reencodeResult by remember { mutableStateOf<Boolean?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var publishing by remember { mutableStateOf<String?>(null) }
     var trackMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var viewMenu by remember { mutableStateOf(false) }
@@ -226,6 +232,53 @@ fun LibraryScreen(
                 }
                 if (editingId == lap.lapId) candidates = found
             }
+        }
+    }
+
+    fun publish(lap: LapSummary) {
+        val tokens = AccountTokenStore(context)
+        if (tokens.token() == null) {
+            message = "Sign in from Settings to publish."
+            return
+        }
+        scope.launch {
+            publishing = "Publishing…"
+            message = null
+            val api = HttpCommunityApi(settings.communityApiUrl) { tokens.token() }
+            val outcome = PublishFlow(store, api) { psn ->
+                psn?.let { profileStore.profile(it)?.countryCode }
+            }.publish(lap.lapId) { publishing = it }
+            if (outcome.published) {
+                publishing = outcome.message
+            } else {
+                publishing = null
+                message = outcome.message
+            }
+            reload++
+        }
+    }
+
+    var unpublishing by remember { mutableStateOf<LapSummary?>(null) }
+    fun unpublish(lap: LapSummary) {
+        unpublishing = lap
+    }
+    fun confirmUnpublish(lap: LapSummary) {
+        val published = lap.published ?: return
+        val tokens = AccountTokenStore(context)
+        if (tokens.token() == null) {
+            message = "Sign in from Settings to unpublish."
+            return
+        }
+        scope.launch {
+            val api = HttpCommunityApi(settings.communityApiUrl) { tokens.token() }
+            when (val result = api.unpublish(published.id)) {
+                is CommunityOutcome.Ok -> {
+                    store.markPublished(lap.lapId, null)
+                    publishing = "Unpublished. The lap stays on this device."
+                }
+                else -> message = result.displayMessage
+            }
+            reload++
         }
     }
 
@@ -495,6 +548,15 @@ fun LibraryScreen(
             )
         }
 
+        publishing?.let {
+            Text(
+                it,
+                modifier = Modifier.padding(horizontal = 20.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+
         if (compareMode) {
             Row(
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -638,6 +700,8 @@ fun LibraryScreen(
                                         },
                                         onEdit = ::edit,
                                         onDelete = { deleting = it },
+                                            onPublish = ::publish,
+                                            onUnpublish = ::unpublish,
                                         compareMode = compareMode,
                                         pick = when {
                                             picks.getOrNull(0)?.lapId == lap.lapId -> LapPick.Primary
@@ -698,6 +762,8 @@ fun LibraryScreen(
                                             },
                                             onEdit = ::edit,
                                             onDelete = { deleting = it },
+                                            onPublish = ::publish,
+                                            onUnpublish = ::unpublish,
                                             compareMode = compareMode,
                                             pick = when {
                                                 picks.getOrNull(0)?.lapId == lap.lapId -> LapPick.Primary
@@ -757,6 +823,8 @@ fun LibraryScreen(
                                                 },
                                                 onEdit = ::edit,
                                                 onDelete = { deleting = it },
+                                            onPublish = ::publish,
+                                            onUnpublish = ::unpublish,
                                                 compareMode = compareMode,
                                                 pick = when {
                                                     picks.getOrNull(0)?.lapId == lap.lapId -> LapPick.Primary
@@ -852,6 +920,32 @@ fun LibraryScreen(
                     reload++
                 }
             },
+        )
+    }
+
+    unpublishing?.let { lap ->
+        AlertDialog(
+            onDismissRequest = { unpublishing = null },
+            title = { Text("Unpublish?") },
+            text = {
+                Text(
+                    "${lap.trackLabel} · ${lapTimeLabel(lap.lapTimeMs)} is removed from the community. " +
+                        "The lap and its replay stay on this device.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = unpublishing ?: return@TextButton
+                        unpublishing = null
+                        confirmUnpublish(target)
+                    },
+                    modifier = Modifier.testTag("unpublish-confirm"),
+                ) {
+                    Text("Unpublish", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { unpublishing = null }) { Text("Cancel") } },
         )
     }
 

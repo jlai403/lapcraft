@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,7 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.account.SettingsSync
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
+import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.core.capture.CaptureState
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.app.telemetry.Telemetry
@@ -55,6 +59,23 @@ fun App(
     var screen by remember { mutableStateOf<Screen>(Screen.Library) }
     val context = LocalContext.current
     val settings = remember(context) { SettingsStore(context) }
+    val tokens = remember(context) { AccountTokenStore(context) }
+    val settingsSync = remember(context) {
+        SettingsSync(
+            context = context,
+            settings = settings,
+            signedIn = { tokens.token() != null },
+            api = { HttpCommunityApi(settings.communityApiUrl) { tokens.token() } },
+        )
+    }
+
+    LaunchedEffect(settingsSync) {
+        settingsSync.start()
+        settingsSync.merge()
+    }
+    DisposableEffect(settingsSync) {
+        onDispose { settingsSync.close() }
+    }
     var editingLapId by remember { mutableStateOf<LapId?>(null) }
     var lastOpenedSave by remember { mutableStateOf<String?>(null) }
     var pendingImportLapId by remember { mutableStateOf<LapId?>(null) }
@@ -81,8 +102,9 @@ fun App(
     var currentBrakeBalance by remember { mutableStateOf(settings.currentBrakeBalance) }
     val activeTab = when (screen) {
         Screen.Library -> 0
-        Screen.Record -> 1
-        Screen.Settings -> 2
+        Screen.Community -> 1
+        Screen.Record -> 2
+        Screen.Settings -> 3
         else -> null
     }
 
@@ -97,6 +119,7 @@ fun App(
             Screen.Library -> "library"
             Screen.Record -> "record"
             Screen.Settings -> "settings"
+            Screen.Community -> "community"
             is Screen.Player -> "player"
             is Screen.Compare -> "compare"
             is Screen.ImportPick -> "import_pick"
@@ -213,6 +236,11 @@ fun App(
                         Screen.Settings -> SettingsScreen(
                             update = update,
                             onCheckUpdate = onCheckUpdate,
+                            settingsSync = settingsSync,
+                        )
+
+                        Screen.Community -> CommunityScreen(
+                            onOpenLap = { lapId -> screen = Screen.Player(lapId) },
                         )
                     }
                 }
@@ -265,7 +293,8 @@ fun App(
                     AppBottomBar(selected = activeTab) { tab ->
                         screen = when (tab) {
                             0 -> Screen.Library
-                            1 -> Screen.Record
+                            1 -> Screen.Community
+                            2 -> Screen.Record
                             else -> Screen.Settings
                         }
                     }
@@ -334,14 +363,22 @@ private fun AppBottomBar(selected: Int, onSelect: (Int) -> Unit) {
         NavigationBarItem(
             selected = selected == 1,
             onClick = { onSelect(1) },
+            icon = { Icon(FilterIcons.Groups, contentDescription = null) },
+            label = { Text("Community") },
+            colors = colors,
+            modifier = Modifier.testTag("tab-community"),
+        )
+        NavigationBarItem(
+            selected = selected == 2,
+            onClick = { onSelect(2) },
             icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
             label = { Text("Record") },
             colors = colors,
             modifier = Modifier.testTag("tab-record"),
         )
         NavigationBarItem(
-            selected = selected == 2,
-            onClick = { onSelect(2) },
+            selected = selected == 3,
+            onClick = { onSelect(3) },
             icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
             label = { Text("Settings") },
             colors = colors,

@@ -10,14 +10,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.catalog.CarCatalog
+import io.github.jlai403.lapcraft.app.community.PublishFlow
 import io.github.jlai403.lapcraft.app.catalog.lapStore
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
 import io.github.jlai403.lapcraft.app.events.EventTagger
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
+import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.app.track.TrackCatalog
 import io.github.jlai403.lapcraft.app.track.TrackNamer
+import io.github.jlai403.lapcraft.community.api.CommunityOutcome
+import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.core.events.CachedEvent
 import io.github.jlai403.lapcraft.core.events.EventSuggestion
 import io.github.jlai403.lapcraft.core.events.EventTag
@@ -53,6 +58,8 @@ fun LapEditHost(
     var suggestions by remember { mutableStateOf<List<EventSuggestion>>(emptyList()) }
     var reencoding by remember { mutableStateOf(false) }
     var reencodeResult by remember { mutableStateOf<Boolean?>(null) }
+    var publishing by remember { mutableStateOf(false) }
+    var publishMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(lapId) {
         summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
@@ -158,6 +165,29 @@ fun LapEditHost(
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setBrakeBalance(lapId, level) } }
                 summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+            }
+        },
+        publishing = publishing,
+        publishMessage = publishMessage,
+        onPublish = {
+            if (publishing) return@EditLapSheet
+            val tokens = AccountTokenStore(context)
+            val currentToken = tokens.token()
+            if (currentToken == null) {
+                publishMessage = "Sign in from Settings to publish."
+                onMessage("Sign in from Settings to publish.")
+            } else {
+                publishing = true
+                publishMessage = null
+                scope.launch {
+                    val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) { currentToken }
+                    val outcome = PublishFlow(store, api) { psn ->
+                        psn?.let { profileStore.profile(it)?.countryCode }
+                    }.publish(lapId) { publishMessage = it }
+                    publishMessage = outcome.message
+                    publishing = false
+                    summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                }
             }
         },
     )

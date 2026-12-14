@@ -71,7 +71,13 @@ import io.github.jlai403.lapcraft.app.profile.countryFlagEmoji
 import io.github.jlai403.lapcraft.app.share.Sharing
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.community.PublishFlow
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
+import io.github.jlai403.lapcraft.community.api.CommunityOutcome
+import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
+import io.github.jlai403.lapcraft.community.api.displayMessage
+import io.github.jlai403.lapcraft.community.fetch.FetchClip
 import io.github.jlai403.lapcraft.app.track.TrackCatalog
 import io.github.jlai403.lapcraft.app.track.TrackNamer
 import io.github.jlai403.lapcraft.R
@@ -80,6 +86,8 @@ import io.github.jlai403.lapcraft.core.clip.FrameTimeline
 import io.github.jlai403.lapcraft.core.session.LapSummary
 
 import io.github.jlai403.lapcraft.core.session.LapId
+import io.github.jlai403.lapcraft.core.session.LapAction
+import io.github.jlai403.lapcraft.core.session.LapOrigin
 import io.github.jlai403.lapcraft.core.session.LapRecord
 import io.github.jlai403.lapcraft.core.session.toLapView
 import io.github.jlai403.lapcraft.core.session.lapClock
@@ -201,6 +209,7 @@ fun LapPlayerScreen(
     var frameTimeline by remember { mutableStateOf<FrameTimeline?>(null) }
     var scrubBaseUs by remember { mutableLongStateOf(0L) }
     var message by remember { mutableStateOf<String?>(null) }
+    var publishing by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(settings.defaultPlaybackSpeed) }
     var scrubTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -277,6 +286,30 @@ fun LapPlayerScreen(
             message = "No video yet"
         } else {
             Sharing.shareFile(context, file, "video/mp4", "Share lap")
+        }
+    }
+
+    fun publish() {
+        val tokens = AccountTokenStore(context)
+        if (tokens.token() == null) {
+            message = "Sign in from Settings to publish."
+            return
+        }
+        scope.launch {
+            publishing = "Publishing…"
+            message = null
+            val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) { tokens.token() }
+            val profiles = io.github.jlai403.lapcraft.app.profile.DriverProfileStore(context)
+            val outcome = PublishFlow(store, api) { psn ->
+                psn?.let { profiles.profile(it)?.countryCode }
+            }.publish(lapId) { publishing = it }
+            if (outcome.published) {
+                publishing = outcome.message
+            } else {
+                publishing = null
+                message = outcome.message
+            }
+            sessionReload++
         }
     }
 
@@ -497,6 +530,18 @@ fun LapPlayerScreen(
                                 exportCsv()
                             },
                         )
+                        val publishable = summary?.let { LapAction.Publish in it.actions } == true
+                        if (publishable) {
+                            DropdownMenuItem(
+                                text = { Text("Publish to community") },
+                                enabled = publishing == null,
+                                onClick = {
+                                    menuOpen = false
+                                    publish()
+                                },
+                                modifier = Modifier.testTag("player-publish"),
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Edit lap") },
                             onClick = {
@@ -561,10 +606,11 @@ fun LapPlayerScreen(
             }
             if (target != null) seekLap(target.toLong())
         }
+        val contentScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(contentScroll)
                 .padding(horizontal = 20.dp)
                 .padding(top = 14.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -606,6 +652,60 @@ fun LapPlayerScreen(
 
             message?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+
+            publishing?.let {
+                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+
+            if (!hasClip && summary?.origin == LapOrigin.Fetched) {
+                SectionCard(title = "Replay") {
+                    var downloading by remember { mutableStateOf(false) }
+                    var downloadMessage by remember { mutableStateOf<String?>(null) }
+                    Text("Replay not downloaded", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Download it once to watch it on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    PrimaryPill(
+                        text = if (downloading) "Downloading…" else "Download replay",
+                        enabled = !downloading,
+                        onClick = {
+                            if (downloading) return@PrimaryPill
+                            downloading = true
+                            downloadMessage = null
+                            scope.launch {
+                                val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) {
+                                    AccountTokenStore(context).token()
+                                }
+                                when (val result = FetchClip(store, api).fetch(lapId)) {
+                                    is CommunityOutcome.Ok -> {
+                                        sessionReload++
+                                        downloadMessage = "Replay downloaded."
+                                        contentScroll.animateScrollTo(0)
+                                    }
+                                    is CommunityOutcome.Refused ->
+                                        downloadMessage = if (result.code == "not_found") {
+                                            "This lap has no replay on the server."
+                                        } else {
+                                            result.displayMessage
+                                        }
+                                    is CommunityOutcome.Failed -> downloadMessage = result.message
+                                }
+                                downloading = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    downloadMessage?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
 
             SectionCard(title = "Telemetry") {

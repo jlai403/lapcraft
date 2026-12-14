@@ -10,43 +10,57 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import io.github.jlai403.lapcraft.core.profile.DriverProfile
+import io.github.jlai403.lapcraft.app.catalog.lapStore
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.profile.GridStatsProfileClient
 import io.github.jlai403.lapcraft.app.profile.countryFlagEmoji
 import io.github.jlai403.lapcraft.app.profile.needsRefresh
 import io.github.jlai403.lapcraft.app.profile.ratingWithAgeLabel
+import io.github.jlai403.lapcraft.core.profile.DriverProfile
 import io.github.jlai403.lapcraft.core.session.LapStore
-import io.github.jlai403.lapcraft.app.catalog.lapStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+/**
+ * The account and the driver it drives: sign-in status, the account's PSN ID, the
+ * cached GT GridStats profile, the preferences that follow the account, and the
+ * less-used driver tools behind one disclosure.
+ */
 @Composable
-internal fun DriverProfileSection(
+internal fun AccountSection(
+    accountEmail: String,
+    signedIn: Boolean,
+    accountStatus: String?,
+    syncSettings: Boolean,
+    reconcileKey: Long,
+    onAccountClick: () -> Unit,
+    onSyncSettingsChange: (Boolean) -> Unit,
     lookupProfile: (suspend (String) -> DriverProfile)? = null,
+    onPsnChanged: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val store = remember { DriverProfileStore(context) }
-    val settings = remember { io.github.jlai403.lapcraft.app.settings.SettingsStore(context) }
     val sessionStore = remember { lapStore(context) }
     val resolvedLookup: suspend (String) -> DriverProfile =
         lookupProfile ?: { GridStatsProfileClient { store.apiKey }.fetch(it) }
     val scope = rememberCoroutineScope()
+
     var profile by remember { mutableStateOf(store.owner()) }
-    var psnId by remember { mutableStateOf(profile?.psnId.orEmpty()) }
     var fetching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var savedProfiles by remember { mutableStateOf(store.profiles()) }
@@ -60,6 +74,17 @@ internal fun DriverProfileSection(
     var ratingTarget by remember { mutableStateOf<DriverProfile?>(null) }
     var ratingDr by remember { mutableStateOf("") }
     var ratingSr by remember { mutableStateOf("") }
+
+    var psnDialog by remember { mutableStateOf(false) }
+    var psnDraft by remember { mutableStateOf("") }
+    var psnError by remember { mutableStateOf<String?>(null) }
+    var driversExpanded by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(reconcileKey) {
+        profile = store.owner()
+        savedProfiles = store.profiles()
+        pendingProfiles = staleDriverCount(store, sessionStore)
+    }
 
     fun refreshPending() {
         pendingProfiles = staleDriverCount(store, sessionStore)
@@ -83,7 +108,7 @@ internal fun DriverProfileSection(
                     val fetched = resolvedLookup(psn)
                     store.save(fetched)
                     done++
-                } catch (e: kotlinx.coroutines.CancellationException) {
+                } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     refreshError = e.message ?: "Profile lookup failed."
@@ -113,21 +138,17 @@ internal fun DriverProfileSection(
         }
     }
 
-    fun fetch() {
-        val target = psnId.trim()
-        if (target.isEmpty()) {
-            error = "Enter a PSN ID."
-            return
-        }
+    fun refreshProfile() {
+        val target = profile?.psnId ?: return
         if (fetching) return
         fetching = true
         error = null
         scope.launch {
             try {
                 val fetched = resolvedLookup(target)
-                profile = fetched
-                psnId = fetched.psnId
+                store.save(fetched)
                 store.setOwner(fetched)
+                profile = store.owner()
                 savedProfiles = store.profiles()
                 refreshPending()
             } catch (e: CancellationException) {
@@ -140,50 +161,56 @@ internal fun DriverProfileSection(
         }
     }
 
-    SectionCard(title = "Driver profile") {
-        Text(
-            "Default driver for new laps. Change a lap's driver from the lap screen.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(
-            value = psnId,
-            onValueChange = {
-                psnId = it
-                error = null
-            },
-            label = { Text("PSN ID") },
-            placeholder = { Text("Your PlayStation Network ID") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("settings-profile-psn"),
-            shape = RoundedCornerShape(12.dp),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostPill(
-                text = when {
-                    fetching -> "Fetching…"
-                    profile == null -> "Fetch profile"
-                    else -> "Refresh profile"
-                },
-                onClick = { fetch() },
-                enabled = !fetching,
-                modifier = Modifier.testTag("settings-profile-fetch"),
-            )
-            if (profile != null) {
-                GhostPill(
-                    text = "Remove",
-                    onClick = {
-                        profile?.let { store.remove(it.psnId) }
-                        profile = null
-                        psnId = ""
-                        error = null
-                        refreshPending()
-                    },
-                    contentColor = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("settings-profile-remove"),
-                )
-            }
+    fun savePsn() {
+        val target = psnDraft.trim()
+        if (target.isEmpty()) {
+            psnError = "Enter a PSN ID."
+            return
         }
+        if (target.length > 32) {
+            psnError = "PSN IDs are at most 32 characters."
+            return
+        }
+        store.setOwner(store.profile(target) ?: DriverProfile(target, target, null))
+        profile = store.owner()
+        psnError = null
+        psnDialog = false
+        refreshPending()
+        onPsnChanged(target)
+    }
+
+    fun removeOwner() {
+        profile?.let { store.remove(it.psnId) }
+        profile = null
+        psnDraft = ""
+        psnError = null
+        psnDialog = false
+        refreshPending()
+        onPsnChanged(null)
+    }
+
+    SectionCard(title = "Account") {
+        SettingRow(
+            label = "Account",
+            supporting = accountStatus,
+            value = accountEmail.ifBlank { "Not signed in" },
+            trailing = { ChevronDown() },
+            onClick = onAccountClick,
+            modifier = Modifier.testTag("settings-account"),
+        )
+
+        SettingRow(
+            label = "PSN ID",
+            value = profile?.psnId ?: "Not set",
+            trailing = { ChevronDown() },
+            onClick = {
+                psnDraft = profile?.psnId.orEmpty()
+                psnError = null
+                psnDialog = true
+            },
+            modifier = Modifier.testTag("settings-profile-psn"),
+        )
+
         profile?.let { loaded ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -207,16 +234,51 @@ internal fun DriverProfileSection(
                         )
                     }
                 }
+                GhostPill(
+                    text = if (fetching) "Refreshing…" else "Refresh",
+                    onClick = { refreshProfile() },
+                    enabled = !fetching,
+                    modifier = Modifier.testTag("settings-profile-fetch"),
+                )
             }
             Text(
-                "Data from GT GridStats.",
+                "Profile from GT GridStats.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
+        error?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+
+        if (signedIn) {
+            SettingToggleRow(
+                label = "Sync settings",
+                supporting = "Display, replay, and capture preferences follow your account. The console address, usage sharing, and API keys stay on this device.",
+                checked = syncSettings,
+                modifier = Modifier.testTag("settings-sync"),
+                onCheckedChange = onSyncSettingsChange,
+            )
+        }
+
         val others = savedProfiles.filterNot { it.psnId.equals(profile?.psnId, ignoreCase = true) }
-        if (others.isNotEmpty()) {
-            SectionLabel("Saved drivers")
+        SettingRow(
+            label = "Drivers and ratings",
+            value = if (others.isEmpty()) "None saved" else "${others.size} saved",
+            trailing = { Chevron(expanded = driversExpanded) },
+            onClick = { driversExpanded = !driversExpanded },
+            modifier = Modifier.testTag("settings-drivers-expand"),
+        )
+
+        if (driversExpanded) {
+            if (others.isEmpty()) {
+                Text(
+                    "Drivers from your laps appear here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             others.forEach { saved ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -258,87 +320,131 @@ internal fun DriverProfileSection(
                     )
                 }
             }
-        }
-        error?.let {
+
+            if (pendingProfiles > 0 || refreshingProfiles) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GhostPill(
+                        text = if (refreshingProfiles) {
+                            if (refreshProgress.isBlank()) "Refreshing…" else "Refreshing $refreshProgress…"
+                        } else {
+                            "Refresh profiles ($pendingProfiles)"
+                        },
+                        onClick = { fetchPending() },
+                        enabled = !refreshingProfiles,
+                        modifier = Modifier.testTag("settings-profile-fetch-missing"),
+                    )
+                    refreshError?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                Text(
+                    "Refresh fetches missing profiles and ratings older than a week from GT GridStats.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            SectionLabel("GT GridStats API key (optional)")
             Text(
-                it,
+                "Enables DR/SR and car names. The key stays on this device.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-        if (pendingProfiles > 0 || refreshingProfiles) {
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = {
+                    apiKey = it
+                    keyStatus = null
+                },
+                label = { Text("API key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth().testTag("settings-gridstats-key"),
+                shape = RoundedCornerShape(12.dp),
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostPill(
-                    text = if (refreshingProfiles) {
-                        if (refreshProgress.isBlank()) "Refreshing…" else "Refreshing $refreshProgress…"
-                    } else {
-                        "Refresh profiles ($pendingProfiles)"
+                    text = "Save key",
+                    onClick = {
+                        store.apiKey = apiKey
+                        keyStatus = if (apiKey.isBlank()) "Cleared" else "Saved"
                     },
-                    onClick = { fetchPending() },
-                    enabled = !refreshingProfiles,
-                    modifier = Modifier.testTag("settings-profile-fetch-missing"),
+                    modifier = Modifier.testTag("settings-gridstats-key-save"),
                 )
-                refreshError?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                if (store.apiKey != null) {
+                    GhostPill(
+                        text = "Clear",
+                        onClick = {
+                            store.apiKey = null
+                            apiKey = ""
+                            keyStatus = "Cleared"
+                        },
+                        contentColor = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("settings-gridstats-key-clear"),
                     )
                 }
             }
+            keyStatus?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Text(
-                "Refresh fetches missing profiles and ratings older than a week from GT GridStats.",
+                "Fetching sends only your PSN ID to gt-gridstats.com.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        SectionLabel("GT GridStats API key (optional)")
-        Text(
-            "Enables DR/SR and car names. The key stays on this device.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = {
-                apiKey = it
-                keyStatus = null
+    }
+
+    if (psnDialog) {
+        AlertDialog(
+            onDismissRequest = { psnDialog = false },
+            title = { Text("PSN ID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = psnDraft,
+                        onValueChange = {
+                            psnDraft = it
+                            psnError = null
+                        },
+                        label = { Text("PSN ID") },
+                        placeholder = { Text("Your PlayStation Network ID") },
+                        singleLine = true,
+                        isError = psnError != null,
+                        modifier = Modifier.fillMaxWidth().testTag("settings-profile-psn-field"),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    Text(
+                        "Used as the default driver for new laps. Laps keep their driver if you change it later.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    psnError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
             },
-            label = { Text("API key") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth().testTag("settings-gridstats-key"),
-            shape = RoundedCornerShape(12.dp),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostPill(
-                text = "Save key",
-                onClick = {
-                    store.apiKey = apiKey
-                    keyStatus = if (apiKey.isBlank()) "Cleared" else "Saved"
-                },
-                modifier = Modifier.testTag("settings-gridstats-key-save"),
-            )
-            if (store.apiKey != null) {
-                GhostPill(
-                    text = "Clear",
-                    onClick = {
-                        store.apiKey = null
-                        apiKey = ""
-                        keyStatus = "Cleared"
-                    },
-                    contentColor = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("settings-gridstats-key-clear"),
-                )
-            }
-        }
-        keyStatus?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Text(
-            "Fetching sends only your PSN ID to gt-gridstats.com.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            confirmButton = {
+                TextButton(
+                    onClick = { savePsn() },
+                    modifier = Modifier.testTag("settings-profile-save"),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (profile != null) {
+                        TextButton(
+                            onClick = { removeOwner() },
+                            modifier = Modifier.testTag("settings-profile-remove"),
+                        ) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                    }
+                    TextButton(onClick = { psnDialog = false }) { Text("Cancel") }
+                }
+            },
         )
     }
 

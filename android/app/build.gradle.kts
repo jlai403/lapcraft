@@ -60,6 +60,7 @@ android {
         buildConfigField("String", "UPDATE_CHANNEL", "\"preview\"")
         buildConfigField("String", "POSTHOG_KEY", "\"${providers.environmentVariable("PUBLIC_POSTHOG_KEY").orNull.orEmpty()}\"")
         buildConfigField("String", "POSTHOG_HOST", "\"${providers.environmentVariable("PUBLIC_POSTHOG_HOST").orNull ?: "https://us.i.posthog.com"}\"")
+        buildConfigField("String", "COMMUNITY_API_URL", "\"https://api.lapcraft.jlai.ca\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -88,7 +89,11 @@ android {
 
     buildTypes {
         getByName("debug") {
-            // Dev build: production package id, preview channel (Developer card visible).
+            // Dev build: its own package so it installs beside stable and preview,
+            // with an amber DEBUG icon and label.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            buildConfigField("String", "COMMUNITY_API_URL", "\"http://192.168.20.104:8787\"")
         }
         create("stable") {
             isDebuggable = false
@@ -157,6 +162,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":community"))
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.10.1")
