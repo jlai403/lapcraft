@@ -567,10 +567,11 @@ fun LapPlayerScreen(
             }
             if (target != null) seekLap(target.toLong())
         }
+        val contentScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(contentScroll)
                 .padding(horizontal = 20.dp)
                 .padding(top = 14.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -612,6 +613,56 @@ fun LapPlayerScreen(
 
             message?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
+
+            if (!hasClip && summary?.origin == LapOrigin.Fetched) {
+                SectionCard(title = "Replay") {
+                    var downloading by remember { mutableStateOf(false) }
+                    var downloadMessage by remember { mutableStateOf<String?>(null) }
+                    Text("Replay not downloaded", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Download it once to watch it on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    PrimaryPill(
+                        text = if (downloading) "Downloading…" else "Download replay",
+                        enabled = !downloading,
+                        onClick = {
+                            if (downloading) return@PrimaryPill
+                            downloading = true
+                            downloadMessage = null
+                            scope.launch {
+                                val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) {
+                                    AccountTokenStore(context).token()
+                                }
+                                when (val result = FetchClip(store, api).fetch(lapId)) {
+                                    is CommunityOutcome.Ok -> {
+                                        sessionReload++
+                                        downloadMessage = "Replay downloaded."
+                                        contentScroll.animateScrollTo(0)
+                                    }
+                                    is CommunityOutcome.Refused ->
+                                        downloadMessage = if (result.code == "not_found") {
+                                            "This lap has no replay on the server."
+                                        } else {
+                                            result.displayMessage
+                                        }
+                                    is CommunityOutcome.Failed -> downloadMessage = result.message
+                                }
+                                downloading = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    downloadMessage?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
 
             SectionCard(title = "Telemetry") {
@@ -666,52 +717,7 @@ fun LapPlayerScreen(
 
             if (!hasClip) {
                 SectionCard(title = "Replay") {
-                    if (summary?.origin == LapOrigin.Fetched) {
-                        var downloading by remember { mutableStateOf(false) }
-                        var downloadMessage by remember { mutableStateOf<String?>(null) }
-                        Text("Replay not downloaded", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "The telemetry plays without it. Download the replay once to watch it on this device.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        PrimaryPill(
-                            text = if (downloading) "Downloading…" else "Download replay",
-                            enabled = !downloading,
-                            onClick = {
-                                if (downloading) return@PrimaryPill
-                                downloading = true
-                                downloadMessage = null
-                                scope.launch {
-                                    val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) {
-                                        AccountTokenStore(context).token()
-                                    }
-                                    when (val result = FetchClip(store, api).fetch(lapId)) {
-                                        is CommunityOutcome.Ok -> {
-                                            sessionReload++
-                                            downloadMessage = "Replay downloaded."
-                                        }
-                                        is CommunityOutcome.Refused ->
-                                            downloadMessage = if (result.code == "not_found") {
-                                                "This lap has no replay on the server."
-                                            } else {
-                                                result.displayMessage
-                                            }
-                                        is CommunityOutcome.Failed -> downloadMessage = result.message
-                                    }
-                                    downloading = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        downloadMessage?.let {
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else if (File(store.lapDir(lapId), "source.mp4").isFile) {
+                    if (File(store.lapDir(lapId), "source.mp4").isFile) {
                         Text(
                             "Clip imported. Sync not finished.",
                             style = MaterialTheme.typography.titleMedium,
