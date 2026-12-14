@@ -1,7 +1,5 @@
 import type { TelemetryRefusal } from '../refusal'
 
-export type Visibility = 'unlisted' | 'listed'
-
 export type TrackRef = {
   id: string
   label: string
@@ -39,6 +37,13 @@ export type TelemetryRef = {
 export const TYRE_CODES = new Set(['CH', 'CM', 'CS', 'SH', 'SM', 'SS', 'RH', 'RM', 'RS', 'IM', 'W', 'D', 'SN'])
 
 export const EVENT_KINDS = new Set(['daily', 'time-trial', 'championship'])
+
+export const COUNTRY_CODE = /^[A-Z]{2}$/
+
+export function driverCountry(raw: string | null | undefined): string | null {
+  const code = (raw ?? '').trim().toUpperCase()
+  return COUNTRY_CODE.test(code) ? code : null
+}
 
 /** PSN IDs are case-insensitive; everything else keeps the driver's casing. */
 export function driverName(raw: string | null | undefined): DriverName | null {

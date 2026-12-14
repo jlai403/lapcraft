@@ -10,7 +10,7 @@ import type { Env } from '../../config/env'
 import type { AccountId } from '../../domain/core/account'
 import { lapDto } from '../dto'
 import { problem } from '../problem'
-import { clipCompleteSchema, clipStartSchema, draftSchema, fieldIssues, publishSchema } from '../schemas'
+import { clipCompleteSchema, clipStartSchema, draftSchema, fieldIssues } from '../schemas'
 
 type MakeDeps = (bindings: Env['Bindings']) => Deps
 
@@ -86,16 +86,9 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const account = accountOf(c)
     if (account === null) return problem({ code: 'unauthorized' })
 
-    const body = await bodyOf(c)
-    if (!body.ok) return problem({ code: 'invalid_request', fields: [{ field: 'body', code: 'invalid_json' }] })
-
-    const parsed = publishSchema.safeParse(body.value)
-    if (!parsed.success) return problem({ code: 'invalid_request', fields: fieldIssues(parsed.error) })
-
     const result = await publishLap(makeDeps(c.env), {
       accountId: account,
       lapId: c.req.param('id'),
-      visibility: parsed.data.visibility,
     })
     if (!result.ok) return problem(result.error)
     return c.json(lapDto(result.value))

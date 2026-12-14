@@ -5,7 +5,6 @@ import {
   deleteLap,
   draftLap,
   publish,
-  setVisibility,
   storeTelemetry,
   tombstone,
   updateFacts,
@@ -58,23 +57,33 @@ function stored(overrides: Partial<DraftInput> = {}): Lap {
 }
 
 function published(overrides: Partial<DraftInput> = {}): Lap {
-  const result = publish(stored(overrides), 'listed', now)
+  const result = publish(stored(overrides), now)
   if (!result.ok) throw new Error(JSON.stringify(result.error))
   return result.value
 }
 
 describe('draftLap', () => {
-  it('starts a pending draft', () => {
+  it('starts a pending draft with no server presence yet', () => {
     const lap = draft()
     expect(lap.state).toBe('draft')
-    expect(lap.visibility).toBe('unlisted')
     expect(lap.check.status).toBe('pending')
     expect(lap.telemetry).toBeNull()
+    expect(lap.publishedAt).toBeNull()
+  })
+
+  it('keeps a two-letter driver country and rejects anything else', () => {
+    expect(draft({ driverCountry: 'GB' }).driverCountry).toBe('GB')
+    expect(draft({ driverCountry: null }).driverCountry).toBeNull()
+    const bad = draftLap(input({ driverCountry: 'british' }), owner, now, DEFAULT_POLICY)
+    expect(bad.ok).toBe(false)
+    if (!bad.ok && bad.error.code === 'invalid_request') {
+      expect(bad.error.fields.map((issue) => issue.field)).toContain('driverCountry')
+    }
   })
 
   it('reports every bad field at once', () => {
     const result = draftLap(
-      input({ id: '../escape', lapTimeMs: 5, tyre: 'XX', tcs: 9, brakeBalance: 7 }),
+      input({ id: '../escape', lapTimeMs: 5, tyre: 'XX', tcs: 9, brakeBalance: 7, driverCountry: 'X' }),
       owner,
       now,
       DEFAULT_POLICY,
@@ -85,6 +94,7 @@ describe('draftLap', () => {
       if (result.error.code === 'invalid_request') {
         expect(result.error.fields.map((issue) => issue.field).sort()).toEqual([
           'brakeBalance',
+          'driverCountry',
           'id',
           'lapTimeMs',
           'tcs',
@@ -94,7 +104,7 @@ describe('draftLap', () => {
     }
   })
 
-  it('allows an unknown track and no driver; they only block listing', () => {
+  it('allows an unknown track and no driver; they only block publishing', () => {
     const lap = draft({ trackId: '', trackLabel: 'Unknown', driverPsnId: null })
     expect(lap.track.id).toBe('')
     expect(lap.driver).toBeNull()
@@ -117,10 +127,10 @@ describe('storeTelemetry', () => {
 
 describe('publish', () => {
   it('refuses a draft with no telemetry', () => {
-    expect(publish(draft(), 'unlisted', now)).toEqual({ ok: false, error: { code: 'not_checked' } })
+    expect(publish(draft(), now)).toEqual({ ok: false, error: { code: 'not_checked' } })
   })
 
-  it('publishes unlisted when the check flagged the file', () => {
+  it('refuses a flagged file and stays local', () => {
     const flagged = storeTelemetry(
       draft(),
       telemetry,
@@ -128,79 +138,51 @@ describe('publish', () => {
       now,
     )
     if (!flagged.ok) throw new Error('expected stored')
-    const result = publish(flagged.value, 'unlisted', now)
-    expect(result.ok).toBe(true)
-  })
-
-  it('refuses to list a flagged file, naming the reason', () => {
-    const flagged = storeTelemetry(
-      draft(),
-      telemetry,
-      { status: 'flagged', reason: 'path_not_closed', detail: 'gap' },
-      now,
-    )
-    if (!flagged.ok) throw new Error('expected stored')
-    expect(publish(flagged.value, 'listed', now)).toEqual({
+    expect(publish(flagged.value, now)).toEqual({
       ok: false,
       error: { code: 'bad_telemetry', reason: 'path_not_closed' },
     })
   })
 
-  it('refuses to list without a track', () => {
-    expect(publish(stored({ trackId: '' }), 'listed', now)).toEqual({
+  it('refuses without a track', () => {
+    expect(publish(stored({ trackId: '' }), now)).toEqual({
       ok: false,
       error: { code: 'track_required_for_listing' },
     })
   })
 
-  it('refuses to list without a driver', () => {
-    expect(publish(stored({ driverPsnId: null }), 'listed', now)).toEqual({
+  it('refuses without a driver', () => {
+    expect(publish(stored({ driverPsnId: null }), now)).toEqual({
       ok: false,
       error: { code: 'driver_required_for_listing' },
     })
   })
 
-  it('stamps the publication time', () => {
-    const lap = published()
+  it('stamps the publication time and carries the driver country', () => {
+    const lap = published({ driverCountry: 'JP' })
     expect(lap.state).toBe('published')
-    expect(lap.visibility).toBe('listed')
     expect(lap.publishedAt).toBe(now)
+    expect(lap.driverCountry).toBe('JP')
   })
 
   it('refuses a second publish', () => {
-    expect(publish(published(), 'unlisted', now)).toEqual({
+    expect(publish(published(), now)).toEqual({
       ok: false,
       error: { code: 'conflict', current: 'published' },
     })
   })
 })
 
-describe('setVisibility', () => {
-  it('moves a published lap between the two states', () => {
-    const hidden = setVisibility(published(), 'unlisted', now)
-    expect(hidden.ok && hidden.value.visibility).toBe('unlisted')
-    if (!hidden.ok) return
-    const shown = setVisibility(hidden.value, 'listed', now)
-    expect(shown.ok && shown.value.visibility).toBe('listed')
-  })
-
-  it('refuses on a stored lap', () => {
-    expect(setVisibility(stored(), 'listed', now)).toEqual({
-      ok: false,
-      error: { code: 'conflict', current: 'stored' },
-    })
-  })
-})
-
 describe('updateFacts', () => {
-  it('demotes a listed lap when the driver is removed', () => {
+  it('keeps a published lap published and updates the country', () => {
     const result = updateFacts(
       published(),
       {
         trackId: '6e378b',
         trackLabel: 'Suzuka Circuit',
         carName: 'Dallara SF23',
-        driverPsnId: null,
+        driverPsnId: 'driver_one',
+        driverCountry: 'GB',
         tyre: null,
         tcs: null,
         brakeBalance: null,
@@ -209,7 +191,8 @@ describe('updateFacts', () => {
       now,
       DEFAULT_POLICY,
     )
-    expect(result.ok && result.value.visibility).toBe('unlisted')
+    expect(result.ok && result.value.state).toBe('published')
+    expect(result.ok && result.value.driverCountry).toBe('GB')
   })
 
   it('refuses to edit a deleted lap', () => {
@@ -247,11 +230,12 @@ describe('deleteLap', () => {
 })
 
 describe('tombstone', () => {
-  it('keeps no telemetry reference and no driver', () => {
-    const deleted = deleteLap(published(), now)
+  it('keeps no telemetry reference, driver or country', () => {
+    const deleted = deleteLap(published({ driverCountry: 'GB' }), now)
     if (!deleted.ok) throw new Error('expected deleted')
     const cleared = tombstone(deleted.value, now)
     expect(cleared.telemetry).toBeNull()
     expect(cleared.driver).toBeNull()
+    expect(cleared.driverCountry).toBeNull()
   })
 })

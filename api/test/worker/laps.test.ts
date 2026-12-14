@@ -76,8 +76,8 @@ async function upload(id: string, token: string, bytes: Uint8Array): Promise<Res
   )
 }
 
-async function publish(id: string, token: string, visibility: 'listed' | 'unlisted'): Promise<Response> {
-  return post(`/v1/laps/${id}/publish`, { visibility }, token)
+async function publish(id: string, token: string): Promise<Response> {
+  return post(`/v1/laps/${id}/publish`, {}, token)
 }
 
 let owner = ''
@@ -104,11 +104,11 @@ describe('publish and fetch', () => {
     expect(uploadedJson.check.status).toBe('ok')
     expect(uploadedJson.sampleCount).toBeGreaterThan(5_700)
 
-    const listed = await publish(id, owner, 'listed')
+    const listed = await publish(id, owner)
     expect(listed.status).toBe(200)
-    const published = (await listed.json()) as { id: string; visibility: string; telemetry: { sha256: string; bytes: number } }
+    const published = (await listed.json()) as { id: string; state: string; telemetry: { sha256: string; bytes: number } }
     expect(published.id).toBe(id)
-    expect(published.visibility).toBe('listed')
+    expect(published.state).toBe('published')
     expect(published.telemetry.sha256).toHaveLength(64)
 
     const fetched = await call(`/v1/laps/${id}`, {}, viewer)
@@ -130,19 +130,20 @@ describe('publish and fetch', () => {
     expect((await call(`/v1/laps/${id}/telemetry`, {}, viewer)).status).toBe(404)
   })
 
-  it('refuses to list a lap with no track, but publishes it unlisted', async () => {
+  it('refuses to publish a lap with no track and leaves it local', async () => {
     const id = `lap-${crypto.randomUUID()}`
 
     expect((await post('/v1/laps', draftBody(id, { trackId: '', trackLabel: 'Unknown' }), owner)).status).toBe(201)
     expect((await upload(id, owner, lapBytes())).status).toBe(200)
 
-    const refused = await publish(id, owner, 'listed')
+    const refused = await publish(id, owner)
     expect(refused.status).toBe(422)
     expect(((await refused.json()) as { code: string }).code).toBe('track_required_for_listing')
 
-    const unlisted = await publish(id, owner, 'unlisted')
-    expect(unlisted.status).toBe(200)
-    expect(((await unlisted.json()) as { visibility: string }).visibility).toBe('unlisted')
+    const kept = await call(`/v1/laps/${id}`, {}, owner)
+    expect(kept.status).toBe(200)
+    expect(((await kept.json()) as { state: string }).state).toBe('stored')
+    expect((await call(`/v1/laps/${id}`, {}, viewer)).status).toBe(404)
   })
 
   it('rejects a draft id that is already taken', async () => {

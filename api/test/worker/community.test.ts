@@ -54,10 +54,11 @@ type Draft = {
   trackLabel: string
   carName: string
   driverPsnId?: string
+  driverCountry?: string
   event?: Record<string, unknown> | null
 }
 
-async function published(token: string, draft: Draft, visibility: 'listed' | 'unlisted' = 'listed'): Promise<string> {
+async function published(token: string, draft: Draft, publish = true): Promise<string> {
   const id = `lap-${crypto.randomUUID()}`
   const created = await post(
     '/v1/laps',
@@ -71,6 +72,7 @@ async function published(token: string, draft: Draft, visibility: 'listed' | 'un
       carCode: 3529,
       carName: draft.carName,
       driverPsnId: draft.driverPsnId ?? 'test_driver',
+      driverCountry: draft.driverCountry ?? null,
       tyre: 'RS',
       tcs: 0,
       brakeBalance: 0,
@@ -87,8 +89,10 @@ async function published(token: string, draft: Draft, visibility: 'listed' | 'un
   )
   expect(uploaded.status).toBe(200)
 
-  const result = await post(`/v1/laps/${id}/publish`, { visibility }, token)
-  expect(result.status).toBe(200)
+  if (publish) {
+    const result = await post(`/v1/laps/${id}/publish`, {}, token)
+    expect(result.status).toBe(200)
+  }
   return id
 }
 
@@ -114,7 +118,7 @@ let owner = ''
 let viewer = ''
 let suzukaDaily = ''
 let monzaTrial = ''
-let suzukaUnlisted = ''
+let suzukaStored = ''
 
 describe('the community board', () => {
   beforeAll(async () => {
@@ -133,21 +137,22 @@ describe('the community board', () => {
       trackLabel: 'Autodromo Nazionale Monza',
       carName: 'Ferrari 458 Italia GT3',
       driverPsnId: 'other_driver',
+      driverCountry: 'JP',
       event: timeTrial,
     })
-    suzukaUnlisted = await published(
+    suzukaStored = await published(
       owner,
       { trackId: 'suzuka', trackLabel: 'Suzuka Circuit', carName: 'Honda NSX GT500' },
-      'unlisted',
+      false,
     )
   })
 
-  it('lists another account\u2019s listed laps and never your own', async () => {
+  it('lists another account\u2019s published laps, never your own or a local draft', async () => {
     const seen = (await (await call('/v1/community/laps', {}, viewer)).json()) as BoardPage
     const ids = seen.laps.map((lap) => lap.id)
     expect(ids).toContain(suzukaDaily)
     expect(ids).toContain(monzaTrial)
-    expect(ids).not.toContain(suzukaUnlisted)
+    expect(ids).not.toContain(suzukaStored)
 
     const mine = (await (await call('/v1/community/laps', {}, owner)).json()) as BoardPage
     expect(mine.laps.map((lap) => lap.id)).not.toContain(suzukaDaily)
@@ -164,6 +169,14 @@ describe('the community board', () => {
     expect(await search('other_driver')).toEqual([monzaTrial])
     expect(await search('time trial')).toEqual([monzaTrial])
     expect(await search('nothing')).toEqual([])
+  })
+
+  it('returns the driver country on every row', async () => {
+    const page = (await (await call('/v1/community/laps', {}, viewer)).json()) as {
+      laps: Array<{ id: string; driverCountry: string | null }>
+    }
+    const row = page.laps.find((lap) => lap.id === monzaTrial)
+    expect(row?.driverCountry).toBe('JP')
   })
 
   it('filters by kind, track and car', async () => {

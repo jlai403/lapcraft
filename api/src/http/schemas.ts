@@ -19,14 +19,11 @@ export const draftSchema = z.object({
   carCode: z.number().int(),
   carName: z.string(),
   driverPsnId: z.string().nullable(),
+  driverCountry: z.string().nullable().optional(),
   tyre: z.string().nullable(),
   tcs: z.number().int().nullable(),
   brakeBalance: z.number().int().nullable(),
   event: eventSchema.nullable(),
-})
-
-export const publishSchema = z.object({
-  visibility: z.enum(['listed', 'unlisted']),
 })
 
 export const clipStartSchema = z.object({

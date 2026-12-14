@@ -40,6 +40,7 @@ export type BoardRow = {
   trackLabel: string
   carName: string
   driverPsnId: string | null
+  driverCountry: string | null
   capturedAt: string
   publishedAt: string | null
   event: BoardEvent | null

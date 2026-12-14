@@ -4,7 +4,6 @@ import type { BoardRow } from '../domain/community/board'
 export type LapDto = {
   id: string
   state: Lap['state']
-  visibility: Lap['visibility']
   check: { status: Lap['check']['status']; reason?: string }
   lapTimeMs: number
   spanMs: number
@@ -14,6 +13,7 @@ export type LapDto = {
   carCode: number
   carName: string
   driverPsnId: string | null
+  driverCountry: string | null
   capturedAt: string
   tyre: string | null
   tcs: number | null
@@ -28,7 +28,6 @@ export function lapDto(lap: Lap): LapDto {
   return {
     id: lap.id,
     state: lap.state,
-    visibility: lap.visibility,
     check:
       lap.check.status === 'flagged'
         ? { status: 'flagged', reason: lap.check.reason }
@@ -41,6 +40,7 @@ export function lapDto(lap: Lap): LapDto {
     carCode: lap.carCode,
     carName: lap.carName,
     driverPsnId: lap.driver?.psn ?? null,
+    driverCountry: lap.driverCountry,
     capturedAt: lap.capturedAt,
     tyre: lap.tyre,
     tcs: lap.tcs,
@@ -58,6 +58,7 @@ export type BoardLapDto = {
   trackLabel: string
   carName: string
   driverPsnId: string | null
+  driverCountry: string | null
   capturedAt: string
   publishedAt: string | null
   event: BoardRow['event']
@@ -72,6 +73,7 @@ export function boardLapDto(row: BoardRow): BoardLapDto {
     trackLabel: row.trackLabel,
     carName: row.carName,
     driverPsnId: row.driverPsnId,
+    driverCountry: row.driverCountry,
     capturedAt: row.capturedAt,
     publishedAt: row.publishedAt,
     event: row.event,

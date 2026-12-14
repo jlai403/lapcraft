@@ -6,7 +6,6 @@ export type LapRow = {
   id: string
   owner_id: string
   state: string
-  visibility: string
   checked: string
   check_reason: string | null
   check_note: string | null
@@ -19,6 +18,7 @@ export type LapRow = {
   car_name: string
   driver_psn: string
   driver_psn_key: string
+  driver_country: string | null
   captured_at: string
   tyre: string | null
   tcs: number | null
@@ -46,7 +46,6 @@ export const LAP_COLUMNS = [
   'id',
   'owner_id',
   'state',
-  'visibility',
   'checked',
   'check_reason',
   'check_note',
@@ -59,6 +58,7 @@ export const LAP_COLUMNS = [
   'car_name',
   'driver_psn',
   'driver_psn_key',
+  'driver_country',
   'captured_at',
   'tyre',
   'tcs',
@@ -102,7 +102,6 @@ export function toLap(row: LapRow): Lap {
     id: row.id,
     ownerId: owner,
     state: row.state as Lap['state'],
-    visibility: row.visibility as Lap['visibility'],
     check,
     lapTimeMs: row.lap_time_ms,
     spanMs: row.span_ms,
@@ -112,6 +111,7 @@ export function toLap(row: LapRow): Lap {
     carName: row.car_name,
     driver:
       row.driver_psn === '' ? null : { psn: row.driver_psn, key: row.driver_psn_key },
+    driverCountry: row.driver_country,
     capturedAt: row.captured_at,
     tyre: row.tyre,
     tcs: row.tcs,
@@ -154,7 +154,6 @@ export function toColumns(lap: Lap): Record<LapColumn, unknown> {
     id: lap.id,
     owner_id: lap.ownerId,
     state: lap.state,
-    visibility: lap.visibility,
     checked: lap.check.status,
     check_reason: lap.check.status === 'flagged' ? lap.check.reason : null,
     check_note: lap.check.status === 'flagged' ? lap.check.detail : null,
@@ -167,6 +166,7 @@ export function toColumns(lap: Lap): Record<LapColumn, unknown> {
     car_name: lap.carName,
     driver_psn: lap.driver?.psn ?? '',
     driver_psn_key: lap.driver?.key ?? '',
+    driver_country: lap.driverCountry,
     captured_at: lap.capturedAt,
     tyre: lap.tyre,
     tcs: lap.tcs,

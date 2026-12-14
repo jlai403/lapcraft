@@ -91,7 +91,7 @@ async function publishedLap(token: string): Promise<string> {
   )
   expect(uploaded.status).toBe(200)
 
-  const published = await post(`/v1/laps/${id}/publish`, { visibility: 'listed' }, token)
+  const published = await post(`/v1/laps/${id}/publish`, {}, token)
   expect(published.status).toBe(200)
   return id
 }

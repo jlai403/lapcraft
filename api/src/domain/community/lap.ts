@@ -4,6 +4,7 @@ import { err, ok, type Result } from '../core/result'
 import type { FieldIssue, Refusal } from '../refusal'
 import type { LapState } from './state'
 import {
+  COUNTRY_CODE,
   EVENT_KINDS,
   TYRE_CODES,
   driverName,
@@ -14,16 +15,14 @@ import {
   type EventRef,
   type TelemetryRef,
   type TrackRef,
-  type Visibility,
 } from './values'
 
-export type { CheckVerdict, DriverName, EventRef, TelemetryRef, TrackRef, Visibility } from './values'
+export type { CheckVerdict, DriverName, EventRef, TelemetryRef, TrackRef } from './values'
 
 export type Lap = {
   id: string
   ownerId: AccountId
   state: LapState
-  visibility: Visibility
   check: CheckVerdict
   lapTimeMs: number
   spanMs: number
@@ -32,6 +31,7 @@ export type Lap = {
   carCode: number
   carName: string
   driver: DriverName | null
+  driverCountry: string | null
   capturedAt: string
   tyre: string | null
   tcs: number | null
@@ -56,6 +56,7 @@ export type DraftInput = {
   carCode: number
   carName: string
   driverPsnId: string | null
+  driverCountry?: string | null
   tyre: string | null
   tcs: number | null
   brakeBalance: number | null
@@ -63,12 +64,16 @@ export type DraftInput = {
 }
 
 /** Metadata a published lap may still edit. Telemetry never changes. */
-export type LapFacts = Pick<DraftInput, 'trackId' | 'trackLabel' | 'carName' | 'driverPsnId' | 'tyre' | 'tcs' | 'brakeBalance'> & {
+export type LapFacts = Pick<DraftInput, 'trackId' | 'trackLabel' | 'carName' | 'driverPsnId' | 'driverCountry' | 'tyre' | 'tcs' | 'brakeBalance'> & {
   event: EventRef | null
 }
 
 function isInteger(value: number, min: number, max: number): boolean {
   return Number.isInteger(value) && value >= min && value <= max
+}
+
+function isCountry(value: string): boolean {
+  return COUNTRY_CODE.test(value)
 }
 
 function isText(value: string, max: number, required = false): boolean {
@@ -101,6 +106,9 @@ function inputIssues(input: DraftInput, policy: Policy): FieldIssue[] {
   if (input.driverPsnId !== null && !isText(input.driverPsnId, 32)) {
     issues.push({ field: 'driverPsnId', code: 'too_long' })
   }
+  if (input.driverCountry !== undefined && input.driverCountry !== null && !isCountry(input.driverCountry)) {
+    issues.push({ field: 'driverCountry', code: 'unsupported' })
+  }
   if (input.tyre !== null && !TYRE_CODES.has(input.tyre)) issues.push({ field: 'tyre', code: 'unsupported' })
   if (input.tcs !== null && !isInteger(input.tcs, 0, 5)) issues.push({ field: 'tcs', code: 'out_of_range' })
   if (input.brakeBalance !== null && !isInteger(input.brakeBalance, -5, 5)) {
@@ -118,7 +126,6 @@ export function draftLap(input: DraftInput, ownerId: AccountId, nowIso: string, 
     id: input.id,
     ownerId,
     state: 'draft',
-    visibility: 'unlisted',
     check: { status: 'pending' },
     lapTimeMs: input.lapTimeMs,
     spanMs: input.lapTimeMs,
@@ -127,6 +134,7 @@ export function draftLap(input: DraftInput, ownerId: AccountId, nowIso: string, 
     carCode: input.carCode,
     carName: input.carName,
     driver: driverName(input.driverPsnId),
+    driverCountry: input.driverCountry ?? null,
     capturedAt: input.capturedAt,
     tyre: input.tyre,
     tcs: input.tcs,
@@ -141,7 +149,7 @@ export function draftLap(input: DraftInput, ownerId: AccountId, nowIso: string, 
   })
 }
 
-/** Why a lap may not be listed, or null when every gate passes. */
+/** Why a lap may not be published, or null when every gate passes. */
 export function listingRefusal(lap: Lap): Refusal | null {
   if (lap.track.id === '') return { code: 'track_required_for_listing' }
   if (lap.driver === null) return { code: 'driver_required_for_listing' }
@@ -162,29 +170,16 @@ export function storeTelemetry(
   return ok({ ...lap, state: 'stored', telemetry, check, spanMs: telemetry.spanMs, updatedAt: nowIso })
 }
 
-export function publish(lap: Lap, visibility: Visibility, nowIso: string): Result<Lap, Refusal> {
+export function publish(lap: Lap, nowIso: string): Result<Lap, Refusal> {
   if (lap.state === 'published' || lap.state === 'deleted') {
     return err({ code: 'conflict', current: lap.state })
   }
   if (lap.state === 'draft' || lap.telemetry === null) return err({ code: 'not_checked' })
 
-  if (visibility === 'listed') {
-    const refusal = listingRefusal(lap)
-    if (refusal !== null) return err(refusal)
-  }
+  const refusal = listingRefusal(lap)
+  if (refusal !== null) return err(refusal)
 
-  return ok({ ...lap, state: 'published', visibility, publishedAt: nowIso, updatedAt: nowIso })
-}
-
-export function setVisibility(lap: Lap, visibility: Visibility, nowIso: string): Result<Lap, Refusal> {
-  if (lap.state !== 'published') return err({ code: 'conflict', current: lap.state })
-
-  if (visibility === 'listed') {
-    const refusal = listingRefusal(lap)
-    if (refusal !== null) return err(refusal)
-  }
-
-  return ok({ ...lap, visibility, updatedAt: nowIso })
+  return ok({ ...lap, state: 'published', publishedAt: nowIso, updatedAt: nowIso })
 }
 
 /** Editing metadata re-runs the listing gate; a listed lap that no longer passes is demoted. */
@@ -199,15 +194,12 @@ export function updateFacts(lap: Lap, facts: LapFacts, nowIso: string, policy: P
     track: trackRef(facts.trackId, facts.trackLabel),
     carName: facts.carName,
     driver: driverName(facts.driverPsnId),
+    driverCountry: facts.driverCountry === undefined ? lap.driverCountry : facts.driverCountry,
     tyre: facts.tyre,
     tcs: facts.tcs,
     brakeBalance: facts.brakeBalance,
     event: facts.event,
     updatedAt: nowIso,
-  }
-
-  if (next.state === 'published' && next.visibility === 'listed' && listingRefusal(next) !== null) {
-    next.visibility = 'unlisted'
   }
 
   return ok(next)
@@ -226,7 +218,7 @@ export function attachClip(lap: Lap, clip: { key: string; bytes: number }, nowIs
 
 /** After the bytes are gone, the row keeps no personal data. */
 export function tombstone(lap: Lap, nowIso: string): Lap {
-  return { ...lap, telemetry: null, driver: null, updatedAt: nowIso }
+  return { ...lap, telemetry: null, driver: null, driverCountry: null, updatedAt: nowIso }
 }
 
 function toDraftInput(lap: Lap): DraftInput {
@@ -240,6 +232,7 @@ function toDraftInput(lap: Lap): DraftInput {
     carCode: lap.carCode,
     carName: lap.carName,
     driverPsnId: lap.driver?.psn ?? null,
+    driverCountry: lap.driverCountry,
     tyre: lap.tyre,
     tcs: lap.tcs,
     brakeBalance: lap.brakeBalance,
