@@ -12,6 +12,12 @@ describe('problem', () => {
       [{ code: 'unauthorized' }, 401],
       [{ code: 'not_found' }, 404],
       [{ code: 'invalid_request', fields: [] }, 400],
+      [{ code: 'bad_telemetry', reason: 'bad_magic' }, 422],
+      [{ code: 'track_required_for_listing' }, 422],
+      [{ code: 'driver_required_for_listing' }, 422],
+      [{ code: 'not_checked' }, 409],
+      [{ code: 'conflict', current: 'stored' }, 409],
+      [{ code: 'not_entitled', action: 'clip_upload' }, 402],
       [{ code: 'rate_limited', retryAfterSec: 5 }, 429],
       [{ code: 'internal' }, 500],
     ]
@@ -26,9 +32,15 @@ describe('problem', () => {
     }
   })
 
-  it('keeps the field issues', async () => {
-    const invalid = await body({ code: 'invalid_request', fields: [{ field: 'psn', code: 'required' }] })
-    expect(invalid.json.fields).toEqual([{ field: 'psn', code: 'required' }])
+  it('keeps the code-specific fields', async () => {
+    const invalid = await body({ code: 'invalid_request', fields: [{ field: 'trackId', code: 'required' }] })
+    expect(invalid.json.fields).toEqual([{ field: 'trackId', code: 'required' }])
+
+    const telemetry = await body({ code: 'bad_telemetry', reason: 'timer_stalled' })
+    expect(telemetry.json.reason).toBe('timer_stalled')
+
+    const conflict = await body({ code: 'conflict', current: 'published' })
+    expect(conflict.json.current).toBe('published')
   })
 
   it('asks for a retry after the given seconds', async () => {
