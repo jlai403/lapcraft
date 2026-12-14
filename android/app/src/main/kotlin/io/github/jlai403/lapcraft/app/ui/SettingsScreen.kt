@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -23,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -35,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -45,6 +49,12 @@ import io.github.jlai403.lapcraft.app.Diagnostics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import io.github.jlai403.lapcraft.BuildConfig
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.account.SettingsSync
+import io.github.jlai403.lapcraft.community.api.CommunityApi
+import io.github.jlai403.lapcraft.community.api.CommunityOutcome
+import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
+import io.github.jlai403.lapcraft.community.api.displayMessage
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
 import io.github.jlai403.lapcraft.app.profile.DriverProfileLinks
 import io.github.jlai403.lapcraft.app.profile.GridStatsProfileClient
@@ -63,12 +73,109 @@ fun SettingsScreen(
     update: UpdateManager.State = UpdateManager.State.Idle,
     onCheckUpdate: () -> Unit = {},
     lookupProfile: (suspend (String) -> DriverProfile)? = null,
+    accountApi: CommunityApi? = null,
+    settingsSync: SettingsSync? = null,
 ) {
     val context = LocalContext.current
     val settings = remember { SettingsStore(context) }
     val scope = rememberCoroutineScope()
     val resolvedLookup: suspend (String) -> DriverProfile =
         lookupProfile ?: { GridStatsProfileClient { io.github.jlai403.lapcraft.app.profile.DriverProfileStore(context).apiKey }.fetch(it) }
+    val tokens = remember { AccountTokenStore(context) }
+    val api = accountApi ?: remember(settings.communityApiUrl) {
+        HttpCommunityApi(settings.communityApiUrl) { tokens.token() }
+    }
+
+    var token by remember { mutableStateOf(tokens.token()) }
+    var accountEmail by remember { mutableStateOf(settings.accountEmail) }
+    var accountStatus by remember { mutableStateOf<String?>(null) }
+    var accountDialog by remember { mutableStateOf(false) }
+    var driverReconcileKey by remember { mutableLongStateOf(0L) }
+    var syncEnabled by remember { mutableStateOf(settings.syncSettings) }
+
+    suspend fun syncAccount() {
+        when (val result = api.me()) {
+            is CommunityOutcome.Ok -> {
+                settings.accountEmail = result.value.email
+                accountEmail = result.value.email
+                accountStatus = null
+                val accountPsn = result.value.psn
+                if (accountPsn != null) {
+                    val drivers = DriverProfileStore(context)
+                    val current = drivers.owner()
+                    if (current?.psnId?.equals(accountPsn, ignoreCase = true) != true) {
+                        val cached = drivers.profile(accountPsn)
+                        drivers.setOwner(cached ?: DriverProfile(accountPsn, accountPsn, null))
+                        driverReconcileKey++
+                        if (cached == null) {
+                            scope.launch {
+                                runCatching { resolvedLookup(accountPsn) }.getOrNull()?.let { fetched ->
+                                    drivers.save(fetched)
+                                    drivers.setOwner(fetched)
+                                    driverReconcileKey++
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val localPsn = DriverProfileStore(context).owner()?.psnId
+                    if (localPsn != null) {
+                        when (api.setPsn(localPsn)) {
+                            is CommunityOutcome.Ok -> Unit
+                            else -> accountStatus = "Saved the PSN on this device. The account did not update yet."
+                        }
+                    }
+                }
+                settingsSync?.merge()
+            }
+            is CommunityOutcome.Refused -> {
+                if (result.code == "unauthorized") {
+                    tokens.clear()
+                    token = null
+                    settings.accountEmail = ""
+                    accountEmail = ""
+                    accountStatus = "Signed out. Sign in again."
+                } else {
+                    accountStatus = result.displayMessage
+                }
+            }
+            is CommunityOutcome.Failed -> Unit
+        }
+    }
+
+    fun openAccount() {
+        accountDialog = true
+    }
+
+    fun signOut() {
+        tokens.clear()
+        token = null
+        settings.accountEmail = ""
+        accountEmail = ""
+        accountStatus = "Signed out."
+        accountDialog = false
+    }
+
+    fun pushPsn(psn: String?) {
+        if (token == null) return
+        scope.launch {
+            when (val result = api.setPsn(psn)) {
+                is CommunityOutcome.Ok -> {
+                    accountStatus = if (psn == null) "Removed the PSN from your account." else null
+                }
+                is CommunityOutcome.Refused -> accountStatus = if (result.code == "invalid_request") {
+                    "The PSN ID was not accepted."
+                } else {
+                    result.displayMessage
+                }
+                is CommunityOutcome.Failed -> accountStatus = "Saved on this device. The account did not update."
+            }
+        }
+    }
+
+    LaunchedEffect(token) {
+        if (token != null) syncAccount()
+    }
 
     var ps5Ip by remember { mutableStateOf(settings.ps5Ip) }
     var ipDialog by remember { mutableStateOf(false) }
@@ -81,6 +188,7 @@ fun SettingsScreen(
     var chartWindowSeconds by remember { mutableStateOf(settings.chartWindowSeconds) }
     var chartWindowMenu by remember { mutableStateOf(false) }
     var previewEmpty by remember { mutableStateOf(settings.previewEmptyLibrary) }
+    var communityUrlDialog by remember { mutableStateOf(false) }
     var developerTools by remember { mutableStateOf(settings.developerTools) }
     var eventTags by remember { mutableStateOf(settings.eventTags) }
     var openEditAfterCapture by remember { mutableStateOf(settings.openEditAfterCapture) }
@@ -107,7 +215,23 @@ fun SettingsScreen(
     ) {
         ScreenHeader(
             title = "Settings",
-            subtitle = "Display, console, replay, and data",
+            subtitle = "Account, display, capture, and data",
+        )
+
+        AccountSection(
+            accountEmail = accountEmail,
+            signedIn = token != null,
+            accountStatus = accountStatus,
+            syncSettings = syncEnabled,
+            reconcileKey = driverReconcileKey,
+            onAccountClick = { openAccount() },
+            onSyncSettingsChange = {
+                syncEnabled = it
+                settings.syncSettings = it
+                if (it) scope.launch { settingsSync?.merge() }
+            },
+            lookupProfile = resolvedLookup,
+            onPsnChanged = { pushPsn(it) },
         )
 
         SectionCard(title = "Display & playback") {
@@ -181,7 +305,7 @@ fun SettingsScreen(
             }
         }
 
-        SectionCard(title = "Console") {
+        SectionCard(title = "Capture") {
             SettingRow(
                 label = "PS5 address",
                 supporting = ipStatus,
@@ -190,9 +314,6 @@ fun SettingsScreen(
                 onClick = { ipDialog = true },
                 trailing = { ChevronDown() },
             )
-        }
-
-        SectionCard(title = "Capture") {
             SettingToggleRow(
                 label = "Open lap details after capture",
                 supporting = "Opens the lap's edit sheet when a lap is saved, so you can set the driver and event tag.",
@@ -239,8 +360,6 @@ fun SettingsScreen(
                 },
             )
         }
-
-        DriverProfileSection(lookupProfile = resolvedLookup)
 
         LibrarySection()
 
@@ -309,6 +428,13 @@ fun SettingsScreen(
                     developerTools = it
                     settings.developerTools = it
                 }
+                SettingRow(
+                    label = "Community server",
+                    supporting = "Point the app at a local or staging API.",
+                    value = settings.communityApiUrl.removePrefix("https://").removePrefix("http://"),
+                    onClick = { communityUrlDialog = true },
+                    modifier = Modifier.testTag("dev-community-server"),
+                )
                 SettingToggleRow(
                     label = "Preview empty library",
                     supporting = "Shows the empty state while your laps stay saved.",
@@ -404,6 +530,52 @@ fun SettingsScreen(
         }
     }
 
+    if (accountDialog) {
+        AccountDialog(
+            api = api,
+            tokens = tokens,
+            email = accountEmail,
+            signedIn = token != null,
+            tagPrefix = "settings-account",
+            onDismiss = { accountDialog = false },
+            onSignedIn = { address, newToken ->
+                settings.accountEmail = address
+                accountEmail = address
+                token = newToken
+            },
+            onSignedOut = { signOut() },
+        )
+    }
+
+    if (communityUrlDialog) {
+        var draft by remember { mutableStateOf(settings.communityApiUrl) }
+        AlertDialog(
+            onDismissRequest = { communityUrlDialog = false },
+            title = { Text("Community server") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("API address") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.startsWith("http"),
+                    onClick = {
+                        settings.communityApiUrl = draft.trim()
+                        communityUrlDialog = false
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { communityUrlDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (ipDialog) {
         var draft by remember { mutableStateOf(ps5Ip) }
         var draftError by remember { mutableStateOf(false) }
@@ -473,7 +645,7 @@ private const val TAPS_TO_UNLOCK = 7
 private const val TAP_WINDOW_MS = 3_000L
 
 @Composable
-private fun ChevronDown() {
+internal fun ChevronDown() {
     Icon(
         imageVector = Icons.Filled.KeyboardArrowDown,
         contentDescription = null,
@@ -482,7 +654,7 @@ private fun ChevronDown() {
 }
 
 @Composable
-private fun Chevron(expanded: Boolean) {
+internal fun Chevron(expanded: Boolean) {
     Icon(
         imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
         contentDescription = null,

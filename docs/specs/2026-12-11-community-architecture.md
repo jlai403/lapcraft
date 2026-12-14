@@ -1,0 +1,504 @@
+# Community Laps: Architecture
+
+**Date:** 2026-12-11
+**Status:** Settled design, not implemented. Vocabulary lives in `GLOSSARY.md`; the decisions are `docs/adr/0009` and `docs/adr/0010`.
+**Companion:** `docs/superpowers/plans/2026-12-11-community-laps.md` is the phased task list.
+
+## Scope
+
+A driver can publish a lap to a community of signed-in accounts, and fetch someone else's lap to compare against. Everything local keeps working with no account. Generation is unchanged: `.gt7lap` stays v2 and no sample field is added.
+
+## Vocabulary
+
+| Term | Means | Avoid |
+|---|---|---|
+| Account | The signed-in identity that publishes and fetches. Distinct from Owner. | user, profile |
+| Owner | Unchanged. The driver using this install, default for new captures. | account |
+| Publish | Sending a lap to the community. | upload, share, sync |
+| Published lap | A lap stored on the community server. | cloud lap, shared lap |
+| Unpublish | Removing a published lap from the server, permanently. | delete (ambiguous) |
+| Fetch | Bringing a published lap onto this device as a reference. | download, import |
+| Community | The set of published laps belonging to signed-in accounts. | cloud, backend, network |
+| Library | The laps on this device, whether captured here or fetched. | my laps |
+| Backup | The library archive zip. Not a cloud feature. | cloud backup |
+
+`Sync` keeps its meaning: aligning a clip to its lap. It is never used for this feature.
+
+## Settled decisions
+
+- Laps are device-only by default, unlimited, and nothing leaves without an explicit publish.
+- Auto publish is an opt-in setting with a prompt and no default. It publishes listed, and only applies to laps the Owner drove.
+- An account is required only for the community.
+- The community is account-gated: no public lap pages, no anonymous read, no indexing.
+- Publishing is free, listing is free, comparing is free, and video is free within a cap. The paid lever is a cap that arrives later.
+- Unpublish deletes the lap from the server and retires its id.
+- A fetched lap is a library lap: read-only, never auto published, excluded from export.
+- Comparison scope in v1 is track plus event. Track plus car later.
+- Listed requires a non-empty track id, an assigned driver, and a passing check.
+- Telemetry is validated server-side on publish. Clips are validated at container level only.
+- Better Auth on the same D1 database. Web signs in with passkeys and email OTP. Android signs in with email OTP over a bearer token. Passkeys on Android arrive later with `assetlinks.json`.
+- Billing is designed but not switched on until the cap exists.
+
+## System shape
+
+```
+Android app ──┐
+              ├── https://api.lapcraft.jlai.ca   Worker  lapcraft-api
+Web app ──────┘        │  D1  lapcraft            (rows)
+                       │  R2  lapcraft-objects    (bytes)
+
+https://lapcraft.jlai.ca   Worker lapcraft, static assets
+https://app.lapcraft.jlai.ca  same Worker, second custom domain
+```
+
+Three origins, two Workers. The web app ships with the marketing site. The API is separate so a bad API deploy cannot take the site down.
+
+## API layering
+
+```
+api/src/
+  main/            composition root, the only place that wires
+    app.ts         Hono route table
+    container.ts   adapters -> use cases
+  http/            inbound adapter: parse, authorise, map results
+    routes/
+    dto.ts
+    problem.ts
+    auth.ts
+  application/     orchestration, one entry point per use case
+    publish-lap.ts
+    unpublish-lap.ts
+    set-visibility.ts
+    fetch-lap.ts
+    browse-community.ts
+    report-lap.ts
+    ports.ts
+  domain/          pure. imports nothing outside itself
+    refusal.ts     the error contract every context shares
+    core/          AccountId, Result, Clock, IdGen (shared kernel)
+    community/     lap aggregate, validate, mp4, align, groups, policy
+    billing/       entitlement, subscription, cap policy
+  persistence/     outbound adapter
+    d1/lap-repository.ts
+    d1/community-queries.ts
+    d1/row.ts
+    r2/object-store.ts
+    d1/migrations/
+  config/          limits.ts, env.ts
+```
+
+Dependency rules, enforced in CI by `bun run lint:boundaries` (`api/tools/boundaries.ts`):
+
+- `domain` imports nothing but itself.
+- `application` imports `domain` and ports, never `persistence`.
+- `persistence` implements ports, imports `domain`, never `application`.
+- `http` imports `application`, never `persistence`.
+- `main` imports everything.
+
+Three shapes, never collapsed:
+
+```
+LapRow  --row.ts-->  Lap  --dto.ts-->  LapDto
+```
+
+## Domain
+
+### Contexts
+
+- `core` is a shared kernel: `AccountId`, `Result`, `Clock`, `IdGen`. Nothing else belongs there. `Refusal` sits beside it at `domain/refusal.ts` because it names `LapState`, and the kernel must not depend on a context.
+- `community` owns the lap aggregate, publishing, fetching, the board and reports.
+- `billing` owns entitlement. Community asks it one question through a port (`canHoldAnotherClip`); it never reads billing tables.
+
+### Aggregate
+
+`Lap` is one aggregate root. Publication state lives inside it, because "is this listable" and "what does it contain" must agree inside one write.
+
+Value objects with smart constructors, so an invalid lap cannot be built:
+
+```
+LapTime      positive ms, under 24 h
+LapSpan      >= lapTime, from tick deltas
+TrackRef     id + label, id required when listed
+DriverName   raw + normalised key, non-empty
+EventRef     id or manual label, optional
+LapState     Draft | Stored | Published | Deleted
+TelemetryRef key, sha256, bytes, sampleCount, spanMs
+CheckVerdict Ok | Flagged(code, detail)
+```
+
+Invariants:
+
+1. `Published` requires a non-empty track id, an assigned driver, and `CheckVerdict.Ok`.
+2. `Published` requires a stored telemetry reference.
+3. A published lap's telemetry is immutable. Metadata stays editable.
+4. Publishing is listed. There is no hidden state on the server: a lap that fails the gate is refused and stays local with its stored telemetry.
+5. `Deleted` is terminal. A later publish mints a new identity.
+
+Transitions return `Result<Lap, Refusal>`:
+
+```
+Draft       --store-->          Stored
+Stored      --publish-->        Published (refused without track, driver, checked telemetry)
+Published   --updateFacts-->    Published
+Published   --delete-->         Deleted
+Draft/Stored --expire 24h-->    Deleted
+```
+
+### Validation
+
+Pure, in `domain/community/validate.ts`: bytes plus `Policy` in, `CheckVerdict` out. No D1, no R2, no clock. Ordered cheap to expensive, each failure with its own code:
+
+1. size ceiling
+2. magic, version, header size, declared length, sample count (same rules as `LapTelemetryCodec.validateHeader`)
+3. sample count against span and declared rate
+4. `timeNanos` monotonic at ~16.7 ms
+5. `currentLapTimeMs` monotonic, terminal value within 100 ms of `lapTimeMs`
+6. position-integral distance against speed-integral distance
+7. first and last position within a closure radius
+8. total distance inside the track's plausible window
+
+Steps 6 and 7 are the strong ones: a forger has to fake speed and position consistently, and match a real circuit length.
+
+A lap that fails still reaches `Stored` and carries the verdict for the app to explain. Publishing refuses a flagged lap with that reason, and the lap stays local.
+
+### Upload normalisation
+
+The server rewrites `timeNanos -= startTickNanos`, sets `startTickNanos = 0` and `endTickNanos = span_ms * 1e6` before storing. A published lap is device-independent; the client maps it back into a `LapRecord` unchanged.
+
+## Application layer
+
+One function per use case, taking a command and its ports:
+
+```ts
+type Deps = {
+  laps: LapRepository
+  queries: CommunityQueries
+  objects: ObjectStore
+  entitlements: Entitlements
+  clock: Clock
+  ids: IdGen
+}
+
+publishLap(deps, cmd: PublishLap): Promise<Result<LapDto, Refusal>>
+```
+
+`Clock` and `IdGen` are ports so transitions are deterministic in tests. Use cases are tested against in-memory fakes.
+
+## Persistence
+
+### Two interfaces per context
+
+- `LapRepository`: `findById`, `save`. Aggregate work only.
+- `CommunityQueries`: `listed(...)`, `byOwner(...)`. Returns `LapDto` straight from SQL. Reads never hydrate a `Lap`.
+
+Rule: a query for display lives in `CommunityQueries`; anything about to be modified comes from `LapRepository`.
+
+### Concurrency
+
+Conditional SQL, not transactions:
+
+```sql
+update laps set state = 'published', ...
+ where id = ? and owner_id = ? and state = 'stored'
+```
+
+Check the affected row count. D1 serialises writes, so this is the concurrency control. A zero count is `conflict`, and the app refetches state rather than retrying blindly.
+
+### Schema
+
+Better Auth owns `user`, `session`, `account`, `passkey`, `verification`.
+
+The account's driver identity and the preferences that follow it live in two small tables. The PSN is self-declared, the same as a lap's driver PSN; there is no verification and no uniqueness. Settings are one row per key so two devices changing different preferences do not overwrite each other.
+
+```sql
+create table account_profile (
+  user_id    text not null primary key references "user" ("id") on delete cascade,
+  psn        text not null,
+  psn_key    text not null,
+  updated_at text not null
+);
+
+create table account_setting (
+  account_id    text not null references "user" ("id") on delete cascade,
+  setting_key   text not null,
+  setting_value text not null,
+  updated_at    text not null,
+  primary key (account_id, setting_key)
+);
+```
+
+The settings wire format is schema-free but bounded: keys match `[a-z][a-z0-9_.]{0,47}`, values are strings up to 256 characters, at most 64 keys and 16 KB in total. Unknown keys are stored, so a newer client is forward compatible. The app syncs imperial units, haptics, telemetry HUD, default playback speed, chart window, the five replay defaults, open edit after capture, event tags, and library grouping. It never syncs the PS5 address, usage sharing or the internal marker, developer tools, preview empty library, seed and track versions, the Community API address, the GridStats key, or the current tyre/TCS/brake balance.
+
+Sync is a three-way merge. On the first sync a device adopts the account copy and pushes only local values that differ from the defaults. Later syncs push keys changed since the last successful sync, debounced, and adopt the rest. A failed push stays dirty for the next merge. The local `SettingsStore` remains the source of truth for the UI; the account copy is only read and written through `SettingsSync`.
+
+```sql
+create table laps (
+  id               text primary key,           -- client ULID
+  owner_id         text not null references user(id) on delete cascade,
+  state            text not null,              -- draft | stored | published | deleted
+  checked          text not null default 'pending',  -- pending | ok | flagged
+  check_note       text,
+
+  lap_time_ms      integer not null,
+  span_ms          integer not null,
+  sample_rate_hz   integer not null,
+  track_id         text not null,
+  track_label      text not null,
+  car_code         integer not null,
+  car_name         text not null,
+  driver_psn       text not null,
+  driver_psn_key   text not null,
+  driver_country   text,                       -- ISO 3166 alpha-2, self-declared
+  captured_at      text not null,
+  tyre             text,
+  tcs              integer,
+  brake_balance    integer,
+  replay_view      text,
+  event_id         text,
+  event_kind       text,
+  event_label      text,
+  event_start_ms   integer,
+  event_end_ms     integer,
+
+  telemetry_key    text,
+  telemetry_sha256 text,
+  telemetry_bytes  integer,
+  clip_key         text,
+  clip_bytes       integer,
+
+  created_at       text not null,
+  published_at     text,
+  deleted_at       text,
+  updated_at       text not null
+);
+
+create index laps_board  on laps(track_id, lap_time_ms, id)
+  where state = 'published' and visibility = 'listed';
+create index laps_event  on laps(event_id, lap_time_ms, id);
+create index laps_owner  on laps(owner_id, published_at desc);
+
+create table fetches (
+  account_id text not null references user(id) on delete cascade,
+  lap_id     text not null references laps(id) on delete cascade,
+  fetched_at text not null,
+  primary key (account_id, lap_id)
+);
+
+create table reports (
+  id         text primary key,
+  lap_id     text not null references laps(id) on delete cascade,
+  account_id text references user(id) on delete set null,
+  reason     text not null,
+  note       text,
+  created_at text not null
+);
+
+-- Append-only accountability log. Not an event stream: no consumers, no replay.
+-- billing_events keeps the word "events" because it is a webhook inbox with
+-- idempotency, which is a different thing.
+create table lap_audit (
+  id         text primary key,
+  lap_id     text not null,          -- no FK: must outlive a hard delete
+  account_id text,
+  actor      text not null,          -- owner | system
+  type       text not null,          -- published | unpublished | flagged | relisted | reported | taken_down
+  detail     text,
+  at         text not null
+);
+```
+
+### Soft delete
+
+Unpublish is a three-step sequence, ordered so the invisible failure is the recoverable one:
+
+```sql
+update laps set state = 'deleted', deleted_at = ? where id = ? and owner_id = ? and state = 'published';
+-- delete objects 'laps/{id}/telemetry.gt7lap'
+update laps set telemetry_key = null, driver_psn = '', driver_psn_key = '' where id = ?;  -- tombstone
+```
+
+The soft-deleted row is the work item. The sweep is `state = 'deleted' and telemetry_key is not null`. Once cleared, the row is a tombstone under 200 bytes with no personal data.
+
+`DELETE /v1/me` hard-deletes rows, tombstones included, and deletes their R2 prefixes.
+
+### R2
+
+```
+laps/{id}/telemetry.gt7lap    immutable, ETag = sha256
+laps/{id}/clip.mp4            the driver's own replay, as their settings produced it
+```
+
+Not content-addressed: cross-account dedupe saves bytes that are not scarce, and it complicates erasure.
+
+A clip is uploaded after the lap is published, in 8 MiB parts through the Worker's R2 binding, so no request approaches the zone's 100 MB body limit. The parts are invisible until they are assembled, so the container check runs on the finished object: it must open with an MP4 `ftyp` box and sit under the size ceiling. A refusal deletes the object and leaves the lap published without a clip. Codec and duration checks are deliberately absent for now; a moov box may sit at the end of a capture, and refusing a valid replay is worse than accepting one the player will not open. The ceilings are 500 MB per clip and 2 GB per account, summed over `clip_bytes`. Unpublishing deletes the object with the telemetry.
+
+## HTTP
+
+### Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/health` | anonymous liveness |
+| POST | `/api/auth/*` | Better Auth |
+| GET | `/v1/me` | account id, email, and PSN |
+| PUT | `/v1/me` | set or clear the PSN (`{ psn: string \| null }`) |
+| GET | `/v1/me/settings` | the account's synced preferences |
+| PUT | `/v1/me/settings` | merge preference keys and return the full set |
+| POST | `/v1/laps` | create draft, returns `{id}` |
+| PUT | `/v1/laps/{id}/telemetry` | `application/octet-stream`, validate and store |
+| POST | `/v1/laps/{id}/clip` | begin a multipart clip upload |
+| PUT | `/v1/laps/{id}/clip/parts/{n}` | one part, 8 MiB, retried on its own |
+| POST | `/v1/laps/{id}/clip/complete` | assemble, check the container, attach |
+| POST | `/v1/laps/{id}/publish` | publish listed; refused without track, driver, or checked telemetry |
+| DELETE | `/v1/laps/{id}` | unpublish, or clean up a draft |
+| GET | `/v1/laps/{id}` | metadata |
+| GET | `/v1/laps/{id}/telemetry` | bytes, ETag, immutable |
+| GET | `/v1/laps/{id}/clip` | the clip, for a signed-in account |
+| GET | `/v1/community/laps` | the board: listed published laps, filtered and paged |
+| POST | `/v1/laps/{id}/report` | report a lap or a handle |
+| DELETE | `/v1/me` | erasure |
+
+Two calls to publish: metadata as JSON, then raw telemetry bytes. Telemetry goes in one `PUT`, because a lap is under 5 MB. Clips are larger and use a multipart upload through the Worker's R2 binding, so a failed part retries on its own and no request approaches the zone's 100 MB body limit.
+
+### Caching
+
+- Telemetry: `ETag: sha256`, `Cache-Control: private, max-age=31536000, immutable`.
+- Metadata and every JSON response: `no-store`.
+
+### Pagination
+
+Keyset on `(lap_time_ms, id)` for the board, `(published_at, id)` for an account's list. No offsets.
+
+### The board
+
+```
+GET /v1/community/laps?q=&kind=&track=&car=&sort=fastest|newest&cursor=
+```
+
+`q` matches the track label, car name, driver PSN and event label, case-insensitively. `kind` is `daily`, `time-trial`, `championship` or absent. `track` and `car` are exact. The caller's own laps, unpublished laps, deleted laps and rows without telemetry are excluded.
+
+```ts
+type BoardPage = {
+  laps: Array<{
+    id: string
+    lapTimeMs: number
+    trackId: string
+    trackLabel: string
+    carName: string
+    driverPsnId: string | null
+    driverCountry: string | null
+    createdAt: string
+    publishedAt: string | null
+    event: { id: string; kind: 'daily' | 'time-trial' | 'championship'; label: string; startMs: number | null; endMs: number | null } | null
+    hasClip: boolean
+  }>
+  next: string | null
+}
+```
+
+The cursor is opaque to the client and carries its sort, so a cursor from one sort is refused rather than silently reinterpreted. The feed groups rows by event in first-appearance order, so a page boundary can split a group.
+
+### Errors
+
+`application/problem+json` with a stable `code`. The app depends on `code` and never renders `detail`.
+
+```ts
+type Refusal =
+  | { code: 'unauthorized' }
+  | { code: 'not_found' }
+  | { code: 'invalid_request'; fields: FieldIssue[] }
+  | { code: 'bad_telemetry'; reason: TelemetryRefusal }
+  | { code: 'bad_clip'; reason: 'bad_container' }
+  | { code: 'quota_exceeded' }
+  | { code: 'track_required_for_listing' }
+  | { code: 'driver_required_for_listing' }
+  | { code: 'not_checked' }
+  | { code: 'conflict'; current: LapState }
+  | { code: 'not_entitled'; action: 'clip_upload' | 'clip_fetch' }
+  | { code: 'rate_limited'; retryAfterSec: number }
+```
+
+| code | status |
+|---|---|
+| `unauthorized` | 401 |
+| `not_found` | 404 |
+| `invalid_request` | 400 |
+| `bad_telemetry`, `track_required_for_listing`, `driver_required_for_listing` | 422 |
+| `not_checked`, `conflict` | 409 |
+| `bad_clip` | 422 |
+| `quota_exceeded` | 409 |
+| `not_entitled` | 402 |
+| `rate_limited` | 429 |
+| unhandled | 500, `code: internal`, no detail |
+
+Rules:
+
+- Expected outcomes never throw. A caught exception is always a 500.
+- A missing or invalid session is `unauthorized`. Everything else the caller may not see returns `not_found`, not `forbidden`, so ids do not leak existence.
+- Codes are additive: an unknown code falls back to one generic sentence in the app.
+
+## Deployment
+
+| Thing | Name |
+|---|---|
+| Worker (web) | `lapcraft`, custom domains `lapcraft.jlai.ca` and `app.lapcraft.jlai.ca` |
+| Worker (api) | `lapcraft-api`, custom domain `api.lapcraft.jlai.ca`, `workers_dev: false` |
+| D1 | `lapcraft`, `lapcraft-staging` |
+| R2 | `lapcraft-objects-prod`, `lapcraft-objects-staging` |
+| Cron | draft expiry and deletion sweep on `lapcraft-api` |
+| Rate limits | Cloudflare rules on the API host |
+
+- GitHub environment `website` for the web Worker; a new `api` environment with a narrower Cloudflare token for the API.
+- Environment values are declared once in `api/.env.schema` and validated by varlock. `varlock-wrangler dev` injects them locally; the deploy task switches `deploy` to `varlock-wrangler deploy`, which uploads non-sensitive values as vars and sensitive values as secrets and makes the schema the owner of both. A 1Password service account is the secret-zero for CI.
+- Staging at `api-staging.lapcraft.jlai.ca` with passkeys **off**, because a shared RP ID would mix staging passkeys into production password-manager entries.
+- Workers Paid for the API: the free CPU limit is a coin flip for a 550 KB parse plus session handling.
+- Pipeline: PR runs tests only. Merge to main deploys staging. Production is a manual dispatch of a sha. Migrations are forward-only and run before the code deploy. CI rejects destructive SQL unless the migration opts in explicitly.
+- Client tolerates an older API because `/v1` is additive, so app and API deploys are independent.
+
+## Android client
+
+```
+android/
+  core/            unchanged domain
+  community/       new, pure JVM, depends on :core
+    api/           CommunityApi, DTOs, HttpCommunityApi
+    publish/       PublishLap
+    fetch/         FetchLap, materialises into LapStore
+    links/         link parsing
+    test/          in-memory fakes
+  app/             Compose, Keystore token store, screens
+```
+
+- `:core` gains no networking and no Android.
+- `:community` has no Android and no Compose. `HttpURLConnection` and kotlinx.serialization, as with GridStats.
+- `:app` supplies the token through a `TokenProvider` port.
+- `:app` shows the community in its own tab, between Library and Record. The tab is search-first and paged; the library keeps showing only local laps.
+- `LapRecord.schemaVersion = 3` gains `published: PublishedRef?` (id, state, visibility, publishedAt). Readers tolerate v2.
+- **Capabilities are computed once**, in `:core`, as `LapSummary.actions` derived from `origin` and publish state. A fetched lap yields no `Publish` and no `Edit`. Screens and the edit sheet read that set instead of testing `origin`.
+
+## Testing
+
+- `domain/`: plain Vitest, no runtime. Bytes and policy in, verdict out.
+- `application/`: use cases against in-memory fakes of the ports.
+- `persistence/`: `@cloudflare/vitest-plugin` against local D1 and R2, asserting SQL and row mapping.
+- `http/`: a few route tests asserting status and `code` only.
+- One end-to-end script against staging: publish a known lap, fetch it, assert the bytes round-trip identically.
+- Android: `:community` tested on the JVM with a fake `CommunityApi`; `:app` tested with `runComposeUiTest(effectContext = StandardTestDispatcher())` where effects hop to IO.
+
+## Phases
+
+1. Publish and fetch by link, in the app. Telemetry only.
+2. `Community` scope and the board, with listing gates and reports.
+3. Web reader: passkeys, browse, server-computed comparison series.
+4. Clips end to end.
+5. Entitlement ledger, the cap, Stripe, Play Billing.
+
+Phases 1 to 4 earn nothing, because the paid lever is the cap in phase 5.
+
+## Deferred
+
+- The cap mechanics: monthly meter or shelf, and the number.
+- Comparison scope for network references: track plus car instead of track plus event.
+- Clip ceilings and retention.
+- Passkeys on Android, which needs `assetlinks.json` and a native WebAuthn origin spike.
+- Admin surface for `lap_audit` and reports. CLI until then.

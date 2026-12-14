@@ -59,6 +59,7 @@ sealed interface Screen {
     ) : Screen
     data object Record : Screen
     data object Settings : Screen
+    data object Community : Screen
 }
 
 fun Sample.lapTimeMs(lap: LapView): Int =
