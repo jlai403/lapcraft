@@ -119,7 +119,7 @@ class HttpCommunityApiTest {
         val api = HttpCommunityApi(
             start(
                 """{"laps":[{"id":"l1","lapTimeMs":95842,"trackId":"suzuka",""" +
-                    """"trackLabel":"Suzuka Circuit","carName":"Dallara SF23","driverPsnId":"Skino",""" +
+                    """"trackLabel":"Suzuka Circuit","carName":"Dallara SF23","driverPsnId":"Skino","driverCountry":"GB",""" +
                     """"capturedAt":"2026-12-11T20:00:00.000Z","publishedAt":"2026-12-11T20:00:10.000Z",""" +
                     """"event":null,"hasClip":false}],"next":"fastest~95842~l1"}""",
             ),
@@ -130,6 +130,7 @@ class HttpCommunityApiTest {
         val page = (result as CommunityOutcome.Ok).value
         assertEquals(1, page.laps.size)
         assertEquals("Suzuka Circuit", page.laps[0].trackLabel)
+        assertEquals("GB", page.laps[0].driverCountry)
         assertEquals("fastest~95842~l1", page.next)
         assertEquals("GET", method)
         assertEquals("/v1/community/laps", path)

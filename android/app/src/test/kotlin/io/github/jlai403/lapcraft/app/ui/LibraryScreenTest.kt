@@ -99,7 +99,7 @@ class LibraryScreenTest {
         compose.waitUntil(TIMEOUT) {
             compose.onAllNodesWithText("1:30.000").fetchSemanticsNodes().isNotEmpty()
         }
-        assertEquals(1, compose.onAllNodesWithText("Fastest lap").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("Fastest").fetchSemanticsNodes().size)
         compose.onNodeWithText("+1.500").assertExists()
     }
 
@@ -313,7 +313,7 @@ class LibraryScreenTest {
         compose.waitUntil(TIMEOUT) {
             compose.onAllNodesWithText("1:30.000").fetchSemanticsNodes().isNotEmpty()
         }
-        assertEquals(0, compose.onAllNodesWithText("Fastest lap").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Fastest").fetchSemanticsNodes().size)
     }
 
     @Test

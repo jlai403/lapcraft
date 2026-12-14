@@ -19,11 +19,12 @@ type SeedLap = {
   id: string
   email: string
   driver: string
+  country: string
 }
 
 const LAPS: SeedLap[] = [
-  { dir: 'seed-suzuka-01', id: 'seed-community-01', email: 'seed.one@example.com', driver: 'seed_driver_one' },
-  { dir: 'seed-suzuka-02', id: 'seed-community-02', email: 'seed.two@example.com', driver: 'seed_driver_two' },
+  { dir: 'seed-suzuka-01', id: 'seed-community-01', email: 'seed.one@example.com', driver: 'seed_driver_one', country: 'GB' },
+  { dir: 'seed-suzuka-02', id: 'seed-community-02', email: 'seed.two@example.com', driver: 'seed_driver_two', country: 'JP' },
 ]
 
 const EVENT = {
@@ -140,6 +141,7 @@ async function publish(lap: SeedLap): Promise<void> {
       carCode: record.carCode,
       carName: record.carName,
       driverPsnId: lap.driver,
+      driverCountry: lap.country,
       tyre: null,
       tcs: null,
       brakeBalance: null,

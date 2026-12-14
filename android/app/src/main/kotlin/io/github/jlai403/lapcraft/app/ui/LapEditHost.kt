@@ -181,7 +181,9 @@ fun LapEditHost(
                 publishMessage = null
                 scope.launch {
                     val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) { currentToken }
-                    val outcome = PublishFlow(store, api).publish(lapId) { publishMessage = it }
+                    val outcome = PublishFlow(store, api) { psn ->
+                        psn?.let { profileStore.profile(it)?.countryCode }
+                    }.publish(lapId) { publishMessage = it }
                     publishMessage = outcome.message
                     publishing = false
                     summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }

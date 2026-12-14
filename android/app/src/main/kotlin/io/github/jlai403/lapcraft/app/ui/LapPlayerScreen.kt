@@ -299,7 +299,10 @@ fun LapPlayerScreen(
             publishing = "Publishing…"
             message = null
             val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) { tokens.token() }
-            val outcome = PublishFlow(store, api).publish(lapId) { publishing = it }
+            val profiles = io.github.jlai403.lapcraft.app.profile.DriverProfileStore(context)
+            val outcome = PublishFlow(store, api) { psn ->
+                psn?.let { profiles.profile(it)?.countryCode }
+            }.publish(lapId) { publishing = it }
             if (outcome.published) {
                 publishing = outcome.message
             } else {

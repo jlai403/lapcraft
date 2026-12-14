@@ -51,8 +51,8 @@ Sending a lap to the community so other accounts can see it and compare against 
 _Avoid_: upload, share, sync
 
 **Published lap**:
-A lap stored on the community server, whether it appears in the feed or is reachable only by its link.
-_Avoid_: cloud lap, shared lap
+A lap stored on the community server and shown in the Community feed. It is listed as soon as it is published, and unpublishing deletes it from the server.
+_Avoid_: cloud lap, shared lap, unlisted lap
 
 **Unpublish**:
 Removing a published lap from the server for good. The local lap is untouched and the old link stops working.

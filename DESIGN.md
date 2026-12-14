@@ -148,7 +148,8 @@ Defined in `ui/Components.kt` unless noted.
 | `FramePair` | two full-width 16:9 stills stacked on the sync screen under `START` and `END`, each with its clip time in mono; decoded behind a 70 ms debounce, with `No start` / `…` placeholders |
 | `ProbeGrid` | three columns of probe thumbnails while auto-sync reads, each captioned with its HUD read and clip time, filling in as the reader decodes; tapping one opens the frame pager at that probe |
 | `ProbeViewer` | full-screen pager over all probes: a 720p still decoded on demand, the magnified timer crop the reader scored, `HUD` read, clip time, implied start, score and margin; `n of N` counter and Close, with `‹`/`›` arrows over the frame edges that dim at the ends |
-| `LapCard` | flat feed row, no radius or surface box: leading 32 dp flag column, name and short date, track, hero lap time, car and replay state; tap opens, swipe edits or deletes, long press and custom actions repeat both |
+| `LapCard` | the library's `LapRow` inside swipe actions and a menu: tap opens, swipe edits or deletes, long press offers publish, unpublish, edit and delete |
+| `LapRow` (LapRow.kt) | shared three-line row: 24 dp flag column, driver, right-aligned mono time, `track · car`, status pills and date |
 | Swipe actions | full-height action background under the card, Gmail-style; horizontal drag clamped to 60% of the card width; Edit pinned left on a right swipe, Delete pinned right on a left swipe; below the 35% threshold the card springs back to zero, and it always returns to the default state; never dismisses the card |
 | `PullToRefreshBox` | library list gesture; the spinner follows the refresh state |
 | `DriverPickerRow` | flag, nickname, PSN with `DR/SR · updated` when cached, Change menu; pass `onOpenLink` to add GT GridStats, `onRemoveProfile` for a per-driver `×` |
@@ -173,24 +174,23 @@ persisted. In track mode the feed has no past-events fold and each row shows its
 - Pull to refresh replaces the refresh button. The spinner follows the gesture and the manual reload only, not the automatic reload after an edit.
 - Event sections: the feed is grouped by event tag. Each current event opens with a header. It shows the event label (`Daily Race A · W47`, `Time Trial · Suzuka`, `World Series · R3`), then `series · Nov 16 – Nov 23 · Gr.4 · Suzuka · 2 laps · Best 1:23.456`. The header is not interactive for current events; the laps follow. Laps with no tag captured this week collect under a `No event` header.
 - Past events: lapsed events (and laps captured before the current ISO week, including untagged ones) collapse into one `Past events · N laps · M events` row below the current sections, where M counts only real events. Tapping expands it into each lapsed event's header and laps; tapping again collapses it. Everything else starts expanded.
-- Card: flat feed row with no surface box or radius. Leading flag column, then the driver name and short date; the track; the 34 sp mono lap time with the `Fastest lap` label or a `+0.412` delta; the car with `Replay` or `Sync pending`. The whole row opens the lap. The event label is not repeated on the card; the section header owns it.
+- Row (`ui/LapRow.kt`, shared with the community tab): three lines, no surface box or radius. Line 1 carries a fixed 24 dp flag column, the driver name, and the 34 sp mono lap time in a right-hand column so times line up down the feed. Line 2 holds `track · car`, with a `Fastest` label or a `+0.412` delta on the right; in track grouping the track is dropped and the line starts with the event label. Line 3 holds status pills on the left and the short date on the right: `Published` in cyan with the groups glyph, `Fetched` in slate with the download glyph and a 3 dp slate rail down the left edge of the row, `Replay` in mint with the clapperboard glyph when the lap has a replay, or `Sync pending` in amber with the same glyph. A private captured lap shows only `Replay`. Rating is not shown on the row. The whole row opens the lap.
 - Rows are separated by a 1 dp full-bleed `Hairline` (#2C3944) divider; there is no divider after the last lap. Row backgrounds stay on `background`, so the feed is one flat surface.
-- Fastest lap is computed per track across every lap, ignores the active filter, and only appears when the track has two or more laps. The other laps on that track show the delta.
-- Every card shows the lap's driver in the hero row: flag and nickname, the PSN when the profile is unknown, or `Driver not set` in muted text.
-- Swipe right opens Edit. Swipe left opens the delete confirmation, and the card springs back. Long press opens a menu with `Publish to community` for a lap that can be published, `Edit lap`, and `Delete lap`; TalkBack custom actions offer the same.
+- Fastest is computed per track across every lap, ignores the active filter, and only appears when the track has two or more laps. The other laps on that track show the delta.
+- Every row shows the lap's driver: flag and nickname, the PSN when the profile is unknown, or `Driver not set` in muted text. The flag comes from the cached profile and falls back to the country stored on the lap, so a fetched lap keeps the flag it had in the feed.
+- Swipe right opens Edit. Swipe left opens the delete confirmation, and the card springs back. Long press opens a menu with `Publish to community` for a lap that can be published, or `Unpublish` with a confirmation for a published lap, then `Edit lap` and `Delete lap`; TalkBack custom actions offer the same.
 - Edit sheet: every field is an `EditRow` with a label, a value, and one or more pills flush to the right edge, matching the driver picker. Track shows the name plus `Rename` (unknown laps open straight in the field), the event row is a text field with cached-event suggestions and a `Refresh events` pill when the cache is empty, the driver row is the shared picker without profile links (each saved friend carries a `×` to remove them), the replay row holds `Add a replay` / `Replace replay` / `Resume sync`, and a data row shows `N MB total` with the replay/pending/telemetry breakdown. Edits commit as you make them; the footer is `Done`.
 - Empty state: `No laps yet`, the Record instruction, and `Go to Record`. A filtered empty list adds `Clear filters`.
 - Developer: Settings → Developer → `Developer tools` exposes maintenance actions such as `Re-encode clip` in the Edit lap sheet. `Preview empty library` renders the empty state over a banner with `Turn off` while the laps stay on disk. Preview builds only.
 
 ### Community
 
-- Signed out: `Community` title, one line `See laps other drivers have published, and share yours.`, and a `Sign in` pill that opens the same email/code dialog as the Account card. No feed, no search field.
-- Signed in: a search field pinned under the title, placeholder `Search track, car, or driver`, debounced, matching track, car, driver PSN and event label. The library's kind tabs sit under it; the track and car pills do not appear here. Sort is `Fastest` or `Newest`, fastest by default.
-- The feed groups rows by event in first-appearance order, current events before lapsed, with a header carrying the label and `best`. Your own published laps never appear.
-- A row is a flat feed row: flag, driver PSN, track, lap time, car, event label when the group header is not enough, and `In your library` once fetched.
-- Tapping a row fetches the telemetry and opens the lap player. The row shows progress while it fetches. A row already in your library opens without a fetch.
-- The header carries `Published · N`, which opens a sheet of your published laps with `Upload replay` when the lap has one, and `Unpublish`. There is no `Copy id` and no fetch-by-id.
-- The feed pages: the first page loads on open and a `Load more` row fetches the next. Search, kind and sort reset the page.
+- Signed out: `Community` title, a groups glyph, one line `See laps other drivers have published, and share yours.`, and a `Sign in` pill that opens the same email/code dialog as the Account card. No feed, no search field.
+- Signed in: a `Browse` / `Yours` segment sits under the title. `Browse` is search-first: a pill search field with a leading search glyph and a clear button when it has text, placeholder `Track, car, or driver`, debounced, matching track, car, driver PSN and event label. The library's kind tabs sit under it. A row under the tabs shows the result count on the left and a `Fastest` or `Newest` pill on the right; fastest by default.
+- The feed groups rows by event in first-appearance order. Each header carries the event label and `N laps · Best M:SS.mmm`. Your own published laps never appear.
+- Rows use the shared `LapRow`: flag from the board row, driver PSN, `track · car`, the time with `Fastest` or a delta inside the group, the publish date, and `Replay` with the clapperboard glyph when the lap has a clip or `In library` once fetched. Tapping a row fetches the telemetry and opens the lap player; the time slot reads `Fetching…` while it fetches. A row already in the library opens without a fetch.
+- Loading shows three skeleton rows. A failed load shows the message and `Retry`. An empty search shows `No laps match that search.` and `Clear search`. The first page loads on open and a `Load more` row fetches the next. Search, kind and sort reset the page.
+- `Yours` lists the account's published laps with the same row, `Published` pill, `Upload replay` when the lap has a replay, and `Unpublish`. It is the only place to manage published laps; there is no `Published · N` sheet, no `Copy id` and no fetch-by-id.
 
 ### Record
 
@@ -301,7 +301,7 @@ The phone records no video and no audio. The foreground telemetry service is the
 | `ui/VectorIcons.kt` / `ui/TransportIcons.kt` / `ui/FilterIcons.kt` | vendored Material Symbols paths: transport controls, funnel and sort |
 | `ui/App.kt` | tab state, safe-area root, bottom navigation |
 | `ui/LibraryScreen.kt` | flat lap feed, compare mode, filters |
-| `ui/CommunityScreen.kt` | community tab: search feed, fetch on tap, published sheet |
+| `ui/CommunityScreen.kt` | community tab: Browse search feed, Yours management list, fetch on tap |
 | `ui/AccountDialog.kt` | shared email-code sign-in and sign-out dialog |
 | `ui/RecordScreen.kt` | telemetry + capture arm |
 | `ui/LapPlayerScreen.kt` | video, sync, charts, map |

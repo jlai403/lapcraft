@@ -17,6 +17,8 @@ import java.io.File
 class PublishFlow(
     private val store: LapStore,
     private val api: CommunityApi,
+    /** The driver's country from the cached GridStats profile, carried on the server row. */
+    private val driverCountryFor: (String?) -> String? = { null },
 ) {
     data class Outcome(
         val message: String,
@@ -26,6 +28,12 @@ class PublishFlow(
 
     suspend fun publish(lapId: LapId, onProgress: (String) -> Unit = {}): Outcome {
         onProgress("Publishing…")
+        val record = store.load(lapId) ?: return Outcome("This lap is no longer on the device.", published = false)
+        if (record.driverCountry == null) {
+            val country = driverCountryFor(record.driverPsnId)?.trim()?.uppercase()?.takeIf { it.length == 2 }
+            if (country != null) store.save(lapId, record.copy(driverCountry = country))
+        }
+
         val result = runCatching { PublishLap(store, api).publish(lapId) }.getOrNull()
             ?: return Outcome("Publishing did not finish.", published = false)
         if (result !is CommunityOutcome.Ok) return Outcome(result.displayMessage, published = false)

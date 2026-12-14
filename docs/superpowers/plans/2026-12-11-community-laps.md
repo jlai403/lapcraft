@@ -63,8 +63,8 @@ main          imports everything
 ## Review Focus
 
 - A lap with no clip publishes, fetches and compares on the Telemetry tab.
-- A lap with an unidentified track publishes unlisted and is refused for listing.
-- A failed check leaves the lap `Stored`, publishable only as `Unlisted`, with the reason shown.
+- A lap with an unidentified track refuses to publish and stays local.
+- A failed check leaves the lap `Stored`, refused on publish with the reason shown.
 - Unpublish deletes the bytes, tombstones the row, and the old link 404s after a re-publish.
 - A lost conditional update returns `conflict` and the app refetches state.
 - A fetched lap shows no publish and no edit action anywhere.
@@ -221,7 +221,7 @@ main          imports everything
 
 **Files:** `app/src/main/kotlin/.../ui/CommunityScreen.kt`, `.../settings/SettingsStore.kt`, `.../ui/CommunityScreen.kt`, `app/src/test/kotlin/.../PublishFlowTest.kt`.
 
-- [x] `Publish` action gated on `LapAction.Publish`; a listed refusal falls back to unlisted and shows the reason.
+- [x] `Publish` action gated on `LapAction.Publish`; a gate refusal shows the reason and leaves the lap local. Unlisted was removed on 2026-12-14.
 - [x] `Unpublish` and local delete are separate actions (`Unpublish` is on the Community screen; delete stays in the row menu).
 - [ ] `Auto publish` setting, off with no default, prompted once after the first manual publish, Owner-driven laps only.
 - [x] Failure copy keyed on the server `code`.
@@ -277,7 +277,7 @@ main          imports everything
 - [x] Filters: `q` matches track, car, driver PSN and event label; `kind` is daily, time-trial or championship; `track` and `car` are exact.
 - [x] Keyset pagination on `(lap_time_ms, id)` or `(published_at, id)` with an opaque cursor bound to its sort.
 - [x] Each row carries id, track, car, driver PSN, lap time, captured and published dates, event fields and whether a clip exists.
-- [x] Tests: own laps excluded, unlisted and deleted rows excluded, each filter, cursor paging under both sorts, refusal on a malformed cursor.
+- [x] Tests: own laps excluded, unpublished and deleted rows excluded, each filter, cursor paging under both sorts, refusal on a malformed cursor.
 
 ### Task 18: The Community tab
 

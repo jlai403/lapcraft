@@ -121,7 +121,6 @@ LapSpan      >= lapTime, from tick deltas
 TrackRef     id + label, id required when listed
 DriverName   raw + normalised key, non-empty
 EventRef     id or manual label, optional
-Visibility   Unlisted | Listed
 LapState     Draft | Stored | Published | Deleted
 TelemetryRef key, sha256, bytes, sampleCount, spanMs
 CheckVerdict Ok | Flagged(code, detail)
@@ -129,19 +128,18 @@ CheckVerdict Ok | Flagged(code, detail)
 
 Invariants:
 
-1. `Listed` requires a non-empty track id, an assigned driver, and `CheckVerdict.Ok`.
+1. `Published` requires a non-empty track id, an assigned driver, and `CheckVerdict.Ok`.
 2. `Published` requires a stored telemetry reference.
 3. A published lap's telemetry is immutable. Metadata stays editable.
-4. Editing metadata re-runs the listing gate and demotes `Listed` to `Unlisted` if it fails.
+4. Publishing is listed. There is no hidden state on the server: a lap that fails the gate is refused and stays local with its stored telemetry.
 5. `Deleted` is terminal. A later publish mints a new identity.
 
 Transitions return `Result<Lap, Refusal>`:
 
 ```
 Draft       --store-->          Stored
-Stored      --publish-->        Published (listed | unlisted)
-Published   --setVisibility-->  Published (listed <-> unlisted)
-Published   --updateFacts-->    Published, demoted to Unlisted if the gate fails
+Stored      --publish-->        Published (refused without track, driver, checked telemetry)
+Published   --updateFacts-->    Published
 Published   --delete-->         Deleted
 Draft/Stored --expire 24h-->    Deleted
 ```
@@ -161,7 +159,7 @@ Pure, in `domain/community/validate.ts`: bytes plus `Policy` in, `CheckVerdict` 
 
 Steps 6 and 7 are the strong ones: a forger has to fake speed and position consistently, and match a real circuit length.
 
-A lap that fails still reaches `Stored`, publishes as `Unlisted`, and carries the verdict for the app to explain.
+A lap that fails still reaches `Stored` and carries the verdict for the app to explain. Publishing refuses a flagged lap with that reason, and the lap stays local.
 
 ### Upload normalisation
 
@@ -238,7 +236,6 @@ create table laps (
   id               text primary key,           -- client ULID
   owner_id         text not null references user(id) on delete cascade,
   state            text not null,              -- draft | stored | published | deleted
-  visibility       text not null,              -- unlisted | listed
   checked          text not null default 'pending',  -- pending | ok | flagged
   check_note       text,
 
@@ -251,6 +248,7 @@ create table laps (
   car_name         text not null,
   driver_psn       text not null,
   driver_psn_key   text not null,
+  driver_country   text,                       -- ISO 3166 alpha-2, self-declared
   captured_at      text not null,
   tyre             text,
   tcs              integer,
@@ -351,8 +349,7 @@ A clip is uploaded after the lap is published, in 8 MiB parts through the Worker
 | POST | `/v1/laps/{id}/clip` | begin a multipart clip upload |
 | PUT | `/v1/laps/{id}/clip/parts/{n}` | one part, 8 MiB, retried on its own |
 | POST | `/v1/laps/{id}/clip/complete` | assemble, check the container, attach |
-| POST | `/v1/laps/{id}/publish` | `{visibility}` |
-| POST | `/v1/laps/{id}/visibility` | listed <-> unlisted |
+| POST | `/v1/laps/{id}/publish` | publish listed; refused without track, driver, or checked telemetry |
 | DELETE | `/v1/laps/{id}` | unpublish, or clean up a draft |
 | GET | `/v1/laps/{id}` | metadata |
 | GET | `/v1/laps/{id}/telemetry` | bytes, ETag, immutable |
@@ -378,7 +375,7 @@ Keyset on `(lap_time_ms, id)` for the board, `(published_at, id)` for an account
 GET /v1/community/laps?q=&kind=&track=&car=&sort=fastest|newest&cursor=
 ```
 
-`q` matches the track label, car name, driver PSN and event label, case-insensitively. `kind` is `daily`, `time-trial`, `championship` or absent. `track` and `car` are exact. The caller's own laps, unlisted laps, deleted laps and rows without telemetry are excluded.
+`q` matches the track label, car name, driver PSN and event label, case-insensitively. `kind` is `daily`, `time-trial`, `championship` or absent. `track` and `car` are exact. The caller's own laps, unpublished laps, deleted laps and rows without telemetry are excluded.
 
 ```ts
 type BoardPage = {
@@ -389,7 +386,8 @@ type BoardPage = {
     trackLabel: string
     carName: string
     driverPsnId: string | null
-    capturedAt: string
+    driverCountry: string | null
+    createdAt: string
     publishedAt: string | null
     event: { id: string; kind: 'daily' | 'time-trial' | 'championship'; label: string; startMs: number | null; endMs: number | null } | null
     hasClip: boolean

@@ -73,10 +73,12 @@ class CommunityScreenTest {
         }
 
         compose.waitUntil(TIMEOUT) {
-            compose.onAllNodesWithText("Suzuka Circuit").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("community-lap-lap-1").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("community-published").assertExists()
+        compose.onNodeWithText("Browse").assertExists()
+        compose.onNodeWithText("Yours").assertExists()
         compose.onNodeWithTag("community-search").assertExists()
+        compose.onNodeWithText("Replay").assertExists()
     }
 
     @Test
@@ -185,7 +187,7 @@ class CommunityScreenTest {
             capturedAt = "2026-12-11T20:00:00.000Z",
             publishedAt = "2026-12-11T20:00:10.000Z",
             event = null,
-            hasClip = false,
+            hasClip = true,
         )
 
         private fun record(id: String) = LapRecord(
