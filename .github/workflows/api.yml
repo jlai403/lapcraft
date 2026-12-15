@@ -11,13 +11,14 @@ on:
       - 'api/**'
       - '.github/workflows/api.yml'
   workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Commit to deploy to production'
+        required: true
+        type: string
 
 permissions:
   contents: read
-
-concurrency:
-  group: api-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   verify:
@@ -51,3 +52,75 @@ jobs:
 
       - name: Tests
         run: bun run test
+
+  deploy-preview:
+    name: api-deploy-preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: api
+    concurrency:
+      group: api-deploy-preview
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: api
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Migrate preview D1
+        run: bunx wrangler d1 migrations apply lapcraft-preview --remote --env preview
+
+      - name: Deploy preview Worker
+        run: bunx wrangler deploy --env preview
+
+      - name: Check preview health
+        run: curl -fsS --retry 5 --retry-delay 3 --retry-all-errors https://preview.api.lapcraft.jlai.ca/v1/health
+
+  deploy-production:
+    name: api-deploy-production
+    if: github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: api
+    concurrency:
+      group: api-deploy-production
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: api
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Migrate production D1
+        run: bunx wrangler d1 migrations apply lapcraft --remote
+
+      - name: Deploy production Worker
+        run: bunx wrangler deploy
+
+      - name: Check production health
+        run: curl -fsS --retry 5 --retry-delay 3 --retry-all-errors https://api.lapcraft.jlai.ca/v1/health
