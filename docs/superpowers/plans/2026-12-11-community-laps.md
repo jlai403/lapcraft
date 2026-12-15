@@ -189,7 +189,7 @@ main          imports everything
 
 **Files:** `.github/workflows/api.yml`, `site/wrangler.jsonc`, `api/wrangler.jsonc`.
 
-- [ ] `lapcraft-api` on `api.lapcraft.jlai.ca`, `workers_dev: false`; staging at `api-staging.lapcraft.jlai.ca` with passkeys off.
+- [ ] `lapcraft-api` on `api.lapcraft.jlai.ca`, `workers_dev: false`; preview at `preview.api.lapcraft.jlai.ca` with passkeys off.
 - [ ] D1 and R2 for prod and staging; GitHub environment `api` with its own scoped Cloudflare token and secrets.
 - [ ] Merge to main deploys staging; production is `workflow_dispatch` taking a sha; migrations run before the code deploy.
 - [ ] CI rejects destructive SQL unless the migration opts in with an explicit marker.

@@ -16,7 +16,7 @@
     "OTP_DELIVERY": "resend"
   },
   // Replace both database_id values with the ids from `wrangler d1 create lapcraft`
-  // and `wrangler d1 create lapcraft-staging` before the first deploy.
+  // and `wrangler d1 create lapcraft-preview` before the first deploy.
   "d1_databases": [
     {
       "binding": "DB",
@@ -38,26 +38,26 @@
     }
   ],
   "env": {
-    "staging": {
-      "name": "lapcraft-api-staging",
+    "preview": {
+      "name": "lapcraft-api-preview",
       "vars": {
-        "ENVIRONMENT": "staging",
+        "ENVIRONMENT": "preview",
         "PASSKEYS_ENABLED": "false",
-        "BETTER_AUTH_URL": "https://api-staging.lapcraft.jlai.ca",
+        "BETTER_AUTH_URL": "https://preview.api.lapcraft.jlai.ca",
         "AUTH_TRUSTED_ORIGINS": "https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca",
         "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
         "OTP_DELIVERY": "resend"
       },
       "routes": [
         {
-          "pattern": "api-staging.lapcraft.jlai.ca",
+          "pattern": "preview.api.lapcraft.jlai.ca",
           "custom_domain": true
         }
       ],
       "d1_databases": [
         {
           "binding": "DB",
-          "database_name": "lapcraft-staging",
+          "database_name": "lapcraft-preview",
           "database_id": "00000000-0000-0000-0000-00000000a002",
           "migrations_dir": "src/persistence/d1/migrations"
         }
@@ -65,7 +65,7 @@
       "r2_buckets": [
         {
           "binding": "OBJECTS",
-          "bucket_name": "lapcraft-objects-staging"
+          "bucket_name": "lapcraft-objects-preview"
         }
       ]
     }
