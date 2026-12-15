@@ -65,7 +65,7 @@ fun App(
             context = context,
             settings = settings,
             signedIn = { tokens.token() != null },
-            api = { HttpCommunityApi(settings.communityApiUrl) { tokens.token() } },
+            api = { HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() } },
         )
     }
 
