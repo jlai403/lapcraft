@@ -180,7 +180,7 @@ fun LapEditHost(
                 publishing = true
                 publishMessage = null
                 scope.launch {
-                    val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) { currentToken }
+                    val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { currentToken }
                     val outcome = PublishFlow(store, api) { psn ->
                         psn?.let { profileStore.profile(it)?.countryCode }
                     }.publish(lapId) { publishMessage = it }

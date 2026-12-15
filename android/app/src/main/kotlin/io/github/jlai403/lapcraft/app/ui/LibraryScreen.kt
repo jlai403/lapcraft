@@ -244,7 +244,7 @@ fun LibraryScreen(
         scope.launch {
             publishing = "Publishing…"
             message = null
-            val api = HttpCommunityApi(settings.communityApiUrl) { tokens.token() }
+            val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
             val outcome = PublishFlow(store, api) { psn ->
                 psn?.let { profileStore.profile(it)?.countryCode }
             }.publish(lap.lapId) { publishing = it }
@@ -270,7 +270,7 @@ fun LibraryScreen(
             return
         }
         scope.launch {
-            val api = HttpCommunityApi(settings.communityApiUrl) { tokens.token() }
+            val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
             when (val result = api.unpublish(published.id)) {
                 is CommunityOutcome.Ok -> {
                     store.markPublished(lap.lapId, null)

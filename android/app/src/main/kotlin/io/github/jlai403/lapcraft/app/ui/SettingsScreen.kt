@@ -82,8 +82,8 @@ fun SettingsScreen(
     val resolvedLookup: suspend (String) -> DriverProfile =
         lookupProfile ?: { GridStatsProfileClient { io.github.jlai403.lapcraft.app.profile.DriverProfileStore(context).apiKey }.fetch(it) }
     val tokens = remember { AccountTokenStore(context) }
-    val api = accountApi ?: remember(settings.communityApiUrl) {
-        HttpCommunityApi(settings.communityApiUrl) { tokens.token() }
+    val api = accountApi ?: remember {
+        HttpCommunityApi(BuildConfig.COMMUNITY_API_URL) { tokens.token() }
     }
 
     var token by remember { mutableStateOf(tokens.token()) }
@@ -188,7 +188,6 @@ fun SettingsScreen(
     var chartWindowSeconds by remember { mutableStateOf(settings.chartWindowSeconds) }
     var chartWindowMenu by remember { mutableStateOf(false) }
     var previewEmpty by remember { mutableStateOf(settings.previewEmptyLibrary) }
-    var communityUrlDialog by remember { mutableStateOf(false) }
     var developerTools by remember { mutableStateOf(settings.developerTools) }
     var eventTags by remember { mutableStateOf(settings.eventTags) }
     var openEditAfterCapture by remember { mutableStateOf(settings.openEditAfterCapture) }
@@ -428,13 +427,6 @@ fun SettingsScreen(
                     developerTools = it
                     settings.developerTools = it
                 }
-                SettingRow(
-                    label = "Community server",
-                    supporting = "Point the app at a local or staging API.",
-                    value = settings.communityApiUrl.removePrefix("https://").removePrefix("http://"),
-                    onClick = { communityUrlDialog = true },
-                    modifier = Modifier.testTag("dev-community-server"),
-                )
                 SettingToggleRow(
                     label = "Preview empty library",
                     supporting = "Shows the empty state while your laps stay saved.",
@@ -544,35 +536,6 @@ fun SettingsScreen(
                 token = newToken
             },
             onSignedOut = { signOut() },
-        )
-    }
-
-    if (communityUrlDialog) {
-        var draft by remember { mutableStateOf(settings.communityApiUrl) }
-        AlertDialog(
-            onDismissRequest = { communityUrlDialog = false },
-            title = { Text("Community server") },
-            text = {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    label = { Text("API address") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = draft.startsWith("http"),
-                    onClick = {
-                        settings.communityApiUrl = draft.trim()
-                        communityUrlDialog = false
-                    },
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { communityUrlDialog = false }) { Text("Cancel") }
-            },
         )
     }
 

@@ -60,7 +60,6 @@ android {
         buildConfigField("String", "UPDATE_CHANNEL", "\"preview\"")
         buildConfigField("String", "POSTHOG_KEY", "\"${providers.environmentVariable("PUBLIC_POSTHOG_KEY").orNull.orEmpty()}\"")
         buildConfigField("String", "POSTHOG_HOST", "\"${providers.environmentVariable("PUBLIC_POSTHOG_HOST").orNull ?: "https://us.i.posthog.com"}\"")
-        buildConfigField("String", "COMMUNITY_API_URL", "\"https://api.lapcraft.jlai.ca\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -93,17 +92,19 @@ android {
             // with an amber DEBUG icon and label.
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            buildConfigField("String", "COMMUNITY_API_URL", "\"http://192.168.20.104:8787\"")
+            buildConfigField("String", "COMMUNITY_API_URL", "\"https://debug.api.lapcraft.jlai.ca\"")
         }
         create("stable") {
             isDebuggable = false
             signingConfig = signingConfigs.findByName("release")
             buildConfigField("String", "UPDATE_CHANNEL", "\"stable\"")
+            buildConfigField("String", "COMMUNITY_API_URL", "\"https://api.lapcraft.jlai.ca\"")
         }
         create("preview") {
             isDebuggable = false
             applicationIdSuffix = ".preview"
             signingConfig = signingConfigs.findByName("release")
+            buildConfigField("String", "COMMUNITY_API_URL", "\"https://preview.api.lapcraft.jlai.ca\"")
         }
     }
 

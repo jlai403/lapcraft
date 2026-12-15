@@ -298,7 +298,7 @@ fun LapPlayerScreen(
         scope.launch {
             publishing = "Publishing…"
             message = null
-            val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) { tokens.token() }
+            val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
             val profiles = io.github.jlai403.lapcraft.app.profile.DriverProfileStore(context)
             val outcome = PublishFlow(store, api) { psn ->
                 psn?.let { profiles.profile(it)?.countryCode }
@@ -676,7 +676,7 @@ fun LapPlayerScreen(
                             downloading = true
                             downloadMessage = null
                             scope.launch {
-                                val api = HttpCommunityApi(SettingsStore(context).communityApiUrl) {
+                                val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) {
                                     AccountTokenStore(context).token()
                                 }
                                 when (val result = FetchClip(store, api).fetch(lapId)) {

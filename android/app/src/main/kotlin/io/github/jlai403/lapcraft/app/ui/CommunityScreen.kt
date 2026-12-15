@@ -74,8 +74,8 @@ fun CommunityScreen(
     val scope = rememberCoroutineScope()
 
     var token by remember { mutableStateOf(tokens.token()) }
-    val defaultApi = remember(settings.communityApiUrl, token) {
-        HttpCommunityApi(settings.communityApiUrl) { token }
+    val defaultApi = remember(token) {
+        HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { token }
     }
     val api = accountApi ?: defaultApi
     val authenticated = signedIn ?: (token != null)

@@ -136,10 +136,6 @@ class SettingsStore(context: Context) {
         get() = prefs.getString(KEY_ACCOUNT_EMAIL, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_ACCOUNT_EMAIL, value).apply()
 
-    var communityApiUrl: String
-        get() = prefs.getString(KEY_COMMUNITY_API_URL, BuildConfig.COMMUNITY_API_URL).orEmpty()
-        set(value) = prefs.edit().putString(KEY_COMMUNITY_API_URL, value.trim()).apply()
-
     /** Follows the account when signed in. Device-local, never itself synced. */
     var syncSettings: Boolean
         get() = prefs.getBoolean(KEY_SYNC_SETTINGS, true)
@@ -190,7 +186,6 @@ class SettingsStore(context: Context) {
         const val KEY_CURRENT_TCS = "current_tcs"
         const val KEY_CURRENT_BRAKE_BALANCE = "current_brake_balance"
         const val KEY_ACCOUNT_EMAIL = "account_email"
-        const val KEY_COMMUNITY_API_URL = "community_api_url"
         const val KEY_SYNC_SETTINGS = "sync_settings"
     }
 }
