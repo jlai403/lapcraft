@@ -11,11 +11,13 @@ export default defineConfig({
       wrangler: { configPath: './wrangler.jsonc' },
       miniflare: {
         bindings: {
-          ENVIRONMENT: 'staging',
+          ENVIRONMENT: 'development',
           PASSKEYS_ENABLED: 'false',
           BETTER_AUTH_SECRET: 'test-secret-long-enough-for-better-auth-32',
           BETTER_AUTH_URL: 'http://localhost:8787',
+          AUTH_TRUSTED_ORIGINS: 'https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca,http://localhost:4321',
           AUTH_FROM_EMAIL: 'sign-in@lapcraft.jlai.ca',
+          OTP_DELIVERY: 'log',
           TEST_MIGRATIONS: migrations,
           TEST_LAP_B64: lapBase64,
         },

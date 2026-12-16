@@ -5,20 +5,27 @@ export type OtpMessage = {
   otp: string
 }
 
-type Bindings = Pick<Env['Bindings'], 'ENVIRONMENT' | 'RESEND_API_KEY' | 'AUTH_FROM_EMAIL'>
+type OtpBindings = Pick<Env['Bindings'], 'OTP_DELIVERY' | 'RESEND_API_KEY' | 'AUTH_FROM_EMAIL'>
 
-/**
- * Sends the sign-in code through Resend. With no key, staging and local runs log it
- * instead, so the flow is usable before email is configured. Production fails loudly:
- * a missing key must never silently drop a sign-in.
- */
-export function createOtpSender(bindings: Bindings): (message: OtpMessage) => Promise<void> {
+export type OtpDelivery =
+  | { kind: 'log' }
+  | { kind: 'resend'; apiKey: string; from: string }
+
+export function resolveOtpDelivery(bindings: OtpBindings): OtpDelivery {
+  if (bindings.OTP_DELIVERY === 'log') return { kind: 'log' }
+  if (bindings.OTP_DELIVERY !== 'resend') {
+    throw new Error(`Unknown OTP_DELIVERY: ${String(bindings.OTP_DELIVERY)}`)
+  }
+  const apiKey = bindings.RESEND_API_KEY
+  if (apiKey === undefined || apiKey.length === 0) {
+    throw new Error('RESEND_API_KEY is required when OTP_DELIVERY=resend')
+  }
+  return { kind: 'resend', apiKey, from: bindings.AUTH_FROM_EMAIL }
+}
+
+export function createOtpSender(delivery: OtpDelivery): (message: OtpMessage) => Promise<void> {
   return async ({ email, otp }) => {
-    const key = bindings.RESEND_API_KEY
-    if (key === undefined) {
-      if (bindings.ENVIRONMENT === 'production') {
-        throw new Error('RESEND_API_KEY is not set')
-      }
+    if (delivery.kind === 'log') {
       console.log(`[otp] ${email} ${otp}`)
       return
     }
@@ -26,11 +33,11 @@ export function createOtpSender(bindings: Bindings): (message: OtpMessage) => Pr
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${key}`,
+        Authorization: `Bearer ${delivery.apiKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        from: bindings.AUTH_FROM_EMAIL,
+        from: delivery.from,
         to: email,
         subject: 'Your LapCraft sign in code',
         text: [

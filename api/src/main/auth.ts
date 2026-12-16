@@ -3,13 +3,65 @@ import { bearer } from 'better-auth/plugins/bearer'
 import { emailOTP } from 'better-auth/plugins/email-otp'
 import { passkey } from '@better-auth/passkey'
 import type { Env } from '../config/env'
-import { createOtpSender, type OtpMessage } from '../persistence/resend/email'
+import {
+  createOtpSender,
+  resolveOtpDelivery,
+  type OtpDelivery,
+  type OtpMessage,
+} from '../persistence/resend/email'
 
-const SITE_ORIGINS = ['https://lapcraft.jlai.ca', 'https://app.lapcraft.jlai.ca']
+type AuthBindings = Pick<
+  Env['Bindings'],
+  | 'BETTER_AUTH_SECRET'
+  | 'BETTER_AUTH_URL'
+  | 'AUTH_TRUSTED_ORIGINS'
+  | 'PASSKEYS_ENABLED'
+  | 'OTP_DELIVERY'
+  | 'RESEND_API_KEY'
+  | 'AUTH_FROM_EMAIL'
+>
 
-/** The web app runs on localhost in development; staging and production do not. */
-export function trustedOrigins(environment: Env['Bindings']['ENVIRONMENT']): string[] {
-  return environment === 'production' ? [...SITE_ORIGINS] : [...SITE_ORIGINS, 'http://localhost:4321']
+export type AuthConfig = {
+  secret: string
+  baseURL: string
+  passkeys: boolean
+  trustedOrigins: string[]
+  otp: OtpDelivery
+}
+
+export function parseTrustedOrigins(raw: string): string[] {
+  const origins = raw
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0)
+  if (origins.length === 0) {
+    throw new Error('AUTH_TRUSTED_ORIGINS must list at least one origin')
+  }
+  for (const origin of origins) {
+    let url: URL
+    try {
+      url = new URL(origin)
+    } catch {
+      throw new Error(`AUTH_TRUSTED_ORIGINS contains an invalid origin: ${origin}`)
+    }
+    if (url.origin !== origin) {
+      throw new Error(`AUTH_TRUSTED_ORIGINS contains a non-origin value: ${origin}`)
+    }
+  }
+  return origins
+}
+
+export function resolveAuthConfig(bindings: AuthBindings): AuthConfig {
+  if (bindings.BETTER_AUTH_SECRET.length < 32) {
+    throw new Error('BETTER_AUTH_SECRET must be at least 32 characters')
+  }
+  return {
+    secret: bindings.BETTER_AUTH_SECRET,
+    baseURL: bindings.BETTER_AUTH_URL,
+    passkeys: bindings.PASSKEYS_ENABLED === 'true',
+    trustedOrigins: parseTrustedOrigins(bindings.AUTH_TRUSTED_ORIGINS),
+    otp: resolveOtpDelivery(bindings),
+  }
 }
 
 type Options = {
@@ -62,7 +114,7 @@ export function authOptions(options: Options): BetterAuthOptions {
         sendVerificationOTP: async ({ email, otp }) => options.sendOtp({ email, otp }),
       }),
       ...(options.passkeys
-        ? [passkey({ rpID: 'lapcraft.jlai.ca', rpName: 'LapCraft', origin: SITE_ORIGINS })]
+        ? [passkey({ rpID: 'lapcraft.jlai.ca', rpName: 'LapCraft', origin: options.trustedOrigins })]
         : []),
     ],
   }
@@ -71,19 +123,16 @@ export function authOptions(options: Options): BetterAuthOptions {
 /** A fresh instance per request: bindings only exist inside one. */
 export function createAuth(
   bindings: Env['Bindings'],
-  sendOtp: (message: OtpMessage) => Promise<void> = createOtpSender(bindings),
+  sendOtp?: (message: OtpMessage) => Promise<void>,
 ) {
-  if (bindings.ENVIRONMENT === 'production' && bindings.BETTER_AUTH_SECRET.length < 32) {
-    throw new Error('BETTER_AUTH_SECRET must be at least 32 characters in production')
-  }
-
+  const config = resolveAuthConfig(bindings)
   return betterAuth({
     ...authOptions({
-      secret: bindings.BETTER_AUTH_SECRET,
-      baseURL: bindings.BETTER_AUTH_URL,
-      passkeys: bindings.PASSKEYS_ENABLED === 'true',
-      trustedOrigins: trustedOrigins(bindings.ENVIRONMENT),
-      sendOtp,
+      secret: config.secret,
+      baseURL: config.baseURL,
+      passkeys: config.passkeys,
+      trustedOrigins: config.trustedOrigins,
+      sendOtp: sendOtp ?? createOtpSender(config.otp),
     }),
     database: bindings.DB,
   })

@@ -11,7 +11,9 @@
     "ENVIRONMENT": "production",
     "PASSKEYS_ENABLED": "true",
     "BETTER_AUTH_URL": "https://api.lapcraft.jlai.ca",
-    "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca"
+    "AUTH_TRUSTED_ORIGINS": "https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca",
+    "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
+    "OTP_DELIVERY": "resend"
   },
   // Replace both database_id values with the ids from `wrangler d1 create lapcraft`
   // and `wrangler d1 create lapcraft-staging` before the first deploy.
@@ -42,7 +44,9 @@
         "ENVIRONMENT": "staging",
         "PASSKEYS_ENABLED": "false",
         "BETTER_AUTH_URL": "https://api-staging.lapcraft.jlai.ca",
-        "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca"
+        "AUTH_TRUSTED_ORIGINS": "https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca",
+        "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
+        "OTP_DELIVERY": "resend"
       },
       "routes": [
         {
