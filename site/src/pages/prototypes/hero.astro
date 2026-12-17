@@ -13,7 +13,6 @@ const speedArea = speedAreaPath(960, 120)
   <meta name="robots" content="noindex, nofollow" />
 
   <div class="proto-stage">
-    <!-- Variant 1: Live -->
     <section class="proto-variant" data-variant="live" data-active>
       <div class="wrap hero-grid">
         <div>
@@ -51,7 +50,6 @@ const speedArea = speedAreaPath(960, 120)
       </div>
     </section>
 
-    <!-- Variant 2: One clock -->
     <section class="proto-variant" data-variant="oneclock" hidden>
       <div class="wrap">
         <div class="oc-grid">
@@ -83,7 +81,6 @@ const speedArea = speedAreaPath(960, 120)
       </div>
     </section>
 
-    <!-- Variant 3: Editorial -->
     <section class="proto-variant" data-variant="editorial" hidden>
       <div class="wrap ed-wrap">
         <svg class="ed-trace" viewBox="0 0 960 120" preserveAspectRatio="none" aria-hidden="true">
@@ -121,7 +118,6 @@ const speedArea = speedAreaPath(960, 120)
     </section>
   </div>
 
-  <!-- Context: the section that follows the hero on the real page -->
   <section class="alt" id="one-clock">
     <div class="wrap">
       <div class="head">
@@ -132,7 +128,6 @@ const speedArea = speedAreaPath(960, 120)
     </div>
   </section>
 
-  <!-- Picker (verbatim from PICKER.md) -->
   <nav class="proto-picker" aria-label="Prototype variants">
     <span class="proto-picker-highlight" aria-hidden="true"></span>
     <button class="proto-picker-item" data-variant="live" data-active aria-current="true">Live</button>
@@ -207,7 +202,6 @@ const speedArea = speedAreaPath(960, 120)
         }
       });
 
-      // first paint
       requestAnimationFrame(function () {
         activate('live');
         requestAnimationFrame(function () {
@@ -218,10 +212,8 @@ const speedArea = speedAreaPath(960, 120)
   </script>
 
   <style>
-    /* Prototype page chrome */
     .proto-stage { position: relative; }
 
-    /* Variant 1: Live */
     .stage-live { display: grid; place-items: center; gap: 16px; }
     .live-phone {
       position: relative;
@@ -257,7 +249,6 @@ const speedArea = speedAreaPath(960, 120)
     .live-val-sm { font-size: 1.2rem; }
     .live-caption { color: var(--subtext); font-size: 0.9rem; margin: 0; }
 
-    /* Variant 2: One clock */
     .oc-grid { display: grid; grid-template-columns: 1fr 1.1fr; gap: 48px; align-items: center; }
     .oc-window { margin-top: 0; }
     .oc-panel { position: relative; padding: 16px; }
@@ -281,7 +272,6 @@ const speedArea = speedAreaPath(960, 120)
       .oc-grid { grid-template-columns: 1fr; }
     }
 
-    /* Variant 3: Editorial */
     .ed-wrap { position: relative; padding-top: 40px; padding-bottom: 40px; overflow: hidden; }
     .ed-trace {
       position: absolute;
@@ -312,7 +302,6 @@ const speedArea = speedAreaPath(960, 120)
       .ed-row { grid-template-columns: 1fr; gap: 16px; }
     }
 
-    /* Picker (verbatim from PICKER.md) */
     .proto-picker {
       position: fixed;
       bottom: 24px;

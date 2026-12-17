@@ -1,9 +1,7 @@
 name: Metrics
 
 on:
-  # GitHub cron is UTC only. Alberta is MST (UTC-7) or MDT (UTC-6), so midnight
-  # is 07:00 or 06:00 UTC; both are scheduled and the clock step keeps the one
-  # that is local midnight.
+  # GitHub cron is UTC only; schedule both local-midnight UTC times and keep the local one.
   schedule:
     - cron: '0 6,7 * * *'
   workflow_dispatch:
@@ -28,9 +26,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # The script is copied out of the main checkout and every later step runs
-      # /tmp/rdl.sh. Nothing from the metrics branch is ever executed: that
-      # branch is unprotected and holds data only.
       - name: Fetch today's counts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -53,8 +48,6 @@ jobs:
           git -C /tmp/mw config user.name 'github-actions[bot]'
           git -C /tmp/mw config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-      # Runs at local midnight, or later if that fire was delayed, skipped, or
-      # this is the first run. The other fire exits here in seconds.
       - name: Is it midnight in Alberta?
         id: clock
         run: |

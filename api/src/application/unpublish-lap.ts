@@ -5,11 +5,6 @@ import type { Refusal } from '../domain/refusal'
 import { isoNow, ownedLap, save } from './load'
 import type { Deps } from './ports'
 
-/**
- * Three steps, ordered so a failure leaves a recoverable row: mark it deleted, remove
- * the bytes, then clear the personal data. A row left with a telemetry key is the sweep's
- * work item, not a leak.
- */
 export async function unpublishLap(
   deps: Deps,
   command: { accountId: AccountId; lapId: string },

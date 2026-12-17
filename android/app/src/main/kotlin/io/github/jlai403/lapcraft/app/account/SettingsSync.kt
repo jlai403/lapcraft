@@ -24,14 +24,6 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/**
- * Preferences that follow the account. Device addresses, consent, developer flags,
- * and API keys are deliberately absent: they are tied to this install or are secret.
- *
- * The first sync adopts the server's values and pushes only local values that differ
- * from the defaults. Later syncs merge three ways: a key changed since the last sync
- * is pushed, every other key adopts the server value.
- */
 class SettingsSync(
     context: Context,
     private val settings: SettingsStore,
@@ -68,10 +60,8 @@ class SettingsSync(
         pushJob?.cancel()
     }
 
-    /** Pulls the account copy and merges it with this device. Online only. */
     suspend fun merge() = mutex.withLock { mergeLocked() }
 
-    /** Pushes only the keys that changed since the last successful sync. */
     internal suspend fun syncNow() = mutex.withLock {
         if (!enabled()) return@withLock
         if (!hasLastSynced()) {
@@ -94,8 +84,6 @@ class SettingsSync(
         val adopted: Map<String, String>
 
         if (first) {
-            // A new device takes the account's values. A local-only key is pushed only
-            // when it differs from the default, so untouched settings stay off the wire.
             adopted = remote
             dirty = local.filter { (key, value) -> key !in remote && value != DEFAULTS[key] }
         } else {
@@ -105,8 +93,6 @@ class SettingsSync(
         }
 
         apply(adopted)
-        // Keep the dirty keys out of lastSynced so a failed push is retried, but
-        // record every other local value so defaults never look like later edits.
         writeLastSynced(snapshot().filterKeys { it !in dirty.keys })
         push(dirty)
     }
@@ -115,7 +101,7 @@ class SettingsSync(
         if (changed.isEmpty()) return
         when (api().putSettings(changed)) {
             is CommunityOutcome.Ok -> writeLastSynced(lastSynced + changed)
-            else -> Unit // Keep lastSynced short so the next merge or change retries.
+            else -> Unit
         }
     }
 
@@ -217,7 +203,6 @@ class SettingsSync(
 
         val CHART_WINDOWS = setOf(2, 3, 5, 10)
 
-        /** Mirrors the defaults in [SettingsStore]; used to keep untouched keys off the wire. */
         val DEFAULTS = mapOf(
             IMPERIAL_UNITS to "false",
             FRAME_RULER_HAPTICS to "true",

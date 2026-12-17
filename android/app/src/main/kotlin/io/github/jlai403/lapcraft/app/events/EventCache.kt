@@ -10,11 +10,9 @@ import java.io.File
 data class EventCacheFile(
     val gridstatsFetchedAtMs: Long = 0,
     val polyphonyFetchedAtMs: Long = 0,
-    // Region folder of the last Polyphony fetch; 0 means an old cache.
     val polyphonyFolder: Int = 0,
     val events: List<CachedEvent> = emptyList(),
 ) {
-    /** Newest of the two feeds: whichever refreshed last owns the "updated" line. */
     val lastFetchedAtMs: Long get() = maxOf(gridstatsFetchedAtMs, polyphonyFetchedAtMs)
 }
 
@@ -54,8 +52,6 @@ class EventCache(private val rootDir: File) {
             when {
                 e.source != "gridstats" -> true
                 e.id in freshIds -> false
-                // Keep an event for a month after it ends, so a lap from an older
-                // week can still be tagged from the picker.
                 e.endMs >= nowMs - EVENT_HISTORY_MS -> true
                 else -> false
             }

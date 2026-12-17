@@ -10,8 +10,7 @@ object Gt7Crypto {
     fun decrypt(datagram: ByteArray): ByteArray? {
         if (datagram.size < 68) return null
 
-        // The XOR constant is selected by the packet format. Try the matching format first,
-        // then the rest: the console may still be answering an earlier heartbeat.
+        // GT7 selects the XOR constant by packet format; try the matching format first since the console may still answer an earlier heartbeat.
         val preferred = Gt7PacketFormat.forSize(datagram.size)
         val candidates = if (preferred == null) {
             Gt7PacketFormat.entries

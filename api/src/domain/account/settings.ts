@@ -1,6 +1,5 @@
 import type { FieldIssue } from '../refusal'
 
-/** Preferences that follow the account. Values are short strings the client encodes. */
 export type AccountSettings = Record<string, string>
 
 export const MAX_SETTING_KEYS = 64
@@ -10,7 +9,6 @@ export const MAX_SETTING_BYTES = 16 * 1024
 
 const KEY = /^[a-z][a-z0-9_.]*$/
 
-/** Every reason a settings map cannot be stored, keyed by the offending field. */
 export function settingsIssues(settings: AccountSettings): FieldIssue[] {
   const entries = Object.entries(settings)
   const issues: FieldIssue[] = []
@@ -30,7 +28,6 @@ export function settingsIssues(settings: AccountSettings): FieldIssue[] {
     bytes += key.length + value.length
   }
 
-  // UTF-8 can use up to three bytes for a UTF-16 code unit; the bound is only a guard.
   if (bytes * 3 > MAX_SETTING_BYTES) {
     issues.push({ field: 'settings', code: 'too_large' })
   }

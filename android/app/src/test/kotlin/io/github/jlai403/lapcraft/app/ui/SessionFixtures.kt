@@ -31,7 +31,6 @@ object SessionFixtures {
         val brakeBalance: Int? = null,
     )
 
-    // Backwards-compatible alias for tests that call SessionFixtures.session(...)
     fun session(
         id: String = "session-1",
         trackLabel: String = "Suzuka",

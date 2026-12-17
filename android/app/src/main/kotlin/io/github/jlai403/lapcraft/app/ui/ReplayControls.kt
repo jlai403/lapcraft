@@ -801,12 +801,6 @@ private val TrimLabelGap = 40.dp
 private val TrimTickSpacing = 8.dp
 private val TrimMarkerInset = 4.dp
 
-/**
- * The whole clip as ticks, edge to edge, with one draggable start marker.
- *
- * The out marker is derived from the lap span and never moves on its own: the clip is always one
- * lap long, so only the start is a decision.
- */
 @Composable
 internal fun TrimStrip(
     durationMs: Long,
@@ -992,10 +986,6 @@ internal fun TrimStrip(
     }
 }
 
-/**
- * The sync screen's only frame control: step one frame, drag the ruler to walk frames, step one
- * frame. The reported frame count is relative to the point where the drag started.
- */
 @Composable
 internal fun RulerRow(
     startMs: Long,

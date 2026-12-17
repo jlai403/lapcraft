@@ -55,11 +55,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-/**
- * The community tab. Signed out it is one card and a sign-in; signed in it has two
- * segments: Browse, a search-first feed of published laps, and Yours, the laps this
- * account has published. A tap on a Browse row fetches and opens the ordinary player.
- */
 @Composable
 fun CommunityScreen(
     onOpenLap: (LapId) -> Unit,
@@ -96,7 +91,6 @@ fun CommunityScreen(
     var uploadingId by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
 
-    /** Which board rows are already on this device, so a row never offers a fetch it does not need. */
     val local = remember(laps) {
         laps.filter { store.hasLap(LapId(it.id)) }.map { it.id }.toSet()
     }
@@ -537,7 +531,6 @@ private val KINDS = listOf(
     KindOption("World Series", EventKind.Championship),
 )
 
-/** First-appearance order, so a page never repeats a header it already showed. */
 private fun groups(laps: List<BoardLap>): List<Pair<String, List<BoardLap>>> {
     val order = mutableListOf<String>()
     val byKey = mutableMapOf<String, MutableList<BoardLap>>()

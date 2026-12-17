@@ -51,11 +51,9 @@ open class LapStore(
 
     fun hasLap(id: LapId): Boolean = File(lapDir(id), "lap.json").isFile
 
-    /** Writes a fetched lap. Returns false when the id is already on this device. */
     fun writeFetched(id: LapId, record: LapRecord, telemetry: ByteArray): Boolean {
         if (hasLap(id)) return false
         val dir = lapDir(id).apply { mkdirs() }
-        // Bytes first: a lap.json without telemetry would look like a real lap.
         AtomicFiles.writeBytes(File(dir, "lap.gt7lap"), telemetry)
         save(id, record.copy(schemaVersion = 3, origin = LapOrigin.Fetched))
         return true

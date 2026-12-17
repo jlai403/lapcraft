@@ -42,8 +42,6 @@ object EventRefresh {
         var polyphonyWritten = false
         var gridStatsWritten = false
 
-        // A forced refresh fills the cache before the toggle is turned on; the
-        // toggle only gates the background refresh.
         if ((force || settings.eventTags) && (force || cache.isPolyphonyStale(now, regionFolder))) {
             try {
                 val url = "https://static.gt7.game.gran-turismo.com/championship/seasons/$regionFolder/active.json"
@@ -95,11 +93,6 @@ object EventRefresh {
         )
     }
 
-    /**
-     * A region change moves the championship to another season id, so auto tags written
-     * against the old folder would otherwise stay lapsed. Rematch them by series, round
-     * and capture time.
-     */
     private fun repairChampionshipTags(context: android.content.Context, events: List<CachedEvent>) {
         if (events.none { it.kind == EventKind.Championship }) return
         val store = lapStore(context)
@@ -119,12 +112,6 @@ object EventRefresh {
         }
     }
 
-    /**
-     * Daily tags snapshot the window at tag time. Older tags carry the feed's
-     * Monday 00:00 UTC start, seven hours before the GT7 roll, so rewrite them.
-     * An auto tag whose lap falls outside the corrected week is dropped.
-     * Returns true when any lap changed.
-     */
     fun repairDailyTags(context: android.content.Context, laps: List<LapSummary>): Boolean {
         val store = lapStore(context)
         var changed = false

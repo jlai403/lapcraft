@@ -58,9 +58,7 @@ jobs:
       - name: E2E tests
         run: bunx playwright test
 
-      # The deploy token must not reach repo-resolved code. Install wrangler from
-      # the registry at the version in package.json and call the global binary,
-      # never the copy `bun install` placed in node_modules.
+      # Install wrangler globally so the deploy token never reaches repo-resolved code.
       - name: Deploy tool
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: npm install --global wrangler@4.166.0

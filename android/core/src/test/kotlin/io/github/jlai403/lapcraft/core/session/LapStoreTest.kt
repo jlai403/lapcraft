@@ -72,7 +72,7 @@ class LapStoreTest {
         File(dir, "source.mp4").writeText("source")
         File(dir, "replay.mp4.tmp").writeText("tmp")
         File(dir, "lap.gt7lap").writeText("telemetry")
-        File(dir, "leadInMs").writeText("") // placeholder, ignored
+        File(dir, "leadInMs").writeText("")
 
         val before = store.load(id)!!
         store.save(id, before.copy(leadInMs = 120))

@@ -8,7 +8,6 @@ export const BOARD_KINDS: readonly BoardKind[] = ['daily', 'time-trial', 'champi
 
 export type BoardCursor = {
   sort: BoardSort
-  /** `lap_time_ms` for fastest, `published_at` for newest. */
   key: string
   id: string
 }
@@ -32,7 +31,6 @@ export type BoardEvent = {
   endMs: number | null
 }
 
-/** A read model. The board never hydrates a `Lap`. */
 export type BoardRow = {
   id: string
   lapTimeMs: number

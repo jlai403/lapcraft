@@ -5,7 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-// Exact seeks re-decode from the previous keyframe, so the wait is deliberately longer than a typical decode.
+// Media3 exact seeks re-decode from the previous keyframe, so the wait is longer than a typical decode.
 internal const val EXACT_FRAME_WAIT_MS = 400L
 
 internal const val SCRUB_EXACT_WAIT_MS = 120L
@@ -27,7 +27,7 @@ internal class ScrubSeeker(
                 while (rendered.tryReceive().isSuccess) Unit
                 seek(target)
                 val shown = withTimeoutOrNull(exactWaitMs) { rendered.receive() }
-                if (shown == null) lastSeeked = null   // no frame landed: allow an identical resubmit to retry
+                if (shown == null) lastSeeked = null
             }
         }
     }

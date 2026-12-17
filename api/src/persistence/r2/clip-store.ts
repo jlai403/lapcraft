@@ -18,7 +18,7 @@ function upload(bucket: R2Bucket, key: string, uploadId: string): ClipUpload {
   }
 }
 
-/** R2 multipart, because a clip is past the zone's single-request limit. */
+/** R2 multipart because a clip exceeds the zone's single-request limit. */
 export function r2ClipStore(bucket: R2Bucket): ClipStore {
   return {
     async begin(key) {

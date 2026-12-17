@@ -29,7 +29,6 @@ async function bodyOf(c: Context<Env>): Promise<{ ok: true; value: unknown } | {
   }
 }
 
-/** The signed-in account: its email, its PSN ID, and the preferences that follow it. */
 export function meRoutes(makeDeps: MakeDeps): Hono<Env> {
   const app = new Hono<Env>()
 

@@ -158,7 +158,6 @@ object TrackProgress {
     ) {
         val total: Double get() = metres.last()
 
-        // A window result further than OFF_PATH_M off the path is kept unless the whole path holds a point at least twice as close, so a self-crossing track cannot capture the car on the other branch.
         fun project(x: Double, z: Double, fromMetres: Double, advance: Double): Double {
             val near = nearest(
                 x = x,

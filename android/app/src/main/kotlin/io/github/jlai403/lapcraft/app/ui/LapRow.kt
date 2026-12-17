@@ -27,11 +27,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.jlai403.lapcraft.app.profile.countryFlagEmoji
 
-/**
- * The one lap row both tabs use. Three lines: who drove it and the time, the track and
- * car, then the status pills and the date. The time sits in a right-hand column so a
- * feed reads as a column of times.
- */
 @Composable
 internal fun LapRowContent(
     driverName: String,

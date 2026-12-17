@@ -62,7 +62,6 @@ create table reports (
   created_at text not null
 );
 
--- Append-only accountability log. No consumers, no replay.
 create table lap_audit (
   id         text primary key,
   lap_id     text not null,

@@ -12,15 +12,12 @@ import { createContainer } from './container'
 export const HEALTH_BODY = { status: 'ok' } as const
 
 export type AppOptions = {
-  /** Tests capture the code instead of sending it. */
   sendOtp?: (message: OtpMessage) => Promise<void>
 }
 
 export function createApp(options: AppOptions = {}) {
   const app = new Hono<Env>()
 
-  // Everything under /v1 is private by default. Adding a route cannot accidentally
-  // expose it; only the paths listed here stay anonymous.
   app.use('/v1/*', (c, next) => {
     if (c.req.path === '/v1/health') return next()
     return requireAccount(createAuth(c.env, options.sendOtp))(c, next)
@@ -37,7 +34,6 @@ export function createApp(options: AppOptions = {}) {
 
   app.on(['GET', 'POST'], '/api/auth/*', (c) => createAuth(c.env, options.sendOtp).handler(c.req.raw))
 
-  // Anything the caller may not see is a 404, so an id never leaks existence.
   app.notFound(() => problem({ code: 'not_found' }))
 
   app.onError((error, c) => {

@@ -88,8 +88,6 @@ class FrameTimelineTest {
 
     @Test
     fun `mid frame aim cannot be defeated by a nominal 60us duration`() {
-        // A frame duration that is 16us short (60.0 reported for a 59.94 stream) must not make
-        // +1 land on the current frame. Because we never use the duration, this holds by construction.
         val t = FrameTimeline.of(cfr(59.94, 120))!!
         val mid = t.midUs(5)
         val next = t.targetUs(mid, 1)!!

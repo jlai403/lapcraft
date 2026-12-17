@@ -32,7 +32,6 @@ data class LapSummary(
     val actions: Set<LapAction> = lapActions(origin, published),
 )
 
-/** What the UI may offer for a lap. A fetched lap is read-only. */
 enum class LapAction { Publish, Unpublish, Edit }
 
 fun lapActions(origin: LapOrigin, published: PublishedRef?): Set<LapAction> {
@@ -75,7 +74,6 @@ fun List<LapSummary>.fastestPerTrack(): Map<String, LapSummary> =
 val LapSummary.trackKey: String
     get() = trackId.ifBlank { trackLabel.trim().lowercase() }
 
-// A reference lap has to run the same track and, when the primary is tagged, the same event.
 fun LapSummary.canCompareWith(primary: LapSummary): Boolean =
     trackKey == primary.trackKey && event?.matchKey == primary.event?.matchKey
 

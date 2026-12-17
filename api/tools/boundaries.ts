@@ -4,13 +4,6 @@ export type Layer = 'main' | 'http' | 'application' | 'domain' | 'persistence' |
 
 const LAYERS: readonly Layer[] = ['main', 'http', 'application', 'domain', 'persistence', 'config']
 
-/**
- * `domain` imports nothing but itself, `application` never sees `persistence`,
- * `persistence` never sees `application`, `http` never sees `persistence`, and
- * `main` wires everything. `config` is a leaf of Worker types and constants, so
- * every layer above the domain may read it; the domain takes its thresholds as
- * arguments instead. Keep this table in step with the architecture record.
- */
 const ALLOWED: Record<Layer, ReadonlySet<Layer>> = {
   domain: new Set<Layer>(['domain']),
   application: new Set<Layer>(['application', 'domain', 'config']),
@@ -21,7 +14,6 @@ const ALLOWED: Record<Layer, ReadonlySet<Layer>> = {
 }
 
 export type SourceFile = {
-  /** Repo-relative POSIX path, for example `api/src/http/problem.ts`. */
   path: string
   source: string
 }
@@ -58,7 +50,6 @@ export function findViolations(files: readonly SourceFile[]): Violation[] {
   const violations: Violation[] = []
 
   for (const file of files) {
-    // Tests may reach into a fake of any layer; they never ship.
     if (file.path.endsWith('.test.ts')) continue
 
     const from = layerOf(file.path)
@@ -66,8 +57,6 @@ export function findViolations(files: readonly SourceFile[]): Violation[] {
 
     for (const specifier of specifiers(file.source)) {
       if (!specifier.startsWith('.')) {
-        // Only pure layers are package-free. `domain` is the one the architecture
-        // says imports nothing outside itself.
         if (from === 'domain') {
           violations.push({ file: file.path, from, to: 'external', specifier })
         }

@@ -25,7 +25,6 @@ const here = path.replace(/\/$/, '') || '/'
   .links a[aria-current='page'] { color: var(--text); }
   .links a[aria-current='page']::after { transform: scaleX(1); }
   @media (max-width: 520px) {
-    /* The brand already links home; the third link needs the space. */
     .links a[href='/'] { display: none; }
   }
 </style>

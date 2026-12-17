@@ -72,21 +72,14 @@ type Options = {
   sendOtp: (message: OtpMessage) => Promise<void>
 }
 
-/**
- * Shared by the Worker and the schema generator, so the migration can never miss a
- * table a plugin needs.
- */
 export function authOptions(options: Options): BetterAuthOptions {
   return {
     appName: 'LapCraft',
     secret: options.secret,
     baseURL: options.baseURL,
     trustedOrigins: options.trustedOrigins,
-    // No passwords. Email OTP on both clients; passkeys are the web default and
-    // arrive on Android later.
     emailAndPassword: { enabled: false },
-    // Per-isolate, so the Cloudflare rules on the API host are the real ceiling.
-    // These stop one client from hammering the OTP endpoints.
+    // Per-isolate; Cloudflare rules on the API host are the real ceiling.
     rateLimit: {
       enabled: true,
       window: 60,
@@ -101,8 +94,7 @@ export function authOptions(options: Options): BetterAuthOptions {
       updateAge: 60 * 60 * 24,
     },
     advanced: {
-      // Cloudflare sets this on every request; without it Better Auth buckets
-      // every client together when it cannot see an address.
+      // Cloudflare sets cf-connecting-ip; Better Auth buckets all clients together without it.
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
     },
     plugins: [
@@ -120,7 +112,7 @@ export function authOptions(options: Options): BetterAuthOptions {
   }
 }
 
-/** A fresh instance per request: bindings only exist inside one. */
+/** Fresh instance per request: bindings only exist inside one. */
 export function createAuth(
   bindings: Env['Bindings'],
   sendOtp?: (message: OtpMessage) => Promise<void>,

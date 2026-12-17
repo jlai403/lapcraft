@@ -2,11 +2,6 @@ import { betterAuth } from 'better-auth'
 import { DatabaseSync } from 'node:sqlite'
 import { authOptions } from './src/main/auth'
 
-/**
- * Schema generation only. `bunx auth@latest generate --config auth.config.ts` reads
- * this, so the options are the same ones the Worker runs. The in-memory database is
- * never connected to anything.
- */
 export const auth = betterAuth({
   ...authOptions({
     secret: 'schema-generation-only-secret-32-characters',

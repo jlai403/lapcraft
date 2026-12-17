@@ -13,7 +13,6 @@ enum class LapOrigin {
     @SerialName("fetched") Fetched,
 }
 
-/** The server identity of a published lap. Cleared on unpublish. */
 @Serializable
 data class PublishedRef(
     val id: String,
@@ -46,5 +45,3 @@ data class LapRecord(
     val origin: LapOrigin = LapOrigin.Captured,
     val published: PublishedRef? = null,
 )
-
-// toLapView() lives in LapView.kt

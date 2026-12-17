@@ -10,14 +10,12 @@ const V1 = 1
 const V2 = 2
 
 type RawSample = {
-  /** Nanoseconds from the header's absolute clock. */
   timeNanos: number
   offset: number
   speed: number
   x: number
   y: number
   z: number
-  /** `currentLapTimeMs`. Zero throughout when the capture did not record it. */
   timer: number
 }
 
@@ -34,14 +32,12 @@ export type TelemetryFacts = {
 }
 
 export type CheckedTelemetry = {
-  /** Samples trimmed to the lap and shifted so the first one starts at zero. */
   normalised: Uint8Array
   facts: TelemetryFacts
   verdict: CheckVerdict
 }
 
 export type CheckInput = {
-  /** Both zero when the client has no boundary ticks; the file's own times are used then. */
   startTickNanos: number
   endTickNanos: number
   lapTimeMs: number
@@ -90,10 +86,6 @@ function parse(bytes: Uint8Array, policy: Policy): Result<Parsed, Refusal> {
   return ok({ rateHz, sampleSize, samples })
 }
 
-/**
- * Checks the bytes the client claims are one lap. Structure failures refuse the upload;
- * a lap that parses but does not add up still stores and carries a flagged verdict.
- */
 export function checkTelemetry(bytes: Uint8Array, input: CheckInput, policy: Policy): Result<CheckedTelemetry, Refusal> {
   const parsed = parse(bytes, policy)
   if (!parsed.ok) return parsed
@@ -109,8 +101,6 @@ export function checkTelemetry(bytes: Uint8Array, input: CheckInput, policy: Pol
   if (!Number.isFinite(spanMs) || spanMs < policy.minLapTimeMs) return bad('bad_length')
   if (spanMs > policy.maxLapTimeMs + policy.spanSlackMs) return bad('too_large')
 
-  // Keep only samples inside the lap. The app stores a two second lead-in, so this
-  // drops the pre-roll and any trailing sample past the line.
   const kept = samples.filter((sample) => {
     const offsetMs = (sample.timeNanos - startNanos) / 1e6
     return offsetMs >= 0 && offsetMs <= spanMs + 1

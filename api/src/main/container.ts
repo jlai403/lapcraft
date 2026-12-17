@@ -7,7 +7,6 @@ import { d1LapRepository } from '../persistence/d1/lap-repository'
 import { r2ClipStore } from '../persistence/r2/clip-store'
 import { r2ObjectStore } from '../persistence/r2/object-store'
 
-/** The only place adapters meet ports. */
 export function createContainer(bindings: Env['Bindings']): Deps {
   return {
     account: d1AccountRepository(bindings.DB),

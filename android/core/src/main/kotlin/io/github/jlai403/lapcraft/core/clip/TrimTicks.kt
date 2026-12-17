@@ -2,12 +2,6 @@ package io.github.jlai403.lapcraft.core.clip
 
 import kotlin.math.roundToLong
 
-/**
- * Geometry for the sync screen's whole-clip trim strip.
- *
- * The strip maps the entire clip onto its width, so the tick interval grows with the clip: a
- * long clip stays legible instead of turning into a solid comb.
- */
 object TrimTicks {
     val INTERVALS_MS = longArrayOf(500, 1_000, 2_000, 5_000, 10_000, 15_000, 30_000, 60_000)
 
@@ -27,15 +21,12 @@ object TrimTicks {
         return (x / widthPx * durationMs).roundToLong().coerceIn(0L, durationMs)
     }
 
-    /** Same frame rounding as [TrimPlan], so a dragged start lands on the frame the clip keeps. */
     fun snapMs(ms: Long, frames: FrameTimeline?): Long =
         frames?.let { (it.frameAt(ms * 1_000) + 500) / 1_000 } ?: ms
 
-    /** Keeps a full lap inside the clip: the start can never pass the point where it stops fitting. */
     fun clampStartMs(ms: Long, spanMs: Long, durationMs: Long): Long =
         ms.coerceIn(0L, (durationMs - spanMs).coerceAtLeast(0L))
 
-    /** Pulls a marker away from the strip's rounded ends so a start at 0 is still visible. */
     fun insetX(x: Float, widthPx: Float, insetPx: Float): Float =
         x.coerceIn(insetPx, (widthPx - insetPx).coerceAtLeast(insetPx))
 }

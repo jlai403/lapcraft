@@ -17,14 +17,6 @@ import io.github.jlai403.lapcraft.BuildConfig
 import io.github.jlai403.lapcraft.R
 import io.github.jlai403.lapcraft.app.MainActivity
 
-/**
- * Mirrors the demo capture script's state into an ongoing notification.
- *
- * The status bar shows the phase icon over every app, so the user can tell that the
- * script is waiting or acting while the phone is in the PlayStation App. The shade
- * carries the words and, while waiting, a countdown to the moment the script gives up.
- * Preview and debug only: this exists for the capture kit, not for users.
- */
 class CaptureStatusService : Service() {
     private lateinit var manager: NotificationManager
     private var runningSince = 0L
@@ -38,9 +30,7 @@ class CaptureStatusService : Service() {
     override fun onCreate() {
         super.onCreate()
         manager = getSystemService(NotificationManager::class.java)
-        // IMPORTANCE_DEFAULT, not LOW: Android hides the status bar icon for silent
-        // channels, and the icon is the whole point. The first post may alert once.
-        // The id is v2 because channel importance cannot be changed after creation.
+        // IMPORTANCE_DEFAULT, not LOW: Android hides the status bar icon for silent channels, and channel importance cannot change after creation (hence v2).
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Capture status", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "Shows what the capture script is doing on this phone"
@@ -56,9 +46,6 @@ class CaptureStatusService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_READY) {
-            // The user tapped "Clip ready". Collapse the shade and acknowledge; the
-            // script checks Choose a lap every three seconds, so the button only has to
-            // get the screen in front and say it was heard.
             ready = true
             Log.i("LapCraft", "capture-ready")
             phaseNow()?.let { manager.notify(NOTIFICATION_ID, notification(it)) }
@@ -66,8 +53,7 @@ class CaptureStatusService : Service() {
         }
         val phase = phaseNow()
         if (phase == null) {
-            // startForegroundService requires a foreground notification even when the
-            // phase cleared between the check and this call.
+            // Android requires a foreground notification even when the phase cleared between the check and startForegroundService.
             startForeground(NOTIFICATION_ID, idleNotification())
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -182,7 +168,6 @@ class CaptureStatusService : Service() {
         private const val NOTIFICATION_ID = 0x1A9
         private const val ACTION_READY = "io.github.jlai403.lapcraft.action.CAPTURE_READY"
 
-        /** Preview and debug only, so stable never carries a capture notification. */
         val enabled: Boolean
             get() = BuildConfig.DEBUG || BuildConfig.APPLICATION_ID.endsWith(".preview")
     }

@@ -3,11 +3,8 @@ import type { Lap } from './lap'
 
 export type LapRepository = {
   findById(id: string): Promise<Lap | null>
-  /** False when the id is already taken. */
   insert(lap: Lap): Promise<boolean>
-  /** Conditional on the state the caller read. False means someone else moved it first. */
   update(lap: Lap, expectedState: string): Promise<boolean>
-  /** Everything this account stores as clips, for the storage cap. */
   sumClipBytes(ownerId: AccountId): Promise<number>
 }
 
@@ -29,7 +26,6 @@ export type ClipUpload = {
   abort(): Promise<void>
 }
 
-/** Multipart clips. A lap clip is far past the zone's request body limit, so it is uploaded in parts. */
 export type ClipStore = {
   begin(key: string): Promise<ClipUpload>
   resume(key: string, uploadId: string): Promise<ClipUpload>

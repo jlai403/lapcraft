@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Overlay a variant banner on the launcher foreground.
-
-    tools/generate-preview-icon.py            # preview: mint banner, LapCraft Preview
-    tools/generate-preview-icon.py debug      # debug: amber banner, LapCraft Debug
-
-Writes app/src/<variant>/res/mipmap-*/ic_launcher_foreground.png from the
-main foregrounds. The adaptive icon XML is inherited, so only the
-foregrounds need regenerating.
-"""
 import sys
 from pathlib import Path
 

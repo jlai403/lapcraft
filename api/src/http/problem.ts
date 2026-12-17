@@ -1,6 +1,5 @@
 import type { Refusal } from '../domain/refusal'
 
-/** A refusal, or the one shape that is never expected. */
 export type Problem = Refusal | { code: 'internal' }
 
 const STATUS: Record<Problem['code'], number> = {
@@ -37,10 +36,6 @@ const TITLE: Record<Problem['code'], string> = {
 
 const TYPE_BASE = 'https://lapcraft.jlai.ca/problems/'
 
-/**
- * Builds an RFC 9457 problem response. The app reads `code` and nothing else, so
- * `detail` never carries anything the caller may not see.
- */
 export function problem(input: Problem): Response {
   const { code } = input
   const body: Record<string, unknown> = {

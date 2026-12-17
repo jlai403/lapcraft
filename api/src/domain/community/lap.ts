@@ -45,7 +45,6 @@ export type Lap = {
   updatedAt: string
 }
 
-/** The client mints the id and owns the facts; the server checks them. */
 export type DraftInput = {
   id: string
   capturedAt: string
@@ -63,7 +62,6 @@ export type DraftInput = {
   event: EventRef | null
 }
 
-/** Metadata a published lap may still edit. Telemetry never changes. */
 export type LapFacts = Pick<DraftInput, 'trackId' | 'trackLabel' | 'carName' | 'driverPsnId' | 'driverCountry' | 'tyre' | 'tcs' | 'brakeBalance'> & {
   event: EventRef | null
 }
@@ -149,7 +147,6 @@ export function draftLap(input: DraftInput, ownerId: AccountId, nowIso: string, 
   })
 }
 
-/** Why a lap may not be published, or null when every gate passes. */
 export function listingRefusal(lap: Lap): Refusal | null {
   if (lap.track.id === '') return { code: 'track_required_for_listing' }
   if (lap.driver === null) return { code: 'driver_required_for_listing' }
@@ -182,7 +179,6 @@ export function publish(lap: Lap, nowIso: string): Result<Lap, Refusal> {
   return ok({ ...lap, state: 'published', publishedAt: nowIso, updatedAt: nowIso })
 }
 
-/** Editing metadata re-runs the listing gate; a listed lap that no longer passes is demoted. */
 export function updateFacts(lap: Lap, facts: LapFacts, nowIso: string, policy: Policy): Result<Lap, Refusal> {
   if (lap.state === 'deleted') return err({ code: 'conflict', current: lap.state })
 
@@ -210,13 +206,11 @@ export function deleteLap(lap: Lap, nowIso: string): Result<Lap, Refusal> {
   return ok({ ...lap, state: 'deleted', deletedAt: nowIso, updatedAt: nowIso })
 }
 
-/** A clip is attached after the lap is published, so it never delays the telemetry. */
 export function attachClip(lap: Lap, clip: { key: string; bytes: number }, nowIso: string): Result<Lap, Refusal> {
   if (lap.state !== 'published') return err({ code: 'conflict', current: lap.state })
   return ok({ ...lap, clip, updatedAt: nowIso })
 }
 
-/** After the bytes are gone, the row keeps no personal data. */
 export function tombstone(lap: Lap, nowIso: string): Lap {
   return { ...lap, telemetry: null, driver: null, driverCountry: null, updatedAt: nowIso }
 }

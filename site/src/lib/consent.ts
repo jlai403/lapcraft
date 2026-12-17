@@ -2,7 +2,6 @@
 
 export function posthogKey(): string {
   const key = import.meta.env.PUBLIC_POSTHOG_KEY ?? ''
-  // Only a well-formed project key may reach the inline script.
   return /^phc_[A-Za-z0-9]{20,}$/.test(key) ? key : ''
 }
 

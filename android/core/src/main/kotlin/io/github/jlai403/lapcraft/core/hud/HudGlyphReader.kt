@@ -5,12 +5,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * Finds the GT7 replay lap-timer in a frame, normalizes its glyphs, and scores
- * candidate timer strings. Ported from `tools/hud/hud.py`.
- *
- * The frame is decoded at 1280x720 so the glyph scale matches the harvested atlas.
- */
 object HudGlyphReader {
     const val UPSCALE = 4
     const val BLUR_RADIUS = 12
@@ -20,7 +14,6 @@ object HudGlyphReader {
     const val CELL_W = 40
     const val CELL_H = 48
 
-    // Normalized timer band, matching the harness.
     private const val BAND_X0 = 0.36f
     private const val BAND_X1 = 0.64f
     private const val BAND_Y0 = 0.16f
@@ -28,7 +21,6 @@ object HudGlyphReader {
 
     data class Box(val x0: Int, val y0: Int, val x1: Int, val y1: Int)
 
-    /** A per-clip timer box plus the eight fixed M:SS.mmm x-slots. */
     data class Calibration(val box: Box, val slots: List<Box>)
 
     const val SLOT_MARGIN = 3
@@ -45,7 +37,6 @@ object HudGlyphReader {
         val cellAspects: FloatArray,
         val holes: IntArray,
         val cellCount: Int,
-        /** The eight timer cells (M:SS.mmm) in band-local coordinates. */
         val cells: List<Box>,
         val bandWidth: Int,
         val bandHeight: Int,
@@ -55,10 +46,6 @@ object HudGlyphReader {
 
     data class Read(val timerMs: Int, val score: Float, val margin: Float = 0f)
 
-    /**
-     * Upscales the frame, builds the glyph mask and diff, finds the timer box
-     * (or uses [box]) and normalizes the eight timer cells.
-     */
     private class Band(val width: Int, val height: Int, val mask: ByteArray, val diff: FloatArray)
 
     private fun buildBand(gray: IntArray, width: Int, height: Int): Band? {
@@ -121,10 +108,6 @@ object HudGlyphReader {
         )
     }
 
-    /**
-     * Maps a box from the band-upscaled space of [prepare] and [calibrate] back to frame pixels.
-     * Anything that crops the source frame must go through this, not use the raw box.
-     */
     fun frameRect(box: Box, width: Int, height: Int): Box {
         if (width <= 0 || height <= 0) return box
         val bandX = (width * BAND_X0).toInt()
@@ -140,11 +123,6 @@ object HudGlyphReader {
         return Box(x0, y0, x1, y1)
     }
 
-    /**
-     * Finds the timer box and the eight fixed x-slots from one clean frame.
-     * Requires exactly eight column runs with a colon at position 1 and a dot
-     * at position 4; a stray or split run makes the frame unusable.
-     */
     fun calibrate(gray: IntArray, width: Int, height: Int): Calibration? {
         val band = buildBand(gray, width, height) ?: return null
         val uw = band.width
@@ -170,10 +148,6 @@ object HudGlyphReader {
         return Calibration(b, slots)
     }
 
-    /**
-     * Scores timer candidates inside the window implied by a start in
-     * `[0, startMaxMs]`. Returns the best timer and its score.
-     */
     fun read(
         prep: Prepared,
         glyphs: HudGlyphs,
@@ -194,10 +168,6 @@ object HudGlyphReader {
         return scan(table, glyphs, lo, hi)
     }
 
-    /**
-     * Re-reads inside `centerMs +/- slackMs`. Used by the second pass after the
-     * first vote, where the timer is known to within a frame.
-     */
     fun readNear(
         prep: Prepared,
         glyphs: HudGlyphs,
@@ -251,7 +221,6 @@ object HudGlyphReader {
         return Read(bestMs, bestScore, margin)
     }
 
-    /** Mean of each [B]*[B] block of a normalized cell, for conformance checks. */
     internal fun cellBlocks(img: FloatArray, blocks: Int = 4, w: Int = CELL_W, h: Int = CELL_H): FloatArray {
         val out = FloatArray(blocks * blocks)
         for (by in 0 until blocks) {
@@ -299,13 +268,7 @@ object HudGlyphReader {
         return "$m:${s.toString().padStart(2, '0')}.${f.toString().padStart(3, '0')}"
     }
 
-    /**
-     * Crop a rectangle and bilinearly upscale it in one pass.
-     *
-     * Mirrors PIL `Image.resize(..., BILINEAR)`, which is what the atlas was
-     * harvested with: destination pixel centres map to `(d + 0.5) * src / dst
-     * - 0.5`, edges clamp, and the result is quantized back to 8 bits.
-     */
+    /** Mirrors PIL Image.resize(..., BILINEAR) used to harvest the atlas: pixel-centre mapping, clamped edges, 8-bit quantization. */
     private fun cropUpscale(
         src: IntArray,
         stride: Int,
@@ -374,7 +337,6 @@ object HudGlyphReader {
         return dst
     }
 
-    /** Column runs as triples (x0, x1, area), bridging 1-2 column gaps. */
     private fun colRuns(
         mask: ByteArray,
         width: Int,
@@ -587,11 +549,7 @@ object HudGlyphReader {
         return out
     }
 
-    /**
-     * Bilinear resize with Pillow's triangle prefilter: horizontal pass first,
-     * then vertical, with 8-bit rounding between passes. Mirrors
-     * `PIL.Image.resize(..., BILINEAR)` used by the harness atlas build.
-     */
+    /** Mirrors PIL Image.resize(..., BILINEAR) used by the harness atlas build: triangle prefilter, horizontal then vertical pass, 8-bit rounding. */
     private fun resizeAntialias(
         src: FloatArray,
         stride: Int,
@@ -635,19 +593,19 @@ object HudGlyphReader {
         return out
     }
 
-    /** Quantize to 1/255, truncating like numpy's `astype(uint8)` on the input. */
+    /** Truncates to 1/255 like numpy's astype(uint8) in the harness. */
     private fun quantizeTrunc(v: Float): Float {
         val clamped = if (v < 0f) 0f else if (v > 1f) 1f else v
         return (clamped * 255f).toInt() / 255f
     }
 
-    /** Quantize to 1/255 with rounding, like Pillow's 8-bit resample passes. */
+    /** Rounds to 1/255 like Pillow's 8-bit resample passes. */
     private fun quantizeRound(v: Float): Float {
         val clamped = if (v < 0f) 0f else if (v > 1f) 1f else v
         return (clamped * 255f + 0.5f).toInt().coerceAtMost(255) / 255f
     }
 
-    /** Round half to even, matching Python's `round()` used by the harness. */
+    /** Rounds half to even like Python's round(), which the harness uses. */
     private fun roundEven(v: Float): Int = Math.rint(v.toDouble()).toInt()
 
     private fun cellAspect(mask: ByteArray, width: Int, cell: Box): Float {
@@ -670,7 +628,6 @@ object HudGlyphReader {
         return (maxX - minX + 1).toFloat() / max(1, maxY - minY + 1)
     }
 
-    /** Count enclosed background regions (digit counters) in a normalized cell. */
     internal fun holeCount(img: FloatArray, w: Int = CELL_W, h: Int = CELL_H, thresh: Float = 0.3f): Int {
         val ink = BooleanArray(w * h) { img[it] > thresh }
         val seen = BooleanArray(w * h)

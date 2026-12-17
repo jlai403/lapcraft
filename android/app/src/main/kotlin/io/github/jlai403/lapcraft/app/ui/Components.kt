@@ -262,8 +262,6 @@ fun SegmentedChoice(
             ) / options.size - 2.dp * 2
             segmentTextWidth.toPx()
         }
-        // Largest size <= 14 sp that renders every label on its equal-width
-        // segment; below 11 sp the segments stop growing and the row scrolls.
         val fontSize = remember(options, maxWidth, style) {
             var size = 14.sp
             while (size.value > 11f) {
@@ -446,7 +444,6 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {    Text(
     )
 }
 
-/** The one settings row: label (with optional one-line supporting text) left, value and trailing control right. */
 @Composable
 fun SettingRow(
     label: String,
@@ -487,7 +484,6 @@ fun SettingRow(
     }
 }
 
-/** A settings row backed by a [Switch]: the whole row toggles, the switch is display-only. */
 @Composable
 fun SettingToggleRow(
     label: String,
@@ -517,7 +513,6 @@ fun SettingToggleRow(
     )
 }
 
-/** Label, value and right-aligned actions: the one form row every edit sheet field uses. */
 @Composable
 fun EditRow(
     label: String,

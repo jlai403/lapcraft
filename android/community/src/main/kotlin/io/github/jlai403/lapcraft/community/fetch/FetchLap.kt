@@ -13,7 +13,6 @@ data class FetchReport(
     val record: LapRecord?,
 )
 
-/** Fetch writes an ordinary library lap: telemetry, metadata, no clip. */
 class FetchLap(
     private val store: LapStore,
     private val api: CommunityApi,
