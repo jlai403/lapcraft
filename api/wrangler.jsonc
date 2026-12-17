@@ -15,8 +15,7 @@
     "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
     "OTP_DELIVERY": "resend"
   },
-  // Replace both database_id values with the ids from `wrangler d1 create lapcraft`
-  // and `wrangler d1 create lapcraft-preview` before the first deploy.
+  // TODO: replace both database_id values with ids from `wrangler d1 create lapcraft` and `wrangler d1 create lapcraft-preview` before the first deploy.
   "d1_databases": [
     {
       "binding": "DB",

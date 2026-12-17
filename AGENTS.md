@@ -5,22 +5,7 @@ Android app for GT7 telemetry-only lap review. Kotlin + Jetpack Compose, `minSdk
 
 ## Comments
 
-Default to no comments on every file in the repo. Code must be self-evident through names, types, structure and tests. If a comment would explain what the code does, rewrite the code instead.
-
-Comments are allowed only for:
-
-- `TODO` or `FIXME` markers for future work.
-- Known hacks or janky decisions that cannot be avoided yet, naming the constraint.
-- Non-obvious external constraints that code cannot express, such as a protocol quirk, platform limit or upstream bug.
-
-Do not write comments that:
-
-- narrate the implementation or restate names,
-- justify each design decision,
-- record bugs or prior iterations,
-- describe what the code used to do or how it changed.
-
-Remove stale comments instead of updating them. Tests and docs carry contracts; doc comments are only for a public API whose signature cannot carry the meaning.
+Load the `no-comments` skill before writing or editing code, before pushing, and during every code review. It is the authority on comments in this repo.
 
 ## Commands
 
