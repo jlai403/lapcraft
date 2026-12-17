@@ -1,27 +1,24 @@
 import { Hono, type Context } from 'hono'
-import type { RequestServices } from '../../application/ports'
 import {
   getAccountProfile,
   getAccountSettings,
   updateAccountProfile,
   updateAccountSettings,
 } from '../../application/account'
-import type { Env } from '../../config/env'
 import type { AccountId } from '../../domain/core/account'
+import type { AppEnv } from '../context'
 import { problem } from '../problem'
 import { fieldIssues, psnSchema, settingsSchema } from '../schemas'
 
-type MakeDeps = (bindings: Env['Bindings']) => RequestServices
-
-function accountOf(c: Context<Env>): AccountId | null {
+function accountOf(c: Context<AppEnv>): AccountId | null {
   return c.get('account')?.id ?? null
 }
 
-function emailOf(c: Context<Env>): string {
+function emailOf(c: Context<AppEnv>): string {
   return c.get('account')?.email ?? ''
 }
 
-async function bodyOf(c: Context<Env>): Promise<{ ok: true; value: unknown } | { ok: false }> {
+async function bodyOf(c: Context<AppEnv>): Promise<{ ok: true; value: unknown } | { ok: false }> {
   try {
     return { ok: true, value: await c.req.json() }
   } catch {
@@ -29,14 +26,14 @@ async function bodyOf(c: Context<Env>): Promise<{ ok: true; value: unknown } | {
   }
 }
 
-export function meRoutes(makeDeps: MakeDeps): Hono<Env> {
-  const app = new Hono<Env>()
+export function meRoutes(): Hono<AppEnv> {
+  const app = new Hono<AppEnv>()
 
   app.get('/', async (c) => {
     const account = accountOf(c)
     if (account === null) return problem({ code: 'unauthorized' })
 
-    const profile = await getAccountProfile(makeDeps(c.env), account)
+    const profile = await getAccountProfile(c.get('services'), account)
     c.header('Cache-Control', 'no-store')
     return c.json({ id: account, email: emailOf(c), psn: profile.psn })
   })
@@ -51,7 +48,7 @@ export function meRoutes(makeDeps: MakeDeps): Hono<Env> {
     const parsed = psnSchema.safeParse(body.value)
     if (!parsed.success) return problem({ code: 'invalid_request', fields: fieldIssues(parsed.error) })
 
-    const result = await updateAccountProfile(makeDeps(c.env), { accountId: account, psn: parsed.data.psn })
+    const result = await updateAccountProfile(c.get('services'), { accountId: account, psn: parsed.data.psn })
     if (!result.ok) return problem(result.error)
 
     c.header('Cache-Control', 'no-store')
@@ -63,7 +60,7 @@ export function meRoutes(makeDeps: MakeDeps): Hono<Env> {
     if (account === null) return problem({ code: 'unauthorized' })
 
     c.header('Cache-Control', 'no-store')
-    return c.json({ settings: await getAccountSettings(makeDeps(c.env), account) })
+    return c.json({ settings: await getAccountSettings(c.get('services'), account) })
   })
 
   app.put('/settings', async (c) => {
@@ -76,7 +73,7 @@ export function meRoutes(makeDeps: MakeDeps): Hono<Env> {
     const parsed = settingsSchema.safeParse(body.value)
     if (!parsed.success) return problem({ code: 'invalid_request', fields: fieldIssues(parsed.error) })
 
-    const result = await updateAccountSettings(makeDeps(c.env), {
+    const result = await updateAccountSettings(c.get('services'), {
       accountId: account,
       settings: parsed.data.settings,
     })

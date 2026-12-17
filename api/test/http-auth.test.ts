@@ -1,11 +1,11 @@
 import { Hono } from 'hono'
 import { describe, expect, it } from 'vitest'
-import type { Env } from '../src/config/env'
 import type { AccountId } from '../src/domain/core/account'
 import { requireAccount, type Auth } from '../src/http/auth'
+import type { AppEnv } from '../src/http/context'
 
 function appWith(auth: Auth) {
-  const app = new Hono<Env>()
+  const app = new Hono<AppEnv>()
   app.use('*', requireAccount(auth))
   app.get('/', (c) => c.json(c.get('account')))
   return app

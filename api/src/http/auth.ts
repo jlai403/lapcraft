@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from 'hono'
-import type { Env } from '../config/env'
 import type { AccountId } from '../domain/core/account'
+import type { AppEnv } from './context'
 import { problem } from './problem'
 
 export type AccountIdentity = {
@@ -13,7 +13,7 @@ export type Auth = {
   handle(request: Request): Promise<Response>
 }
 
-export function requireAccount(auth: Auth): MiddlewareHandler<Env> {
+export function requireAccount(auth: Auth): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const account = await auth.accountFor(c.req.raw.headers)
     if (account === null) return problem({ code: 'unauthorized' })

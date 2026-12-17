@@ -1,12 +1,9 @@
 import { Hono } from 'hono'
 import { browseCommunity } from '../../application/browse-community'
-import type { RequestServices } from '../../application/ports'
-import type { Env } from '../../config/env'
 import { BOARD_KINDS, type BoardCursor, type BoardKind, type BoardSort } from '../../domain/community/board'
+import type { AppEnv } from '../context'
 import { boardLapDto } from '../dto'
 import { problem } from '../problem'
-
-type MakeDeps = (bindings: Env['Bindings']) => RequestServices
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -42,8 +39,8 @@ function cursorOf(raw: string | undefined, sort: BoardSort): BoardCursor | null 
   return { sort, key, id }
 }
 
-export function communityRoutes(makeDeps: MakeDeps): Hono<Env> {
-  const app = new Hono<Env>()
+export function communityRoutes(): Hono<AppEnv> {
+  const app = new Hono<AppEnv>()
 
   app.get('/laps', async (c) => {
     const account = c.get('account')?.id ?? null
@@ -67,7 +64,7 @@ export function communityRoutes(makeDeps: MakeDeps): Hono<Env> {
       return problem({ code: 'invalid_request', fields: [{ field: 'limit', code: 'invalid' }] })
     }
 
-    const page = await browseCommunity(makeDeps(c.env), {
+    const page = await browseCommunity(c.get('services'), {
       accountId: account,
       q: c.req.query('q') ?? '',
       kind,

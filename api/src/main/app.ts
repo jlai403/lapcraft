@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
-import type { Env } from '../config/env'
 import { requireAccount } from '../http/auth'
+import type { AppEnv } from '../http/context'
 import { problem } from '../http/problem'
 import { lapRoutes } from '../http/routes/laps'
 import { communityRoutes } from '../http/routes/community'
@@ -16,11 +16,13 @@ export type AppOptions = {
 }
 
 export function createApp(options: AppOptions = {}) {
-  const app = new Hono<Env>()
+  const app = new Hono<AppEnv>()
 
   app.use('/v1/*', (c, next) => {
     if (c.req.path === '/v1/health') return next()
-    return requireAccount(createAuth(c.env, options.sendOtp))(c, next)
+    c.set('services', createRequestServices(c.env))
+    c.set('auth', createAuth(c.env, options.sendOtp))
+    return requireAccount(c.get('auth'))(c, next)
   })
 
   app.get('/v1/health', (c) => {
@@ -28,11 +30,15 @@ export function createApp(options: AppOptions = {}) {
     return c.json(HEALTH_BODY)
   })
 
-  app.route('/v1/me', meRoutes(createRequestServices))
-  app.route('/v1/laps', lapRoutes(createRequestServices))
-  app.route('/v1/community', communityRoutes(createRequestServices))
+  app.route('/v1/me', meRoutes())
+  app.route('/v1/laps', lapRoutes())
+  app.route('/v1/community', communityRoutes())
 
-  app.on(['GET', 'POST'], '/api/auth/*', (c) => createAuth(c.env, options.sendOtp).handle(c.req.raw))
+  app.use('/api/auth/*', async (c, next) => {
+    c.set('auth', createAuth(c.env, options.sendOtp))
+    await next()
+  })
+  app.on(['GET', 'POST'], '/api/auth/*', (c) => c.get('auth').handle(c.req.raw))
 
   app.notFound(() => problem({ code: 'not_found' }))
 

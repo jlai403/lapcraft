@@ -1,24 +1,21 @@
 import { Hono, type Context } from 'hono'
-import type { RequestServices } from '../../application/ports'
 import { beginClipUpload, completeClipUpload, openClip, putClipPart } from '../../application/clip'
 import { createLap } from '../../application/create-lap'
 import { getLap, getLapTelemetry } from '../../application/get-lap'
 import { publishLap } from '../../application/publish-lap'
 import { storeTelemetry } from '../../application/store-telemetry'
 import { unpublishLap } from '../../application/unpublish-lap'
-import type { Env } from '../../config/env'
 import type { AccountId } from '../../domain/core/account'
+import type { AppEnv } from '../context'
 import { lapDto } from '../dto'
 import { problem } from '../problem'
 import { clipCompleteSchema, clipStartSchema, draftSchema, fieldIssues } from '../schemas'
 
-type MakeDeps = (bindings: Env['Bindings']) => RequestServices
-
-function accountOf(c: Context<Env>): AccountId | null {
+function accountOf(c: Context<AppEnv>): AccountId | null {
   return c.get('account')?.id ?? null
 }
 
-async function bodyOf(c: Context<Env>): Promise<{ ok: true; value: unknown } | { ok: false }> {
+async function bodyOf(c: Context<AppEnv>): Promise<{ ok: true; value: unknown } | { ok: false }> {
   try {
     return { ok: true, value: await c.req.json() }
   } catch {
@@ -26,15 +23,15 @@ async function bodyOf(c: Context<Env>): Promise<{ ok: true; value: unknown } | {
   }
 }
 
-function tick(c: Context<Env>, name: string): number | null {
+function tick(c: Context<AppEnv>, name: string): number | null {
   const raw = c.req.query(name)
   if (raw === undefined) return 0
   const value = Number(raw)
   return Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
-export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
-  const app = new Hono<Env>()
+export function lapRoutes(): Hono<AppEnv> {
+  const app = new Hono<AppEnv>()
 
   app.post('/', async (c) => {
     const account = accountOf(c)
@@ -46,7 +43,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const parsed = draftSchema.safeParse(body.value)
     if (!parsed.success) return problem({ code: 'invalid_request', fields: fieldIssues(parsed.error) })
 
-    const result = await createLap(makeDeps(c.env), { accountId: account, draft: parsed.data })
+    const result = await createLap(c.get('services'), { accountId: account, draft: parsed.data })
     if (!result.ok) return problem(result.error)
     return c.json({ id: result.value.id }, 201)
   })
@@ -66,7 +63,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
       return problem({ code: 'invalid_request', fields: [{ field: 'body', code: 'empty' }] })
     }
 
-    const result = await storeTelemetry(makeDeps(c.env), {
+    const result = await storeTelemetry(c.get('services'), {
       accountId: account,
       lapId: c.req.param('id'),
       bytes,
@@ -86,7 +83,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const account = accountOf(c)
     if (account === null) return problem({ code: 'unauthorized' })
 
-    const result = await publishLap(makeDeps(c.env), {
+    const result = await publishLap(c.get('services'), {
       accountId: account,
       lapId: c.req.param('id'),
     })
@@ -104,7 +101,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const parsed = clipStartSchema.safeParse(body.value)
     if (!parsed.success) return problem({ code: 'invalid_request', fields: fieldIssues(parsed.error) })
 
-    const result = await beginClipUpload(makeDeps(c.env), {
+    const result = await beginClipUpload(c.get('services'), {
       accountId: account,
       lapId: c.req.param('id'),
       bytes: parsed.data.bytes,
@@ -128,7 +125,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
       return problem({ code: 'invalid_request', fields: [{ field: 'body', code: 'empty' }] })
     }
 
-    const result = await putClipPart(makeDeps(c.env), {
+    const result = await putClipPart(c.get('services'), {
       accountId: account,
       lapId: c.req.param('id'),
       uploadId,
@@ -149,7 +146,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const parsed = clipCompleteSchema.safeParse(body.value)
     if (!parsed.success) return problem({ code: 'invalid_request', fields: fieldIssues(parsed.error) })
 
-    const result = await completeClipUpload(makeDeps(c.env), {
+    const result = await completeClipUpload(c.get('services'), {
       accountId: account,
       lapId: c.req.param('id'),
       uploadId: parsed.data.uploadId,
@@ -164,7 +161,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const account = accountOf(c)
     if (account === null) return problem({ code: 'unauthorized' })
 
-    const result = await openClip(makeDeps(c.env), { viewerId: account, lapId: c.req.param('id') })
+    const result = await openClip(c.get('services'), { viewerId: account, lapId: c.req.param('id') })
     if (!result.ok) return problem(result.error)
 
     return new Response(result.value.body, {
@@ -180,7 +177,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const account = accountOf(c)
     if (account === null) return problem({ code: 'unauthorized' })
 
-    const result = await getLap(makeDeps(c.env), { viewerId: account, lapId: c.req.param('id') })
+    const result = await getLap(c.get('services'), { viewerId: account, lapId: c.req.param('id') })
     if (!result.ok) return problem(result.error)
     return c.json(lapDto(result.value))
   })
@@ -189,7 +186,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const account = accountOf(c)
     if (account === null) return problem({ code: 'unauthorized' })
 
-    const result = await getLapTelemetry(makeDeps(c.env), { viewerId: account, lapId: c.req.param('id') })
+    const result = await getLapTelemetry(c.get('services'), { viewerId: account, lapId: c.req.param('id') })
     if (!result.ok) return problem(result.error)
 
     return new Response(result.value.bytes, {
@@ -205,7 +202,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const account = accountOf(c)
     if (account === null) return problem({ code: 'unauthorized' })
 
-    const result = await unpublishLap(makeDeps(c.env), { accountId: account, lapId: c.req.param('id') })
+    const result = await unpublishLap(c.get('services'), { accountId: account, lapId: c.req.param('id') })
     if (!result.ok) return problem(result.error)
     return c.body(null, 204)
   })
