@@ -32,7 +32,7 @@ export function createApp(options: AppOptions = {}) {
   app.route('/v1/laps', lapRoutes(createRequestServices))
   app.route('/v1/community', communityRoutes(createRequestServices))
 
-  app.on(['GET', 'POST'], '/api/auth/*', (c) => createAuth(c.env, options.sendOtp).handler(c.req.raw))
+  app.on(['GET', 'POST'], '/api/auth/*', (c) => createAuth(c.env, options.sendOtp).handle(c.req.raw))
 
   app.notFound(() => problem({ code: 'not_found' }))
 
