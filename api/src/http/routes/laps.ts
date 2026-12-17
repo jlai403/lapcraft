@@ -46,7 +46,7 @@ export function lapRoutes(makeDeps: MakeDeps): Hono<Env> {
     const parsed = draftSchema.safeParse(body.value)
     if (!parsed.success) return problem({ code: 'invalid_request', fields: fieldIssues(parsed.error) })
 
-    const result = await createLap(makeDeps(c.env), { accountId: account, input: parsed.data })
+    const result = await createLap(makeDeps(c.env), { accountId: account, draft: parsed.data })
     if (!result.ok) return problem(result.error)
     return c.json({ id: result.value.id }, 201)
   })

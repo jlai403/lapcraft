@@ -37,22 +37,22 @@ async function publishedOwned(
 
 export async function beginClipUpload(
   deps: Deps,
-  command: { accountId: AccountId; lapId: string; bytes: number },
+  input: { accountId: AccountId; lapId: string; bytes: number },
 ): Promise<Result<ClipTicket, Refusal>> {
-  const owned = await publishedOwned(deps, command.lapId, command.accountId)
+  const owned = await publishedOwned(deps, input.lapId, input.accountId)
   if (!owned.ok) return owned
 
-  if (command.bytes <= 0 || command.bytes > deps.policy.maxClipBytes) {
+  if (input.bytes <= 0 || input.bytes > deps.policy.maxClipBytes) {
     return err({ code: 'invalid_request', fields: [{ field: 'bytes', code: 'out_of_range' }] })
   }
 
-  const stored = await deps.laps.sumClipBytes(command.accountId)
+  const stored = await deps.laps.sumClipBytes(input.accountId)
   const replacing = owned.value.clip?.bytes ?? 0
-  if (stored - replacing + command.bytes > deps.policy.maxAccountClipBytes) {
+  if (stored - replacing + input.bytes > deps.policy.maxAccountClipBytes) {
     return err({ code: 'quota_exceeded' })
   }
 
-  const upload = await deps.clips.begin(clipKey(command.lapId))
+  const upload = await deps.clips.begin(clipKey(input.lapId))
   return ok({
     uploadId: upload.uploadId,
     partBytes: deps.policy.clipPartBytes,
@@ -62,7 +62,7 @@ export async function beginClipUpload(
 
 export async function completeClipUpload(
   deps: Deps,
-  command: {
+  input: {
     accountId: AccountId
     lapId: string
     uploadId: string
@@ -70,18 +70,18 @@ export async function completeClipUpload(
     bytes: number
   },
 ): Promise<Result<ClipReceipt, Refusal>> {
-  const owned = await publishedOwned(deps, command.lapId, command.accountId)
+  const owned = await publishedOwned(deps, input.lapId, input.accountId)
   if (!owned.ok) return owned
   const lap = owned.value
 
-  if (command.parts.length === 0) {
+  if (input.parts.length === 0) {
     return err({ code: 'invalid_request', fields: [{ field: 'parts', code: 'empty' }] })
   }
 
-  const key = clipKey(command.lapId)
+  const key = clipKey(input.lapId)
 
-  const upload = await deps.clips.resume(key, command.uploadId)
-  const object = await upload.complete(command.parts)
+  const upload = await deps.clips.resume(key, input.uploadId)
+  const object = await upload.complete(input.parts)
 
   const head = await deps.clips.head(key, deps.policy.clipHeadBytes)
   if (head === null) {
@@ -95,7 +95,7 @@ export async function completeClipUpload(
     return checked
   }
 
-  const stored = await deps.laps.sumClipBytes(command.accountId)
+  const stored = await deps.laps.sumClipBytes(input.accountId)
   const replacing = lap.clip?.bytes ?? 0
   if (stored - replacing + object.bytes > deps.policy.maxAccountClipBytes) {
     await deps.clips.delete(key)
@@ -119,9 +119,9 @@ export async function completeClipUpload(
 
 export async function openClip(
   deps: Deps,
-  command: { viewerId: AccountId; lapId: string },
+  input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<ClipStream, Refusal>> {
-  const visible = await visibleLap(deps, command.lapId, command.viewerId)
+  const visible = await visibleLap(deps, input.lapId, input.viewerId)
   if (!visible.ok) return visible
   if (visible.value.clip === null) return err({ code: 'not_found' })
 
@@ -132,15 +132,15 @@ export async function openClip(
 
 export async function putClipPart(
   deps: Deps,
-  command: { accountId: AccountId; lapId: string; uploadId: string; partNumber: number; bytes: Uint8Array },
+  input: { accountId: AccountId; lapId: string; uploadId: string; partNumber: number; bytes: Uint8Array },
 ): Promise<Result<ClipPart, Refusal>> {
-  const owned = await publishedOwned(deps, command.lapId, command.accountId)
+  const owned = await publishedOwned(deps, input.lapId, input.accountId)
   if (!owned.ok) return owned
 
-  if (command.partNumber < 1 || command.bytes.byteLength === 0 || command.bytes.byteLength > deps.policy.clipPartBytes) {
+  if (input.partNumber < 1 || input.bytes.byteLength === 0 || input.bytes.byteLength > deps.policy.clipPartBytes) {
     return err({ code: 'invalid_request', fields: [{ field: 'part', code: 'out_of_range' }] })
   }
 
-  const upload = await deps.clips.resume(clipKey(command.lapId), command.uploadId)
-  return ok(await upload.putPart(command.partNumber, command.bytes))
+  const upload = await deps.clips.resume(clipKey(input.lapId), input.uploadId)
+  return ok(await upload.putPart(input.partNumber, input.bytes))
 }

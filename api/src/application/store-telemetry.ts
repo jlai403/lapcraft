@@ -7,7 +7,7 @@ import type { Refusal } from '../domain/refusal'
 import { isoNow, ownedLap, save } from './load'
 import type { Deps } from './ports'
 
-export type StoreTelemetry = {
+export type StoreTelemetryInput = {
   accountId: AccountId
   lapId: string
   bytes: Uint8Array
@@ -20,8 +20,8 @@ export type StoredTelemetry = {
   check: Lap['check']
 }
 
-export async function storeTelemetry(deps: Deps, command: StoreTelemetry): Promise<Result<StoredTelemetry, Refusal>> {
-  const owned = await ownedLap(deps, command.lapId, command.accountId)
+export async function storeTelemetry(deps: Deps, input: StoreTelemetryInput): Promise<Result<StoredTelemetry, Refusal>> {
+  const owned = await ownedLap(deps, input.lapId, input.accountId)
   if (!owned.ok) return owned
   const lap = owned.value
 
@@ -30,8 +30,8 @@ export async function storeTelemetry(deps: Deps, command: StoreTelemetry): Promi
   }
 
   const checked = checkTelemetry(
-    command.bytes,
-    { startTickNanos: command.startTickNanos, endTickNanos: command.endTickNanos, lapTimeMs: lap.lapTimeMs },
+    input.bytes,
+    { startTickNanos: input.startTickNanos, endTickNanos: input.endTickNanos, lapTimeMs: lap.lapTimeMs },
     deps.policy,
   )
   if (!checked.ok) return checked

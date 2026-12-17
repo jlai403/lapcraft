@@ -7,9 +7,9 @@ import type { Deps } from './ports'
 
 export async function unpublishLap(
   deps: Deps,
-  command: { accountId: AccountId; lapId: string },
+  input: { accountId: AccountId; lapId: string },
 ): Promise<Result<null, Refusal>> {
-  const owned = await ownedLap(deps, command.lapId, command.accountId)
+  const owned = await ownedLap(deps, input.lapId, input.accountId)
   if (!owned.ok) return owned
   const lap = owned.value
 

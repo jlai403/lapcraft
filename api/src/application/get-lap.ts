@@ -7,9 +7,9 @@ import type { Deps } from './ports'
 
 export async function getLap(
   deps: Deps,
-  command: { viewerId: AccountId; lapId: string },
+  input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<Lap, Refusal>> {
-  return visibleLap(deps, command.lapId, command.viewerId)
+  return visibleLap(deps, input.lapId, input.viewerId)
 }
 
 export type LapTelemetry = {
@@ -20,9 +20,9 @@ export type LapTelemetry = {
 
 export async function getLapTelemetry(
   deps: Deps,
-  command: { viewerId: AccountId; lapId: string },
+  input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<LapTelemetry, Refusal>> {
-  const lap = await visibleLap(deps, command.lapId, command.viewerId)
+  const lap = await visibleLap(deps, input.lapId, input.viewerId)
   if (!lap.ok) return lap
 
   const ref = lap.value.telemetry
