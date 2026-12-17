@@ -23,7 +23,6 @@ describe('DEFAULT_POLICY', () => {
 
   it('matches the app capture rate and lap ceiling', () => {
     expect(DEFAULT_POLICY.sampleRateHz).toBe(60)
-    // 15 minutes at 60 Hz is the buffer's ceiling, and 30 minutes the lap detector's.
     expect(DEFAULT_POLICY.maxSamples / DEFAULT_POLICY.sampleRateHz).toBe(15 * 60)
     expect(DEFAULT_POLICY.maxLapTimeMs).toBe(30 * 60 * 1000)
   })

@@ -25,7 +25,6 @@ export async function accountSettings(deps: Deps, accountId: AccountId): Promise
   return deps.account.settings(accountId)
 }
 
-/** Merges the patch, checks the merged set, then writes only the supplied keys. */
 export async function updateAccountSettings(
   deps: Deps,
   command: { accountId: AccountId; settings: AccountSettings },

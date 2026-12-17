@@ -1,7 +1,3 @@
-/**
- * Every expected outcome is a value. Use cases never throw for one, so a thrown
- * error always means a bug and is reported as a 500.
- */
 export type Result<T, E> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E }
 
 export function ok<T>(value: T): Result<T, never> {
