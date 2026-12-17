@@ -5,12 +5,14 @@ import type { Refusal } from '../domain/refusal'
 import { isoNow, ownedLap, save } from './load'
 import type { RequestServices } from './ports'
 
+type PublishLapServices = Pick<RequestServices, 'lapRepository' | 'clock'>
+
 export type PublishLapInput = {
   accountId: AccountId
   lapId: string
 }
 
-export async function publishLap(services: RequestServices, input: PublishLapInput): Promise<Result<Lap, Refusal>> {
+export async function publishLap(services: PublishLapServices, input: PublishLapInput): Promise<Result<Lap, Refusal>> {
   const owned = await ownedLap(services, input.lapId, input.accountId)
   if (!owned.ok) return owned
 

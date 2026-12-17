@@ -2,6 +2,8 @@ import type { BoardCursor, BoardPage, BoardQuery, BoardSort } from '../domain/co
 import type { AccountId } from '../domain/core/account'
 import type { RequestServices } from './ports'
 
+type BoardServices = Pick<RequestServices, 'communityQuery'>
+
 export const BOARD_PAGE_SIZE = 30
 export const BOARD_MAX_PAGE_SIZE = 50
 export const BOARD_QUERY_MAX_CHARS = 64
@@ -17,7 +19,7 @@ export type BoardInput = {
   limit?: number
 }
 
-export function browseCommunity(services: RequestServices, input: BoardInput): Promise<BoardPage> {
+export function browseCommunity(services: BoardServices, input: BoardInput): Promise<BoardPage> {
   const limit = Math.min(Math.max(input.limit ?? BOARD_PAGE_SIZE, 1), BOARD_MAX_PAGE_SIZE)
   return services.communityQuery.browse({
     viewerId: input.accountId,

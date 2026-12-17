@@ -6,12 +6,14 @@ import type { Refusal } from '../domain/refusal'
 import { isoNow } from './load'
 import type { RequestServices } from './ports'
 
-export async function getAccountProfile(services: RequestServices, accountId: AccountId): Promise<AccountProfile> {
+type AccountServices = Pick<RequestServices, 'accountRepository' | 'clock'>
+
+export async function getAccountProfile(services: AccountServices, accountId: AccountId): Promise<AccountProfile> {
   return (await services.accountRepository.profile(accountId)) ?? { psn: null }
 }
 
 export async function updateAccountProfile(
-  services: RequestServices,
+  services: AccountServices,
   { accountId, psn }: { accountId: AccountId; psn: string | null },
 ): Promise<Result<AccountProfile, Refusal>> {
   const normalized = normalizePsn(psn)
@@ -21,12 +23,12 @@ export async function updateAccountProfile(
   return ok({ psn: normalized.value })
 }
 
-export async function getAccountSettings(services: RequestServices, accountId: AccountId): Promise<AccountSettings> {
+export async function getAccountSettings(services: AccountServices, accountId: AccountId): Promise<AccountSettings> {
   return services.accountRepository.settings(accountId)
 }
 
 export async function updateAccountSettings(
-  services: RequestServices,
+  services: AccountServices,
   { accountId, settings }: { accountId: AccountId; settings: AccountSettings },
 ): Promise<Result<AccountSettings, Refusal>> {
   const merged = { ...(await services.accountRepository.settings(accountId)), ...settings }

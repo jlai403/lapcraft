@@ -7,6 +7,8 @@ import type { Refusal } from '../domain/refusal'
 import { isoNow, ownedLap, save, visibleLap } from './load'
 import type { RequestServices } from './ports'
 
+type ClipServices = Pick<RequestServices, 'lapRepository' | 'clipStore' | 'policy' | 'clock'>
+
 export type ClipTicket = {
   uploadId: string
   partBytes: number
@@ -23,7 +25,7 @@ export type ClipStream = {
 }
 
 async function publishedOwned(
-  services: RequestServices,
+  services: ClipServices,
   lapId: string,
   accountId: AccountId,
 ): Promise<Result<Lap, Refusal>> {
@@ -36,7 +38,7 @@ async function publishedOwned(
 }
 
 export async function beginClipUpload(
-  services: RequestServices,
+  services: ClipServices,
   input: { accountId: AccountId; lapId: string; bytes: number },
 ): Promise<Result<ClipTicket, Refusal>> {
   const owned = await publishedOwned(services, input.lapId, input.accountId)
@@ -61,7 +63,7 @@ export async function beginClipUpload(
 }
 
 export async function completeClipUpload(
-  services: RequestServices,
+  services: ClipServices,
   input: {
     accountId: AccountId
     lapId: string
@@ -118,7 +120,7 @@ export async function completeClipUpload(
 }
 
 export async function openClip(
-  services: RequestServices,
+  services: ClipServices,
   input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<ClipStream, Refusal>> {
   const visible = await visibleLap(services, input.lapId, input.viewerId)
@@ -131,7 +133,7 @@ export async function openClip(
 }
 
 export async function putClipPart(
-  services: RequestServices,
+  services: ClipServices,
   input: { accountId: AccountId; lapId: string; uploadId: string; partNumber: number; bytes: Uint8Array },
 ): Promise<Result<ClipPart, Refusal>> {
   const owned = await publishedOwned(services, input.lapId, input.accountId)

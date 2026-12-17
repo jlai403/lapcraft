@@ -5,8 +5,10 @@ import type { Refusal } from '../domain/refusal'
 import { visibleLap } from './load'
 import type { RequestServices } from './ports'
 
+type GetLapServices = Pick<RequestServices, 'lapRepository' | 'objectStore'>
+
 export async function getLap(
-  services: RequestServices,
+  services: GetLapServices,
   input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<Lap, Refusal>> {
   return visibleLap(services, input.lapId, input.viewerId)
@@ -19,7 +21,7 @@ export type LapTelemetry = {
 }
 
 export async function getLapTelemetry(
-  services: RequestServices,
+  services: GetLapServices,
   input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<LapTelemetry, Refusal>> {
   const lap = await visibleLap(services, input.lapId, input.viewerId)

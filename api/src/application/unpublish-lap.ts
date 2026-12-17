@@ -5,8 +5,10 @@ import type { Refusal } from '../domain/refusal'
 import { isoNow, ownedLap, save } from './load'
 import type { RequestServices } from './ports'
 
+type UnpublishLapServices = Pick<RequestServices, 'lapRepository' | 'objectStore' | 'clipStore' | 'clock'>
+
 export async function unpublishLap(
-  services: RequestServices,
+  services: UnpublishLapServices,
   input: { accountId: AccountId; lapId: string },
 ): Promise<Result<null, Refusal>> {
   const owned = await ownedLap(services, input.lapId, input.accountId)

@@ -7,6 +7,8 @@ import type { Refusal } from '../domain/refusal'
 import { isoNow, ownedLap, save } from './load'
 import type { RequestServices } from './ports'
 
+type StoreTelemetryServices = Pick<RequestServices, 'lapRepository' | 'objectStore' | 'policy' | 'clock'>
+
 export type StoreTelemetryInput = {
   accountId: AccountId
   lapId: string
@@ -20,7 +22,7 @@ export type StoredTelemetry = {
   check: Lap['check']
 }
 
-export async function storeTelemetry(services: RequestServices, input: StoreTelemetryInput): Promise<Result<StoredTelemetry, Refusal>> {
+export async function storeTelemetry(services: StoreTelemetryServices, input: StoreTelemetryInput): Promise<Result<StoredTelemetry, Refusal>> {
   const owned = await ownedLap(services, input.lapId, input.accountId)
   if (!owned.ok) return owned
   const lap = owned.value
