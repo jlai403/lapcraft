@@ -3,13 +3,13 @@ import type { Result } from '../domain/core/result'
 import type { Lap } from '../domain/community/lap'
 import type { Refusal } from '../domain/refusal'
 import { visibleLap } from './load'
-import type { Deps } from './ports'
+import type { RequestServices } from './ports'
 
 export async function getLap(
-  deps: Deps,
+  services: RequestServices,
   input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<Lap, Refusal>> {
-  return visibleLap(deps, input.lapId, input.viewerId)
+  return visibleLap(services, input.lapId, input.viewerId)
 }
 
 export type LapTelemetry = {
@@ -19,16 +19,16 @@ export type LapTelemetry = {
 }
 
 export async function getLapTelemetry(
-  deps: Deps,
+  services: RequestServices,
   input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<LapTelemetry, Refusal>> {
-  const lap = await visibleLap(deps, input.lapId, input.viewerId)
+  const lap = await visibleLap(services, input.lapId, input.viewerId)
   if (!lap.ok) return lap
 
   const ref = lap.value.telemetry
   if (ref === null) return { ok: false, error: { code: 'not_found' } }
 
-  const object = await deps.objectStore.get(ref.key)
+  const object = await services.objectStore.get(ref.key)
   if (object === null) {
     throw new Error(`telemetry object missing for ${lap.value.id}`)
   }

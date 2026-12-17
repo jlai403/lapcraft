@@ -3,31 +3,31 @@ import { ok, type Result } from '../domain/core/result'
 import { deleteLap as applyDelete, tombstone, type Lap } from '../domain/community/lap'
 import type { Refusal } from '../domain/refusal'
 import { isoNow, ownedLap, save } from './load'
-import type { Deps } from './ports'
+import type { RequestServices } from './ports'
 
 export async function unpublishLap(
-  deps: Deps,
+  services: RequestServices,
   input: { accountId: AccountId; lapId: string },
 ): Promise<Result<null, Refusal>> {
-  const owned = await ownedLap(deps, input.lapId, input.accountId)
+  const owned = await ownedLap(services, input.lapId, input.accountId)
   if (!owned.ok) return owned
   const lap = owned.value
 
-  const deleted = applyDelete(lap, isoNow(deps))
+  const deleted = applyDelete(lap, isoNow(services))
   if (!deleted.ok) return deleted
 
-  const savedDeleted = await save(deps, deleted.value, lap.state)
+  const savedDeleted = await save(services, deleted.value, lap.state)
   if (!savedDeleted.ok) return savedDeleted
 
   if (lap.telemetry !== null) {
-    await deps.objectStore.delete(lap.telemetry.key)
+    await services.objectStore.delete(lap.telemetry.key)
   }
 
   if (lap.clip !== null) {
-    await deps.clipStore.delete(lap.clip.key)
+    await services.clipStore.delete(lap.clip.key)
   }
 
-  const cleared = await save(deps, tombstone(deleted.value, isoNow(deps)), 'deleted')
+  const cleared = await save(services, tombstone(deleted.value, isoNow(services)), 'deleted')
   if (!cleared.ok) return cleared
 
   return ok(null)

@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono'
-import type { Deps } from '../../application/ports'
+import type { RequestServices } from '../../application/ports'
 import {
   getAccountProfile,
   getAccountSettings,
@@ -11,7 +11,7 @@ import type { AccountId } from '../../domain/core/account'
 import { problem } from '../problem'
 import { fieldIssues, psnSchema, settingsSchema } from '../schemas'
 
-type MakeDeps = (bindings: Env['Bindings']) => Deps
+type MakeDeps = (bindings: Env['Bindings']) => RequestServices
 
 function accountOf(c: Context<Env>): AccountId | null {
   return c.get('account')?.id ?? null

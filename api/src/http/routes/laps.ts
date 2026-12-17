@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono'
-import type { Deps } from '../../application/ports'
+import type { RequestServices } from '../../application/ports'
 import { beginClipUpload, completeClipUpload, openClip, putClipPart } from '../../application/clip'
 import { createLap } from '../../application/create-lap'
 import { getLap, getLapTelemetry } from '../../application/get-lap'
@@ -12,7 +12,7 @@ import { lapDto } from '../dto'
 import { problem } from '../problem'
 import { clipCompleteSchema, clipStartSchema, draftSchema, fieldIssues } from '../schemas'
 
-type MakeDeps = (bindings: Env['Bindings']) => Deps
+type MakeDeps = (bindings: Env['Bindings']) => RequestServices
 
 function accountOf(c: Context<Env>): AccountId | null {
   return c.get('account')?.id ?? null

@@ -5,7 +5,7 @@ import { telemetryKey } from '../domain/community/ports'
 import { checkTelemetry } from '../domain/community/validate'
 import type { Refusal } from '../domain/refusal'
 import { isoNow, ownedLap, save } from './load'
-import type { Deps } from './ports'
+import type { RequestServices } from './ports'
 
 export type StoreTelemetryInput = {
   accountId: AccountId
@@ -20,8 +20,8 @@ export type StoredTelemetry = {
   check: Lap['check']
 }
 
-export async function storeTelemetry(deps: Deps, input: StoreTelemetryInput): Promise<Result<StoredTelemetry, Refusal>> {
-  const owned = await ownedLap(deps, input.lapId, input.accountId)
+export async function storeTelemetry(services: RequestServices, input: StoreTelemetryInput): Promise<Result<StoredTelemetry, Refusal>> {
+  const owned = await ownedLap(services, input.lapId, input.accountId)
   if (!owned.ok) return owned
   const lap = owned.value
 
@@ -32,22 +32,22 @@ export async function storeTelemetry(deps: Deps, input: StoreTelemetryInput): Pr
   const checked = checkTelemetry(
     input.bytes,
     { startTickNanos: input.startTickNanos, endTickNanos: input.endTickNanos, lapTimeMs: lap.lapTimeMs },
-    deps.policy,
+    services.policy,
   )
   if (!checked.ok) return checked
   const { normalised, facts, verdict } = checked.value
 
   const key = telemetryKey(lap.id)
-  const object = await deps.objectStore.put(key, normalised)
+  const object = await services.objectStore.put(key, normalised)
   const next = applyTelemetry(
     lap,
     { ...object, key, sampleCount: facts.sampleCount, spanMs: facts.spanMs, rateHz: facts.rateHz },
     verdict,
-    isoNow(deps),
+    isoNow(services),
   )
   if (!next.ok) return next
 
-  const saved = await save(deps, next.value, lap.state)
+  const saved = await save(services, next.value, lap.state)
   if (!saved.ok) return saved
   return ok({ lap: saved.value, check: verdict })
 }

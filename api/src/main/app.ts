@@ -7,7 +7,7 @@ import { communityRoutes } from '../http/routes/community'
 import { meRoutes } from '../http/routes/me'
 import type { OtpMessage } from '../persistence/resend/email'
 import { createAuth } from './auth'
-import { createContainer } from './container'
+import { createRequestServices } from './services'
 
 export const HEALTH_BODY = { status: 'ok' } as const
 
@@ -28,9 +28,9 @@ export function createApp(options: AppOptions = {}) {
     return c.json(HEALTH_BODY)
   })
 
-  app.route('/v1/me', meRoutes(createContainer))
-  app.route('/v1/laps', lapRoutes(createContainer))
-  app.route('/v1/community', communityRoutes(createContainer))
+  app.route('/v1/me', meRoutes(createRequestServices))
+  app.route('/v1/laps', lapRoutes(createRequestServices))
+  app.route('/v1/community', communityRoutes(createRequestServices))
 
   app.on(['GET', 'POST'], '/api/auth/*', (c) => createAuth(c.env, options.sendOtp).handler(c.req.raw))
 

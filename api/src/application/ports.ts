@@ -5,7 +5,7 @@ import type { Clock } from '../domain/core/clock'
 import type { IdGen } from '../domain/core/ids'
 import type { ClipStore, LapRepository, ObjectStore } from '../domain/community/ports'
 
-export type Deps = {
+export type RequestServices = {
   accountRepository: AccountRepository
   lapRepository: LapRepository
   communityQuery: CommunityQuery

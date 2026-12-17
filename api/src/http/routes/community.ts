@@ -1,12 +1,12 @@
 import { Hono } from 'hono'
 import { browseCommunity } from '../../application/browse-community'
-import type { Deps } from '../../application/ports'
+import type { RequestServices } from '../../application/ports'
 import type { Env } from '../../config/env'
 import { BOARD_KINDS, type BoardCursor, type BoardKind, type BoardSort } from '../../domain/community/board'
 import { boardLapDto } from '../dto'
 import { problem } from '../problem'
 
-type MakeDeps = (bindings: Env['Bindings']) => Deps
+type MakeDeps = (bindings: Env['Bindings']) => RequestServices
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 

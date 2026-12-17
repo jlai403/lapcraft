@@ -4,35 +4,35 @@ import { normalizePsn, type AccountProfile } from '../domain/account/profile'
 import { settingsIssues, type AccountSettings } from '../domain/account/settings'
 import type { Refusal } from '../domain/refusal'
 import { isoNow } from './load'
-import type { Deps } from './ports'
+import type { RequestServices } from './ports'
 
-export async function getAccountProfile(deps: Deps, accountId: AccountId): Promise<AccountProfile> {
-  return (await deps.accountRepository.profile(accountId)) ?? { psn: null }
+export async function getAccountProfile(services: RequestServices, accountId: AccountId): Promise<AccountProfile> {
+  return (await services.accountRepository.profile(accountId)) ?? { psn: null }
 }
 
 export async function updateAccountProfile(
-  deps: Deps,
+  services: RequestServices,
   { accountId, psn }: { accountId: AccountId; psn: string | null },
 ): Promise<Result<AccountProfile, Refusal>> {
   const normalized = normalizePsn(psn)
   if (normalized.issue !== null) return err({ code: 'invalid_request', fields: [normalized.issue] })
 
-  await deps.accountRepository.saveProfile(accountId, normalized.value, isoNow(deps))
+  await services.accountRepository.saveProfile(accountId, normalized.value, isoNow(services))
   return ok({ psn: normalized.value })
 }
 
-export async function getAccountSettings(deps: Deps, accountId: AccountId): Promise<AccountSettings> {
-  return deps.accountRepository.settings(accountId)
+export async function getAccountSettings(services: RequestServices, accountId: AccountId): Promise<AccountSettings> {
+  return services.accountRepository.settings(accountId)
 }
 
 export async function updateAccountSettings(
-  deps: Deps,
+  services: RequestServices,
   { accountId, settings }: { accountId: AccountId; settings: AccountSettings },
 ): Promise<Result<AccountSettings, Refusal>> {
-  const merged = { ...(await deps.accountRepository.settings(accountId)), ...settings }
+  const merged = { ...(await services.accountRepository.settings(accountId)), ...settings }
   const issues = settingsIssues(merged)
   if (issues.length > 0) return err({ code: 'invalid_request', fields: issues })
 
-  await deps.accountRepository.saveSettings(accountId, settings, isoNow(deps))
+  await services.accountRepository.saveSettings(accountId, settings, isoNow(services))
   return ok(merged)
 }
