@@ -1,0 +1,73 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lapcraft-api",
+  "main": "src/main/app.ts",
+  "compatibility_date": "2026-11-26",
+  "workers_dev": false,
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "PASSKEYS_ENABLED": "true",
+    "BETTER_AUTH_URL": "https://api.lapcraft.jlai.ca",
+    "AUTH_TRUSTED_ORIGINS": "https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca",
+    "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
+    "OTP_DELIVERY": "resend"
+  },
+  // Replace both database_id values with the ids from `wrangler d1 create lapcraft`
+  // and `wrangler d1 create lapcraft-staging` before the first deploy.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lapcraft",
+      "database_id": "00000000-0000-0000-0000-00000000a001",
+      "migrations_dir": "src/persistence/d1/migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "OBJECTS",
+      "bucket_name": "lapcraft-objects-prod"
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "api.lapcraft.jlai.ca",
+      "custom_domain": true
+    }
+  ],
+  "env": {
+    "staging": {
+      "name": "lapcraft-api-staging",
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "PASSKEYS_ENABLED": "false",
+        "BETTER_AUTH_URL": "https://api-staging.lapcraft.jlai.ca",
+        "AUTH_TRUSTED_ORIGINS": "https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca",
+        "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
+        "OTP_DELIVERY": "resend"
+      },
+      "routes": [
+        {
+          "pattern": "api-staging.lapcraft.jlai.ca",
+          "custom_domain": true
+        }
+      ],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "lapcraft-staging",
+          "database_id": "00000000-0000-0000-0000-00000000a002",
+          "migrations_dir": "src/persistence/d1/migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "OBJECTS",
+          "bucket_name": "lapcraft-objects-staging"
+        }
+      ]
+    }
+  }
+}
