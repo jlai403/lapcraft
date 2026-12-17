@@ -113,10 +113,10 @@ main          imports everything
 
 ### Task 3: Better Auth
 
-**Files:** `api/src/main/auth.ts`, `api/auth.config.ts`, `api/src/http/auth.ts`, `api/src/persistence/resend/email.ts`, `api/src/persistence/d1/migrations/0001_auth.sql`, `api/vitest.worker.config.ts`, `api/test/worker/auth.test.ts`, `api/.env.schema`, `api/wrangler.jsonc`.
+**Files:** `api/src/main/auth.ts`, `api/auth.schema.ts`, `api/src/http/auth.ts`, `api/src/persistence/resend/email.ts`, `api/src/persistence/d1/migrations/0001_auth.sql`, `api/vitest.worker.config.ts`, `api/test/worker/auth.test.ts`, `api/.env.schema`, `api/wrangler.jsonc`.
 
 - [x] `betterAuth` with `emailOTP`, `bearer`, and `passkey` configured (`rpID: "lapcraft.jlai.ca"`), D1 adapter, `trustedOrigins` for both site origins, rate limiting on. OTPs are hashed at rest; passkeys are conditional on `PASSKEYS_ENABLED`, which is off on staging.
-- [x] Generate and apply the auth migration. Generated from the same options the Worker runs (`auth.config.ts`); applied to local D1 by the Worker test.
+- [x] Generate and apply the auth migration. Generated from the same options the Worker runs (`auth.schema.ts`); applied to local D1 by the Worker test.
 - [x] `requireAccount` middleware accepting a cookie or a bearer token; every route except `/v1/health` uses it. The `/v1` prefix is private by default, so a new route cannot be exposed by accident.
 - [x] Email delivery: Resend when `RESEND_API_KEY` is set; logs the code on staging and local, fails loudly in production without a key.
 - [x] Varlock owns the API environment: `api/.env.schema` declares every value with types and sensitivity, the 1Password plugin resolves `RESEND_API_KEY` from `op://lapcraft/resend api/api_key` through a service account token (`OP_TOKEN`, internal) in `api/.env.local`, `varlock-wrangler dev` injects validated values, and `bun run env:check` runs in CI with a placeholder key so the vault is not needed there.
