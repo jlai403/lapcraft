@@ -86,7 +86,6 @@ let viewer = ''
 describe('publish and fetch', () => {
   beforeAll(async () => {
     await applyD1Migrations(bindings.DB, bindings.TEST_MIGRATIONS)
-    // Two accounts keep the OTP sends under the three-per-minute limit.
     owner = await signIn('owner@example.com')
     viewer = await signIn('viewer@example.com')
   })
@@ -123,7 +122,6 @@ describe('publish and fetch', () => {
     const bytes = new Uint8Array(await telemetry.arrayBuffer())
     expect(bytes.byteLength).toBe(published.telemetry.bytes)
 
-    // Unpublish removes the bytes and retires the id.
     expect((await call(`/v1/laps/${id}`, { method: 'DELETE' }, viewer)).status).toBe(404)
     expect((await call(`/v1/laps/${id}`, { method: 'DELETE' }, owner)).status).toBe(204)
     expect((await call(`/v1/laps/${id}`, {}, viewer)).status).toBe(404)

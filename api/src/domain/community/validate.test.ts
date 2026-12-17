@@ -75,7 +75,6 @@ describe('checkTelemetry', () => {
   })
 
   it('flags a sample count that does not match the span', () => {
-    // Claim a lap twice as long; the file still has 5,700 samples.
     const result = check(fixture, { endTickNanos: START_TICK + 190_000_000_000, lapTimeMs: 188_000 })
     expect(reasonOf(result)).toBe('timer_mismatch')
   })
@@ -151,7 +150,6 @@ describe('checkTelemetry', () => {
   it('falls back to the file times when the client sends no ticks', () => {
     const result = check(fixture, { startTickNanos: 0, endTickNanos: 0 })
     if (!result.ok) throw new Error(JSON.stringify(result.error))
-    // The stored lead-in makes the header span a little longer than the lap.
     expect(result.value.facts.spanMs).toBe(97_915)
     expect(result.value.verdict.status).toBe('flagged')
   })

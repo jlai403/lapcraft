@@ -41,7 +41,6 @@ export type LapRow = {
   updated_at: string
 }
 
-/** Every column, in the order inserts and updates bind them. */
 export const LAP_COLUMNS = [
   'id',
   'owner_id',

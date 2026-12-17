@@ -17,7 +17,6 @@ export type BoardInput = {
   limit?: number
 }
 
-/** The board is a read of listed laps. It never hydrates an aggregate and never writes. */
 export function browseCommunity(deps: Deps, input: BoardInput): Promise<BoardPage> {
   const limit = Math.min(Math.max(input.limit ?? BOARD_PAGE_SIZE, 1), BOARD_MAX_PAGE_SIZE)
   return deps.community.browse({

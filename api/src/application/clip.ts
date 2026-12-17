@@ -35,7 +35,6 @@ async function publishedOwned(
   return owned
 }
 
-/** Start a multipart upload. The caller keeps the upload id and sends the parts. */
 export async function beginClipUpload(
   deps: Deps,
   command: { accountId: AccountId; lapId: string; bytes: number },
@@ -61,7 +60,6 @@ export async function beginClipUpload(
   })
 }
 
-/** Assemble the parts, check the container, then attach the clip to the published lap. */
 export async function completeClipUpload(
   deps: Deps,
   command: {
@@ -82,8 +80,6 @@ export async function completeClipUpload(
 
   const key = clipKey(command.lapId)
 
-  // The parts are invisible until they are assembled, so the container check runs
-  // on the finished object and a refusal deletes it.
   const upload = await deps.clips.resume(key, command.uploadId)
   const object = await upload.complete(command.parts)
 
@@ -121,7 +117,6 @@ export async function completeClipUpload(
   return ok({ bytes: object.bytes })
 }
 
-/** Stream a clip back to the owner or any signed-in account. The player downloads it, never plays from the server. */
 export async function openClip(
   deps: Deps,
   command: { viewerId: AccountId; lapId: string },
@@ -135,7 +130,6 @@ export async function openClip(
   return ok(object)
 }
 
-/** One part of an upload. Ownership is checked before the bytes are handed to R2. */
 export async function putClipPart(
   deps: Deps,
   command: { accountId: AccountId; lapId: string; uploadId: string; partNumber: number; bytes: Uint8Array },

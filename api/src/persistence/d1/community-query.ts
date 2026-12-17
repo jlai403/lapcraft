@@ -23,7 +23,6 @@ const SELECT = `select l.id, l.lap_time_ms, l.track_id, l.track_label, l.car_nam
        l.event_start_ms, l.event_end_ms, l.clip_key
   from laps l`
 
-/** `%`, `_` and `\` are literals in a search box, not wildcards. */
 function likePattern(q: string): string {
   return `%${q.toLowerCase().replace(/[\\%_]/g, (match) => `\\${match}`)}%`
 }

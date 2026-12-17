@@ -23,7 +23,6 @@ export type LapDto = {
   publishedAt: string | null
 }
 
-/** The wire shape. Internal fields (owner, keys) never cross this boundary. */
 export function lapDto(lap: Lap): LapDto {
   return {
     id: lap.id,

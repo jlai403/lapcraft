@@ -26,7 +26,6 @@ function lapBytes(): Uint8Array {
   return bytes
 }
 
-/** A 24 byte MP4 with only an `ftyp` box. The server checks the container, not the media. */
 function clipBytes(): Uint8Array {
   const bytes = new Uint8Array(24)
   const view = new DataView(bytes.buffer)
@@ -143,7 +142,6 @@ describe('clips', () => {
     expect(fetched.headers.get('Content-Type')).toBe('video/mp4')
     expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(bytes)
 
-    // Unpublish removes the object as well as the telemetry.
     expect((await call(`/v1/laps/${id}`, { method: 'DELETE' }, owner)).status).toBe(204)
     expect(await bindings.OBJECTS.get(`laps/${id}/clip.mp4`)).toBeNull()
     expect((await call(`/v1/laps/${id}/clip`, {}, viewer)).status).toBe(404)

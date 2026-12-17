@@ -30,7 +30,6 @@ export async function getLapTelemetry(
 
   const object = await deps.objects.get(ref.key)
   if (object === null) {
-    // The row promises bytes that are not there. That is a server fault, not a refusal.
     throw new Error(`telemetry object missing for ${lap.value.id}`)
   }
 

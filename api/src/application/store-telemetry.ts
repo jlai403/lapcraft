@@ -20,10 +20,6 @@ export type StoredTelemetry = {
   check: Lap['check']
 }
 
-/**
- * Validates the bytes, stores them under the lap's key, then moves the row to `stored`.
- * A file that parses but does not add up still stores and carries a flagged verdict.
- */
 export async function storeTelemetry(deps: Deps, command: StoreTelemetry): Promise<Result<StoredTelemetry, Refusal>> {
   const owned = await ownedLap(deps, command.lapId, command.accountId)
   if (!owned.ok) return owned

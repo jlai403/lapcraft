@@ -6,9 +6,7 @@ export type TrackRef = {
 }
 
 export type DriverName = {
-  /** As the driver wrote it. */
   psn: string
-  /** Case-folded identity for matching. */
   key: string
 }
 
@@ -45,7 +43,6 @@ export function driverCountry(raw: string | null | undefined): string | null {
   return COUNTRY_CODE.test(code) ? code : null
 }
 
-/** PSN IDs are case-insensitive; everything else keeps the driver's casing. */
 export function driverName(raw: string | null | undefined): DriverName | null {
   const psn = raw?.trim() ?? ''
   if (psn === '') return null
@@ -56,7 +53,6 @@ export function trackRef(id: string | null | undefined, label: string | null | u
   return { id: (id ?? '').trim(), label: (label ?? '').trim() }
 }
 
-/** A lap id also names an R2 prefix, so it must be a single safe path segment. */
 export function isLapId(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) && !value.includes('..')
 }
