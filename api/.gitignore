@@ -3,5 +3,6 @@ node_modules/
 worker-configuration.d.ts
 .dev.vars
 .env.local
+.env.local.schema
 .env.*.local
 .env
