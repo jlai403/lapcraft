@@ -13,5 +13,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "tools", "test", "auth.config.ts", "vitest.config.ts", "vitest.worker.config.ts"]
+  "include": ["src", "tools", "test", "auth.schema.ts", "vitest.config.ts", "vitest.worker.config.ts"]
 }
