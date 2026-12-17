@@ -6,10 +6,6 @@ import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import java.io.File
 import java.io.InputStream
 
-/**
- * Uploads the lap's own replay in parts. The lap is already published, so a failure
- * here costs the video, never the lap.
- */
 class UploadClip(private val api: CommunityApi) {
     suspend fun upload(
         serverId: String,
@@ -59,7 +55,6 @@ class UploadClip(private val api: CommunityApi) {
         }
     }
 
-    /** Read up to [size] bytes, so a part is always the size the server expects. */
     private fun readPart(stream: InputStream, size: Int): ByteArray {
         val buffer = ByteArray(size)
         var read = 0

@@ -1,13 +1,5 @@
 package io.github.jlai403.lapcraft.core.clip
 
-/**
- * The real presentation timestamps of a clip's video frames, in microseconds.
- *
- * Stepping by [targetUs] uses frame indices, so a press-and-hold walks exactly one frame per
- * repeat and never accumulates a duration error. Seek targets are aimed at the middle of the
- * target frame, which is unambiguous under EXACT seek and therefore can never land back on the
- * frame we just left.
- */
 class FrameTimeline private constructor(private val pts: LongArray) {
     val size: Int get() = pts.size
 

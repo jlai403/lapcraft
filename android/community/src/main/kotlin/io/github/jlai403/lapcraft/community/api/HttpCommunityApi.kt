@@ -16,10 +16,6 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 
-/**
- * Talks to the LapCraft API over plain [HttpURLConnection], as the GridStats client does.
- * The bearer token comes from the app; this class never stores it.
- */
 class HttpCommunityApi(
     baseUrl: String,
     private val token: () -> String?,

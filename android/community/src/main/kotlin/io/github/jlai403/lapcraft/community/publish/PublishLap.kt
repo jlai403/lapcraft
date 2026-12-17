@@ -13,10 +13,6 @@ data class PublishReport(
     val publishedAt: String?,
 )
 
-/**
- * Publish is three calls: draft metadata, telemetry bytes, then publish. The server
- * refuses without a track, a driver or checked telemetry, and the lap stays local.
- */
 class PublishLap(
     private val store: LapStore,
     private val api: CommunityApi,

@@ -2,7 +2,6 @@ package io.github.jlai403.lapcraft.community.api
 
 import kotlinx.serialization.Serializable
 
-/** The account's driver identity and the preferences that follow it. */
 data class AccountProfile(
     val email: String,
     val psn: String?,

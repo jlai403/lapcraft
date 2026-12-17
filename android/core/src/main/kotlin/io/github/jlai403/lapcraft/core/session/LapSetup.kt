@@ -1,9 +1,6 @@
 package io.github.jlai403.lapcraft.core.session
 
-/**
- * The car's driving-aid settings for a lap. GT7's telemetry carries the TCS-active flag only,
- * never the TCS level or brake balance, so both are entered by the driver.
- */
+/** GT7 telemetry carries only a TCS-active flag, so TCS level and brake balance are driver-entered. */
 val TCS_LEVELS = 0..5
 val BRAKE_BALANCE_LEVELS = -5..5
 

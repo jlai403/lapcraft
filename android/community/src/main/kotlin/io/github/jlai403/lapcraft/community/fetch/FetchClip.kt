@@ -7,7 +7,6 @@ import io.github.jlai403.lapcraft.core.session.LapOrigin
 import io.github.jlai403.lapcraft.core.session.LapStore
 import java.io.File
 
-/** Downloads a published lap's replay beside its telemetry. It never streams. */
 class FetchClip(
     private val store: LapStore,
     private val api: CommunityApi,

@@ -246,7 +246,6 @@ object LibraryArchive {
         val newLapFile = File(newDir, "lap.json")
         if (newLapFile.isFile) {
             val record = runCatching { json.decodeFromString<LapRecord>(newLapFile.readText()) }.getOrNull() ?: return null
-            // A fetched lap belongs to someone else; it never leaves the account gate.
             if (record.origin == LapOrigin.Fetched) return null
             val media = buildList {
                 val telemetry = File(newDir, "lap.gt7lap")

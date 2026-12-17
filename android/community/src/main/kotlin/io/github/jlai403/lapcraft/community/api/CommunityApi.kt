@@ -4,7 +4,6 @@ import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.events.EventTag
 import io.github.jlai403.lapcraft.core.session.LapRecord
 
-/** What a caller gets back from the community. Expected refusals are values, never exceptions. */
 sealed interface CommunityOutcome<out T> {
     data class Ok<T>(val value: T) : CommunityOutcome<T>
     data class Refused(val code: String, val detail: String? = null) : CommunityOutcome<Nothing>
@@ -39,7 +38,6 @@ data class PublishedLap(
 
 data class FetchedLap(
     val id: String,
-    /** A library lap: origin is Fetched, no clip, telemetry already normalised. */
     val record: LapRecord,
     val telemetry: ByteArray,
 )
@@ -49,10 +47,6 @@ enum class BoardSort(val wire: String) {
     Newest("newest"),
 }
 
-/**
- * A published lap as the board shows it. There is no telemetry and no record here:
- * a row becomes a library lap only when the driver fetches it.
- */
 data class BoardLap(
     val id: String,
     val lapTimeMs: Int,
