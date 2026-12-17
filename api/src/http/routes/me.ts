@@ -1,8 +1,8 @@
 import { Hono, type Context } from 'hono'
 import type { Deps } from '../../application/ports'
 import {
-  accountProfile,
-  accountSettings,
+  getAccountProfile,
+  getAccountSettings,
   updateAccountProfile,
   updateAccountSettings,
 } from '../../application/account'
@@ -36,7 +36,7 @@ export function meRoutes(makeDeps: MakeDeps): Hono<Env> {
     const account = accountOf(c)
     if (account === null) return problem({ code: 'unauthorized' })
 
-    const profile = await accountProfile(makeDeps(c.env), account)
+    const profile = await getAccountProfile(makeDeps(c.env), account)
     c.header('Cache-Control', 'no-store')
     return c.json({ id: account, email: emailOf(c), psn: profile.psn })
   })
@@ -63,7 +63,7 @@ export function meRoutes(makeDeps: MakeDeps): Hono<Env> {
     if (account === null) return problem({ code: 'unauthorized' })
 
     c.header('Cache-Control', 'no-store')
-    return c.json({ settings: await accountSettings(makeDeps(c.env), account) })
+    return c.json({ settings: await getAccountSettings(makeDeps(c.env), account) })
   })
 
   app.put('/settings', async (c) => {
