@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Publishes the bundled seed laps into a local community so the Community tab has
-# rows with replays. Local only: it adds two accounts and sessions to local D1.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

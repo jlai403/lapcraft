@@ -9,15 +9,9 @@ import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapStore
 import java.io.File
 
-/**
- * Publish then upload the replay, in one place so the edit sheet and the library row
- * menu cannot drift. The lap is live before the clip starts, so a clip failure never
- * costs the publish.
- */
 class PublishFlow(
     private val store: LapStore,
     private val api: CommunityApi,
-    /** The driver's country from the cached GridStats profile, carried on the server row. */
     private val driverCountryFor: (String?) -> String? = { null },
 ) {
     data class Outcome(

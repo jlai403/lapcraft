@@ -1,18 +1,7 @@
-/**
- * Release notes, newest first. Added by hand when a stable ships, so the page
- * says what a driver notices, not what the commits say.
- *
- * The oldest entry is the baseline: it lists everything the app does as of
- * that build. Every entry after it lists only what changed.
- */
 export interface ReleaseNote {
-  /** Version without the leading v, for example 0.2.407. */
   version: string
-  /** Stable release date, ISO. */
   date: string
-  /** One line under the version. */
   title: string
-  /** UI labels are wrapped in backticks and render as code. */
   items: string[]
 }
 
@@ -75,7 +64,6 @@ export const releases: ReleaseNote[] = [
   },
 ]
 
-/** Fails the build on a version, date, order, or copy mistake. */
 export function assertReleases(list: ReleaseNote[] = releases): void {
   const seen = new Set<string>()
   let previous = Number.POSITIVE_INFINITY
@@ -114,7 +102,6 @@ if (!firstRelease) throw new Error('release notes: at least one entry is require
 
 export const latestRelease = firstRelease
 
-/** 2026-12-06 becomes 6 December 2026. */
 export function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString('en-GB', {
     day: 'numeric',

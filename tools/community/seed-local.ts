@@ -1,15 +1,3 @@
-/**
- * Publishes the bundled seed laps into a local community, so the Community tab has
- * rows with replays to search, fetch and download.
- *
- * Local only. It writes two accounts and their sessions into local D1, because the
- * local API sends sign-in codes through Resend and nothing can read those. With a
- * session token in hand it drives the public API exactly as the app does: draft,
- * telemetry, publish, then the replay in parts.
- *
- * Usage: bun tools/community/seed-local.ts <seedDir> <apiBase> <d1Sqlite>
- */
-
 import { Database } from 'bun:sqlite'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,7 +36,7 @@ function randomId(): string {
   return crypto.randomUUID().replace(/-/g, '')
 }
 
-/** A local account and session, so the API sees a normal bearer token. */
+// Local API sends sign-in codes through Resend and nothing can read them, so seed accounts and sessions directly in local D1.
 function sessionFor(email: string): string {
   const now = new Date().toISOString()
   const expires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()

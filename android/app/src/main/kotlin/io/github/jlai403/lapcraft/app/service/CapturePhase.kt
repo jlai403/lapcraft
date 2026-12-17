@@ -1,13 +1,6 @@
 package io.github.jlai403.lapcraft.app.service
 
-/**
- * What the demo capture script is doing, as written to a global setting by
- * `tools/demo/capture.sh`.
- *
- * The value is `waiting:<seconds>`, `running`, `failed` or `off`. Waiting carries the
- * remaining budget so the notification can count down and the user knows when the
- * script will give up.
- */
+/** Phase written by tools/demo/capture.sh to a global setting: waiting:<seconds>, running, failed or off. */
 data class CapturePhase(
     val kind: Kind,
     val budgetSeconds: Int = 0,

@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Harvest and validate GT7 replay HUD lap-timer glyph templates.
-
-Usage:
-  hud.py --build --seed-laps <zip> --out <dir> [--fixtures <dir>]
-  hud.py --check --seed-laps <zip> --templates <dir>
-
-Build uses lap 01 only. Check validates on lap 02 (held out).
-"""
 from __future__ import annotations
 
 import argparse
@@ -24,18 +16,13 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageFilter
 
-# Normalized timer band in the source frame.
 BAND_X0, BAND_X1 = 0.36, 0.64
 BAND_Y0, BAND_Y1 = 0.16, 0.32
-# Glyph mask: luminance minus box blur.
 UPSCALE = 4
-BLUR_RADIUS = 12  # at upscaled resolution
+BLUR_RADIUS = 12
 MASK_THRESHOLD = 30
-# Cell normalization target. Large enough to keep 6/8/9 counters and thin strokes.
 CELL_W, CELL_H = 40, 48
-# Multi-exemplar templates kept per class.
 EXEMPLARS_PER_CLASS = 16
-# Classes we keep as templates.
 DIGITS = list("0123456789")
 PUNCT = [":", "."]
 MARK = "mark"
@@ -59,7 +46,7 @@ class Cell:
     x1: int
     y0: int
     y1: int
-    image: np.ndarray  # CELL_H x CELL_W float32 0..1
+    image: np.ndarray
 
 
 @dataclass
@@ -100,7 +87,6 @@ def ensure_frame_cache(video: str, cache_dir: str, fps: float, frame_count: int)
         return _FRAME_CACHE[key]
     d = os.path.join(cache_dir, 'frames_' + os.path.basename(os.path.dirname(video)))
     os.makedirs(d, exist_ok=True)
-    # extract all frames once, reuse an existing cache
     if not os.listdir(d):
         run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
              "-i", video, "-fps_mode", "passthrough", os.path.join(d, "%06d.png")])
@@ -114,7 +100,6 @@ def extract_frame(video: str, t: float, out: str, fps: float = 60.0, cache_dir: 
         idx = max(1, int(round(t * fps)) + 1)  # ffmpeg %06d starts at 1
         src = os.path.join(d, f"{idx:06d}.png")
         if os.path.exists(src):
-            # copy to out
             with open(src, 'rb') as fsrc, open(out, 'wb') as fdst:
                 fdst.write(fsrc.read())
             return
@@ -163,7 +148,6 @@ def format_timer(ms: int) -> str:
 
 def parse_timer(text: str) -> int | None:
     text = text.strip()
-    # M:SS.mmm or MM:SS.mmm
     if len(text) < 7:
         return None
     try:
@@ -202,15 +186,12 @@ def glyph_mask(band: np.ndarray) -> np.ndarray:
 
 
 def glyph_diff(band: np.ndarray) -> np.ndarray:
-    """Grayscale highlight image: positive luminance minus local background, 0..1."""
     blur = np.array(Image.fromarray(band).filter(ImageFilter.BoxBlur(BLUR_RADIUS)), dtype=np.float32)
     diff = band.astype(np.float32) - blur
-    # Fixed scale: bright HUD text is typically ~40-100 above local background.
     return np.clip(diff / 80.0, 0.0, 1.0).astype(np.float32)
 
 
 def _col_runs(sub: np.ndarray, gap_bridge: int = 2, thresh_frac: float = 0.05) -> list[tuple[int, int, int]]:
-    """Column runs (x0, x1, ink area) for a mask band, bridging 1-2 col gaps."""
     h, w = sub.shape
     col = sub.sum(axis=0)
     thresh = max(1, h * thresh_frac)
@@ -242,7 +223,6 @@ def _col_runs(sub: np.ndarray, gap_bridge: int = 2, thresh_frac: float = 0.05) -
 
 
 def find_timer_box(mask: np.ndarray) -> tuple[int, int, int, int] | None:
-    """Find the timer row band by looking for a central cluster of 7-10 cells."""
     h, w = mask.shape
     row_sum = mask.sum(axis=1)
     row_on = np.where(row_sum >= 2)[0]
@@ -311,14 +291,7 @@ def segment_cells(mask: np.ndarray, box: tuple[int, int, int, int]) -> list[tupl
 
 def normalize_cell(image: np.ndarray, cell_box: tuple[int, int, int, int], ref_h: int,
                    mask: np.ndarray | None = None) -> np.ndarray:
-    """Normalize a cell to CELL_H x CELL_W float32 0..1.
-
-    Ink bounds come from `mask` when given: the binary strong-ink map is stable
-    against the faint halo that a fixed slot can otherwise pick up. The resize
-    is Pillow's BILINEAR, which prefilters when downscaling;
-    `HudGlyphReader.resizeAntialias` mirrors it (horizontal pass first, 8-bit
-    rounding between passes).
-    """
+    """Mask ink bounds avoid halo pickup; Pillow BILINEAR prefilters when downscaling and HudGlyphReader mirrors it."""
     x0, y0, x1, y1 = cell_box
     crop = image[y0:y1 + 1, x0:x1 + 1].astype(np.float32)
     cw = x1 - x0 + 1
@@ -336,7 +309,6 @@ def normalize_cell(image: np.ndarray, cell_box: tuple[int, int, int, int], ref_h
     x_min, x_max = int(xs.min()), int(xs.max())
     crop = crop[y_min:y_max + 1, x_min:x_max + 1]
     gh, gw = crop.shape
-    # Scale by reference height (timer box ink height) so dots/colons keep relative size.
     scale = (CELL_H - 2) / max(1, ref_h)
     nw = min(CELL_W - 2, max(1, int(round(gw * scale))))
     nh = min(CELL_H - 2, max(1, int(round(gh * scale))))
@@ -384,7 +356,6 @@ def cell_aspect(cell_box: tuple[int, int, int, int], mask: np.ndarray) -> float:
 
 
 def _kmeans(data: np.ndarray, k: int, iters: int = 20, seed: int = 1) -> list[np.ndarray]:
-    """Simple k-means returning k centroids as float32 arrays shaped like data[0]."""
     n = len(data)
     if n == 0:
         return []
@@ -393,7 +364,6 @@ def _kmeans(data: np.ndarray, k: int, iters: int = 20, seed: int = 1) -> list[np
     if k >= n:
         return [flat[i].reshape(shape).copy() for i in range(n)]
     rng = np.random.default_rng(seed)
-    # init: first random, rest by max-min distance
     centers = [flat[int(rng.integers(0, n))].copy()]
     d2 = np.full(n, np.inf, dtype=np.float64)
     for _ in range(1, k):
@@ -440,7 +410,6 @@ ATLAS_PIPELINE_VERSION = 2
 
 
 def save_templates_bin(path: str, templates: list[Template]) -> None:
-    """Write the compact atlas the app reads: HUD2, version, cell size, count, glyphs."""
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -496,8 +465,7 @@ def read_frame(frame: np.ndarray, templates: list[Template]) -> ReadResult:
     if not cells:
         return ReadResult(None, 0.0, [], [])
     ref_h = max(1, box[3] - box[1] + 1)
-    # Match each cell
-    per_cell = []  # list of topk
+    per_cell = []
     cell_chars = []
     cell_scores = []
     aspects = []
@@ -510,17 +478,13 @@ def read_frame(frame: np.ndarray, templates: list[Template]) -> ReadResult:
         cell_chars.append(top[0][0] if top else '?')
         cell_scores.append(top[0][1] if top else 0.0)
 
-    # Build candidate string by dropping marks at ends
-    # Try best interpretation
     best = _best_parse(per_cell, mask, cells)
     return best
 
 
 def _best_parse(per_cell: list[list[tuple[str, float]]], mask: np.ndarray, cells: list) -> ReadResult:
-    # remove leading/trailing marks
     chars = [c[0][0] for c in per_cell]
     scores = [c[0][1] for c in per_cell]
-    # Try stripping mark class from ends
     candidates = []
     indices = list(range(len(per_cell)))
     def strip_marks(idxs):
@@ -534,7 +498,6 @@ def _best_parse(per_cell: list[list[tuple[str, float]]], mask: np.ndarray, cells
     candidates.append(base)
     if base != indices:
         candidates.append(indices)
-    # also try dropping 1-2 from either end (handles misclassified marks)
     for dl in range(0, 3):
         for dr in range(0, 3):
             if dl == 0 and dr == 0:
@@ -544,7 +507,6 @@ def _best_parse(per_cell: list[list[tuple[str, float]]], mask: np.ndarray, cells
             sl = indices[dl:len(indices) - dr]
             if 7 <= len(sl) <= 9 and sl not in candidates:
                 candidates.append(sl)
-    # Try to find a valid parse from top-1, then top-2 combinations
     best_res = ReadResult(None, 0.0, chars, scores)
     for idxs in candidates:
         s = ''.join(per_cell[i][0][0] for i in idxs)
@@ -554,11 +516,9 @@ def _best_parse(per_cell: list[list[tuple[str, float]]], mask: np.ndarray, cells
                 best_res = ReadResult(s, sc, chars, scores)
     if best_res.text is not None:
         return best_res
-    # Try top-2 combinations (limited)
     for idxs in candidates:
         if len(idxs) < 7 or len(idxs) > 9:
             continue
-        # build choices per position: top 2 non-mark unless it's mark
         choices = []
         for i in idxs:
             opts = []
@@ -567,7 +527,6 @@ def _best_parse(per_cell: list[list[tuple[str, float]]], mask: np.ndarray, cells
                     opts.append((ch, sc))
             if not opts:
                 opts = [(per_cell[i][0][0], per_cell[i][0][1])]
-            # dedupe
             seen = set()
             uniq = []
             for ch, sc in opts:
@@ -575,11 +534,9 @@ def _best_parse(per_cell: list[list[tuple[str, float]]], mask: np.ndarray, cells
                     seen.add(ch)
                     uniq.append((ch, sc))
             choices.append(uniq[:2])
-        # limit combinations
         import itertools
         combos = list(itertools.product(*choices))
         if len(combos) > 64:
-            # prioritize by score
             combos = sorted(combos, key=lambda c: -sum(s for _, s in c))[:64]
         for combo in combos:
             s = ''.join(ch for ch, _ in combo)
@@ -596,16 +553,14 @@ def build_templates(seed_zip: str, out_dir: str, fixtures_dir: str | None = None
         laps = load_seed_laps(seed_zip, td)
         if not laps:
             raise SystemExit('no laps found in seed zip')
-        lap = laps[0]  # lap 01 only
+        lap = laps[0]
         fc = cache_dir or td
         if cache_dir:
             os.makedirs(cache_dir, exist_ok=True)
         print(f'build: using {lap.lap_id} frames={lap.frame_count} fps={lap.fps:.3f} lap={lap.lap_time_ms}ms')
-        # collect samples per class
         samples: dict[str, list[np.ndarray]] = {c: [] for c in CLASSES}
         aspects: dict[str, list[float]] = {c: [] for c in CLASSES}
         fixtures = []
-        # sample every 10th frame for speed, plus dense around start/end
         indices = set(range(0, lap.frame_count, 5))
         for i in range(0, min(lap.frame_count, 120)):
             indices.add(i)
@@ -632,14 +587,8 @@ def build_templates(seed_zip: str, out_dir: str, fixtures_dir: str | None = None
             if len(cells) == 0:
                 skipped += 1
                 continue
-            # map cells to truth string
-            # Expected format M:SS.mmm -> chars ['M',':','S','S','.','m','m','m'] length 8
-            # but marks may be at ends
-            # find best alignment: drop leading/trailing mark-like cells
             ref_h = max(1, box[3] - box[1] + 1)
             cell_imgs = [(cb, normalize_cell(diff, cb, ref_h), cell_aspect(cb, mask)) for cb in cells]
-            # Heuristic: identify marks as very small/wide-narrow at edges
-            # try aligning by removing 0-2 from each end
             aligned = _align_cells_to_truth(cell_imgs, truth)
             if aligned is None:
                 skipped += 1
@@ -657,7 +606,6 @@ def build_templates(seed_zip: str, out_dir: str, fixtures_dir: str | None = None
         print(f'build: used {used} frames, skipped {skipped}')
         for c in CLASSES:
             print(f'  {c}: {len(samples[c])} samples')
-        # build multi-exemplar templates by k-means clustering
         templates = []
         for c in CLASSES:
             imgs = samples[c]
@@ -689,7 +637,6 @@ def _is_colon_like(img: np.ndarray, asp: float) -> bool:
         return False
     if asp > 0.6:
         return False
-    # check ink distribution within ink bounding box
     y0, y1 = ys.min(), ys.max()
     x0, x1 = xs.min(), xs.max()
     ink = img[y0:y1 + 1, x0:x1 + 1]
@@ -711,7 +658,6 @@ def _is_dot_like(img: np.ndarray, asp: float) -> bool:
         return False
     ink_w = xs.max() - xs.min() + 1
     ink_h = ys.max() - ys.min() + 1
-    # dot: small, roughly square-ish, in lower part of canvas
     if ink_h > h * 0.45 or ink_w > w * 0.55:
         return False
     cy = ys.mean()
@@ -719,10 +665,8 @@ def _is_dot_like(img: np.ndarray, asp: float) -> bool:
 
 
 def _align_cells_to_truth(cell_imgs, truth: str):
-    # cell_imgs: list of (box, norm_img, aspect)
     n = len(cell_imgs)
     tlen = len(truth)
-    # try dropping 0..2 from each end
     candidates = []
     for dl in range(0, 3):
         for dr in range(0, 3):
@@ -741,7 +685,6 @@ def _align_cells_to_truth(cell_imgs, truth: str):
                     if not _is_dot_like(img, asp):
                         ok = False; break
                 else:
-                    # digit should not look like dot or colon
                     if _is_dot_like(img, asp) and asp < 0.6:
                         ok = False; break
             if ok:
@@ -761,7 +704,6 @@ def _align_cells_to_truth(cell_imgs, truth: str):
             return s
         candidates.sort(key=score, reverse=True)
         return list(zip(candidates[0], truth))
-    # fallback: if count matches exactly and punctuation positions look plausible by aspect, accept
     if n == tlen:
         ok = True
         for i, ch in enumerate(truth):
@@ -814,12 +756,6 @@ SLOT_MARGIN = 3
 
 def calibrate(frame: np.ndarray, box: tuple[int, int, int, int] | None = None
               ) -> tuple[tuple[int, int, int, int], list[tuple[int, int]]] | None:
-    """Find the timer box and the eight fixed x-slots from one clean frame.
-
-    Requires exactly eight column runs with a colon at position 1 and a dot at
-    position 4. A stray or split run makes the frame unusable for calibration,
-    so the caller should try another frame.
-    """
     band, _, _ = crop_band(frame)
     mask = glyph_mask(band)
     diff = glyph_diff(band)
@@ -842,11 +778,9 @@ def calibrate(frame: np.ndarray, box: tuple[int, int, int, int] | None = None
 
 
 def _select_timer_cells(prep: FramePrep) -> list[int] | None:
-    """Pick 8 cell indices corresponding to M:SS.mmm, or None."""
     n = len(prep.cells)
     if n < 8:
         return None
-    # try all contiguous subsequences of length 8, prefer ones where pos1 is colon-like, pos5 dot-like
     best = None
     best_score = -1e9
     for start in range(0, n - 7):
@@ -855,13 +789,12 @@ def _select_timer_cells(prep: FramePrep) -> list[int] | None:
         for j, ci in enumerate(idxs):
             asp = prep.cell_aspects[ci]
             img = prep.cell_imgs[ci]
-            if j == 1:  # colon
+            if j == 1:
                 sc += 2.0 if _is_colon_like(img, asp) else -2.0
-            elif j == 5:  # dot
+            elif j == 5:
                 sc += 2.0 if _is_dot_like(img, asp) else -2.0
             else:
                 sc += -1.0 if (_is_colon_like(img, asp) or _is_dot_like(img, asp)) else 0.5
-        # prefer centered (drop marks at ends)
         dropped_left = start
         dropped_right = n - (start + 8)
         sc -= 0.1 * abs(dropped_left - dropped_right)
@@ -873,7 +806,6 @@ def _select_timer_cells(prep: FramePrep) -> list[int] | None:
     return best
 
 
-# Enclosed-background counts for the HUD digits. None = too font dependent to trust.
 _HOLE_EXPECT = {
     '0': 1, '1': 0, '2': 0, '3': 0, '4': None, '5': 0,
     '6': 1, '7': 0, '8': 2, '9': 1, ':': None, '.': None,
@@ -883,11 +815,7 @@ _EIGHT = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 
 
 def _hole_count(img: np.ndarray, thresh: float = 0.3) -> int:
-    """Count enclosed background regions (digit counters) in a normalized cell.
-
-    Background uses 8-connectivity so a one-pixel diagonal bridge between an
-    antialiased glyph and itself does not close a counter that is visually open.
-    """
+    """Background uses 8-connectivity so a one-pixel diagonal bridge on an antialiased glyph cannot close an open counter."""
     h, w = img.shape
     ink = img > thresh
     seen = np.zeros((h, w), dtype=bool)
@@ -930,7 +858,6 @@ def _hole_count(img: np.ndarray, thresh: float = 0.3) -> int:
 
 
 def _score_table(prep: FramePrep, idxs: list[int], templates: list[Template]) -> dict[tuple[int, str], float]:
-    """Precompute best NCC score for each (cell_index_in_idxs, char)."""
     by_char: dict[str, list[Template]] = {}
     for t in templates:
         by_char.setdefault(t.char, []).append(t)
@@ -964,7 +891,6 @@ def _hypothesis_score_text(timer_text: str, table: dict[tuple[int, str], float])
 
 def read_frame_hypothesis(frame: np.ndarray, templates: list[Template],
                           expected_ms: int, window_ms: int = 2000) -> ReadResult:
-    """Read by scoring candidate timer strings near expected_ms."""
     prep = prepare_frame(frame)
     if prep is None:
         return ReadResult(None, 0.0, [], [])
@@ -974,7 +900,6 @@ def read_frame_hypothesis(frame: np.ndarray, templates: list[Template],
     table = _score_table(prep, idxs, templates)
     best_text = None
     best_sc = -1e9
-    # Coarse pass then fine pass around best.
     for step, radius in [(50, window_ms), (1, 120)]:
         center = expected_ms if best_text is None else (parse_timer(best_text) or expected_ms)
         lo = max(0, center - (window_ms if step > 1 else radius))
@@ -998,7 +923,7 @@ def check_templates(seed_zip: str, templates_dir: str, hypothesis: bool = False,
         if len(laps) < 2:
             print('ERROR: need at least 2 laps in seed zip', file=sys.stderr)
             return 2
-        lap = laps[1]  # lap 02 held out
+        lap = laps[1]
         mode = 'hypothesis' if hypothesis else 'classify'
         print(f'check: using {lap.lap_id} frames={lap.frame_count} fps={lap.fps:.3f} lap={lap.lap_time_ms}ms leadIn={lap.lead_in_ms}ms mode={mode}')
         frame_path = os.path.join(td, 'frame.png')
@@ -1011,7 +936,6 @@ def check_templates(seed_zip: str, templates_dir: str, hypothesis: bool = False,
         no_read = 0
         misreads = []
         char_errors: dict[str, int] = {}
-        # evaluate frames where timer is running: after lead-in, before end
         start_idx = max(0, int(math.floor(lap.lead_in_ms * lap.fps / 1000.0)) - 2)
         end_idx = min(lap.frame_count, int(math.ceil((lap.lead_in_ms + lap.span_ms) * lap.fps / 1000.0)) + 2)
         for idx in range(start_idx, end_idx):
@@ -1036,14 +960,12 @@ def check_templates(seed_zip: str, templates_dir: str, hypothesis: bool = False,
                 continue
             err_ms = abs(read_ms - truth_ms)
             err_frames = err_ms / (1000.0 / lap.fps) * (lap.lap_time_ms / lap.span_ms)
-            # within 1 frame of truth
-            if err_frames <= 1.5:  # 1.5 frames tolerance for quantization
+            if err_frames <= 1.5:
                 within1 += 1
             if res.text == truth:
                 correct += 1
             else:
                 misreads.append({'idx': idx, 'clip_ms': clip_ms, 'truth': truth, 'read': res.text, 'err_ms': err_ms})
-                # per-char
                 for a, b in zip(truth, res.text):
                     if a != b:
                         char_errors[f'{a}->{b}'] = char_errors.get(f'{a}->{b}', 0) + 1
@@ -1061,7 +983,6 @@ def check_templates(seed_zip: str, templates_dir: str, hypothesis: bool = False,
                 return m.get('err_ms', 1e9)
             for m in sorted(misreads, key=err_key, reverse=True)[:15]:
                 print(f'  idx={m["idx"]} clip={m["clip_ms"]:.1f}ms truth={m["truth"]} read={m.get("read")}')
-        # gate
         if pct_1 < 99.0:
             print(f'FAIL: within-1.5-frame accuracy {pct_1:.2f}% < 99%')
             return 1
@@ -1071,7 +992,6 @@ def check_templates(seed_zip: str, templates_dir: str, hypothesis: bool = False,
 
 def export_frames(seed_zip: str, out_dir: str, cache_dir: str | None = None,
                   lap_index: int = 1) -> None:
-    """Export full 1280x720 frames plus a manifest for the core reader test."""
     os.makedirs(out_dir, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         laps = load_seed_laps(seed_zip, td)
@@ -1084,8 +1004,7 @@ def export_frames(seed_zip: str, out_dir: str, cache_dir: str | None = None,
         for i in range(10):
             frac = 0.15 + 0.70 * i / 9
             target = lap.lead_in_ms + frac * lap.span_ms
-            # Pick a frame mid-second so the seconds digit has settled. The
-            # millisecond digits roll every frame and are never stable.
+            # Pick a mid-second frame: GT7's millisecond digits roll every frame and are never stable.
             best_idx = None
             best_frac_err = 1e9
             base = int(round(target * lap.fps / 1000.0))
@@ -1141,7 +1060,6 @@ def cell_placement(image: np.ndarray, cell_box: tuple[int, int, int, int], ref_h
 
 
 def _blocks(img: np.ndarray, blocks: int = 4) -> list[float]:
-    """Mean of each blocks x blocks tile of a normalized cell."""
     h, w = img.shape
     out = []
     for by in range(blocks):
@@ -1153,11 +1071,6 @@ def _blocks(img: np.ndarray, blocks: int = 4) -> list[float]:
 
 
 def export_conformance(frames_dir: str, templates_dir: str) -> None:
-    """Write intermediates for the same frames the core test reads.
-
-    The Kotlin reader must reproduce every number here; a drift in band crop,
-    upscale, mask, box, segmentation, or normalization fails the core test.
-    """
     templates = load_templates(templates_dir)
     with open(os.path.join(frames_dir, 'frames.json')) as f:
         frames = json.load(f)
@@ -1205,7 +1118,6 @@ def export_fixtures(seed_zip: str, out_dir: str) -> None:
         manifest = []
         for lap in laps:
             frame_path = os.path.join(td, 'frame.png')
-            # export a few key frames
             targets = [0, 100, 500, 1000, 2000, 3000, 4000, 5000]
             if lap.frame_count > 100:
                 targets += [lap.frame_count - 2]
@@ -1221,7 +1133,6 @@ def export_fixtures(seed_zip: str, out_dir: str) -> None:
                 mask = glyph_mask(band)
                 box = find_timer_box(mask)
                 name = f'{lap.lap_id}_f{idx:05d}.png'
-                # save tight crop around box or band
                 if box is not None:
                     x0, y0, x1, y1 = box
                     pad = 4
@@ -1243,7 +1154,6 @@ def export_fixtures(seed_zip: str, out_dir: str) -> None:
 
 
 def frozen_end_check(seed_zip: str, templates_dir: str) -> int:
-    """Find frozen end-of-lap timer by scoring the known lap time string."""
     templates = load_templates(templates_dir)
     with tempfile.TemporaryDirectory() as td:
         laps = load_seed_laps(seed_zip, td)
@@ -1254,7 +1164,6 @@ def frozen_end_check(seed_zip: str, templates_dir: str) -> int:
         target = format_timer(lap.lap_time_ms)
         print(f'frozen_end: {lap.lap_id} lap={lap.lap_time_ms}ms target={target} leadIn={lap.lead_in_ms}ms span={lap.span_ms:.1f}ms')
         frame_path = os.path.join(td, 'frame.png')
-        # Search last 5s of clip for the frozen target string
         clip_dur_ms = lap.frame_count * 1000.0 / lap.fps
         search_start_ms = max(0, lap.lead_in_ms + lap.span_ms - 5000)
         search_end_ms = clip_dur_ms
@@ -1276,18 +1185,15 @@ def frozen_end_check(seed_zip: str, templates_dir: str) -> int:
             table = _score_table(prep, idxs, templates)
             sc = _hypothesis_score_text(target, table)
             scores.append((idx, clip_ms, sc))
-        # Find best scoring frame and also best run
         scores.sort(key=lambda x: -x[2])
         print('top 10 frames by target score:')
         for idx, clip_ms, sc in scores[:10]:
             print(f'  idx={idx} clip={clip_ms:.1f}ms score={sc:.4f}')
-        # Find longest/highest run where score is close to best
         best_sc = scores[0][2] if scores else -1e9
         thresh = best_sc - 0.05
         good = [(idx, clip_ms, sc) for idx, clip_ms, sc in sorted(scores, key=lambda x: x[0]) if sc >= thresh]
         print(f'frames within 0.05 of best ({best_sc:.4f}): {len(good)}')
         if good:
-            # take median clip_ms of good frames as end estimate
             good_clip = [c for _, c, _ in good]
             est_end = float(np.median(good_clip))
             est_start = est_end - lap.span_ms
@@ -1298,12 +1204,6 @@ def frozen_end_check(seed_zip: str, templates_dir: str) -> int:
 def _bounded_read(table, lap: LapMeta, clip_ms: float, start_max_ms: float,
                   slack_ms: float = 500.0, alt_gap_ms: int = 20
                   ) -> tuple[int, float, float]:
-    """Read the timer within the plausible window for a start in [0, start_max].
-
-    Returns (timer_ms, score, margin). The margin is the best score minus the
-    best score at least `alt_gap_ms` away, so an ambiguous digit shows up as a
-    small margin instead of a confident-looking read.
-    """
     ratio = lap.lap_time_ms / lap.span_ms
     lo = max(0, int((clip_ms - start_max_ms) * ratio) - int(slack_ms))
     hi = min(lap.lap_time_ms, int(clip_ms * ratio) + int(slack_ms))
@@ -1354,12 +1254,6 @@ def _vote_start(reads: list[tuple[float, int, float]], lap: LapMeta, bin_ms: flo
                 start_max_ms: float | None = None,
                 min_margin: float | None = None,
                 drop_stalled: bool = True) -> dict | None:
-    """Consensus on start using the known slope. Returns fit dict or None.
-
-    Reads are (clip_ms, timer_ms, margin). Reads outside the plausible start
-    window, below the margin floor, or stalled at the same timer value are
-    dropped before clustering.
-    """
     if min_margin is not None:
         reads = [r for r in reads if r[2] >= min_margin]
     ordered = sorted(reads, key=lambda r: r[0])
@@ -1398,7 +1292,6 @@ def _vote_start(reads: list[tuple[float, int, float]], lap: LapMeta, bin_ms: flo
     if best_mask is None or best_count < 3:
         return None
     in_starts = starts[best_mask]
-    # Trim the extreme 10% before averaging so one borderline read cannot drag it.
     if len(in_starts) >= 5:
         k = max(1, len(in_starts) // 10)
         s = np.sort(in_starts)
@@ -1419,7 +1312,6 @@ def _vote_start(reads: list[tuple[float, int, float]], lap: LapMeta, bin_ms: flo
 
 def _read_pool(lap: LapMeta, templates, td: str, pool: int,
                cache_dir: str | None = None) -> list[tuple[float, int, float, int]]:
-    """Read `pool` frames spread over the lap. Returns (clip_ms, read_ms, score, truth_ms)."""
     frame_path = os.path.join(td, 'frame.png')
     cache = cache_dir or td
 
@@ -1434,7 +1326,6 @@ def _read_pool(lap: LapMeta, templates, td: str, pool: int,
         extract_frame(lap.video_path, clip_actual / 1000.0, frame_path, lap.fps, cache)
         return np.array(Image.open(frame_path).convert('L')), clip_actual
 
-    # Calibrate the timer box and the eight fixed slots once, on a clean frame.
     box = None
     slots = None
     for i in range(pool):
@@ -1446,7 +1337,6 @@ def _read_pool(lap: LapMeta, templates, td: str, pool: int,
     if box is None:
         return []
 
-    # Plausible start range from the clip length: a lap clip is about one span long.
     clip_dur_ms = lap.frame_count * 1000.0 / lap.fps
     start_max_ms = max(1200.0, clip_dur_ms - lap.span_ms + 600.0)
 
@@ -1466,7 +1356,6 @@ def _read_pool(lap: LapMeta, templates, td: str, pool: int,
 def e2e_check(seed_zip: str, templates_dir: str, pool: int = 80, probes: int = 7,
               trials: int = 200, cache_dir: str | None = None, show_reads: bool = False,
               lap_index: int = 1) -> int:
-    """Read a pool of frames, then measure start recovery with random probe subsets."""
     import random
     templates = load_templates(templates_dir)
     with tempfile.TemporaryDirectory() as td:

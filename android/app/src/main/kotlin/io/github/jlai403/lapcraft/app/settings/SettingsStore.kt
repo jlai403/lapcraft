@@ -136,7 +136,6 @@ class SettingsStore(context: Context) {
         get() = prefs.getString(KEY_ACCOUNT_EMAIL, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_ACCOUNT_EMAIL, value).apply()
 
-    /** Follows the account when signed in. Device-local, never itself synced. */
     var syncSettings: Boolean
         get() = prefs.getBoolean(KEY_SYNC_SETTINGS, true)
         set(value) = prefs.edit().putBoolean(KEY_SYNC_SETTINGS, value).apply()

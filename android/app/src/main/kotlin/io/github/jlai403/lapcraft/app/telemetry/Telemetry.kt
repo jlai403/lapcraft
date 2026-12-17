@@ -9,14 +9,6 @@ import com.posthog.android.PostHogAndroidConfig
 import io.github.jlai403.lapcraft.BuildConfig
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 
-/**
- * Thin wrapper around the PostHog SDK. Nothing else in the app imports
- * PostHog directly, so the SDK can be swapped or removed in one place.
- *
- * Consent is explicit and off by default: [initIfEnabled] does nothing
- * unless the user opted in, and [setEnabled] is the only way to turn it
- * on. No network call happens while disabled.
- */
 object Telemetry {
     private const val PROP_INTERNAL = "is_internal"
 
@@ -46,13 +38,9 @@ object Telemetry {
             host = BuildConfig.POSTHOG_HOST,
         ).apply {
             captureApplicationLifecycleEvents = true
-            // Identified-only keeps other installs anonymous while letting the
-            // internal device carry a person property for PostHog filtering.
             personProfiles = PersonProfiles.IDENTIFIED_ONLY
             disableGeoIp = true
-            // Capture uncaught exceptions only for non-Play installs, which
-            // have no Play Console vitals coverage. Play installs already get
-            // crash stacks there, so capturing here would double count.
+            // Capture uncaught exceptions only for non-Play installs; Play installs already get crash stacks through Play Console, so capturing here would double count.
             errorTrackingConfig.autoCapture = !isPlayInstall
             sessionReplay = false
             surveys = false

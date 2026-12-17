@@ -36,11 +36,6 @@ import io.github.jlai403.lapcraft.core.session.LapStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/**
- * The account and the driver it drives: sign-in status, the account's PSN ID, the
- * cached GT GridStats profile, the preferences that follow the account, and the
- * less-used driver tools behind one disclosure.
- */
 @Composable
 internal fun AccountSection(
     accountEmail: String,
@@ -519,7 +514,6 @@ internal fun AccountSection(
     }
 }
 
-/** Drivers on saved laps whose cached profile is missing or carries a stale rating. */
 private fun staleDriverPsns(store: DriverProfileStore, sessionStore: LapStore): List<String> {
     val expectRating = !store.apiKey.isNullOrBlank()
     val now = System.currentTimeMillis()

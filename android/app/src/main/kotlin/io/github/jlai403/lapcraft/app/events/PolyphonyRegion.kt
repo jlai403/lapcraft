@@ -2,11 +2,7 @@ package io.github.jlai403.lapcraft.app.events
 
 import java.util.Locale
 
-/**
- * Polyphony publishes one championship schedule file per region folder.
- * The folder is not the JSON's region_id: Europe is 2, Asia 4, Oceania 5,
- * North America 6, South America 7.
- */
+/** Polyphony's schedule folder is not the JSON region_id: Europe 2, Asia 4, Oceania 5, North America 6, South America 7. */
 object PolyphonyRegion {
     const val EUROPE = 2
     const val ASIA = 4

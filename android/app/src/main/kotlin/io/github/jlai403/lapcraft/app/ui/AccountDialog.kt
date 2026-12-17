@@ -26,11 +26,6 @@ import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.displayMessage
 import kotlinx.coroutines.launch
 
-/**
- * Sign-in and sign-out share one dialog between Settings and the Community tab.
- * [tagPrefix] keeps their test tags apart; [onSignedIn] lets the caller adopt the
- * account (Settings syncs the PSN, the tab reloads the board).
- */
 @Composable
 internal fun AccountDialog(
     api: CommunityApi,

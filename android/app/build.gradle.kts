@@ -30,9 +30,6 @@ val gitSha = runCatching {
         .get()
 }.getOrDefault("dev")
 
-// Release variants never fall back to the public debug key: fail the build when a
-// signed variant is requested without one. Checked from the requested task names so
-// debug builds, tests and lint keep working with no secrets configured.
 val hasReleaseSigning = providers.environmentVariable("LAPCRAFT_KEYSTORE").isPresent
 val releaseRequested = gradle.startParameter.taskNames.any {
     it.contains("Stable", ignoreCase = true) || it.contains("Preview", ignoreCase = true)
@@ -46,7 +43,6 @@ if (releaseRequested && !hasReleaseSigning) {
 
 android {
     namespace = "io.github.jlai403.lapcraft"
-    // Preview trigger: no functional change.
     compileSdk = 36
 
     defaultConfig {
@@ -63,8 +59,6 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // A checked-in debug key keeps GitHub Actions APKs updatable over each other.
-    // Release builds must use their own key.
     signingConfigs {
         getByName("debug") {
             storeFile = rootProject.file("ci/debug.keystore")
@@ -88,8 +82,6 @@ android {
 
     buildTypes {
         getByName("debug") {
-            // Dev build: its own package so it installs beside stable and preview,
-            // with an amber DEBUG icon and label.
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             buildConfigField("String", "COMMUNITY_API_URL", "\"https://debug.api.lapcraft.jlai.ca\"")
@@ -114,8 +106,6 @@ android {
     }
 
     androidResources {
-        // The seed-laps.zip asset stores already-compressed HEVC clips; do not
-        // deflate it a second time, and keep it streamable for fast extraction.
         noCompress += "zip"
     }
 
@@ -131,10 +121,7 @@ android {
     }
 }
 
-// Robolectric fetches android-all at test runtime via MavenArtifactFetcher, which
-// bypasses Gradle's cache, retries and mirrors, so a single Maven Central blip
-// fails every Robolectric test class. Declare the jar as a real dependency and
-// point Robolectric at the resolved copy so it never leaves the machine.
+// Robolectric's MavenArtifactFetcher bypasses Gradle's cache, retries and mirrors at test runtime, so resolve android-all as a real dependency and point it at the copy.
 val robolectricJars by configurations.creating {
     isCanBeResolved = true
     isCanBeConsumed = false

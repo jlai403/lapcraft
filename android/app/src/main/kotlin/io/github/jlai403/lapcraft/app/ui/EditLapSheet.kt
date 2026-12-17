@@ -820,10 +820,6 @@ private fun suggestionRank(event: CachedEvent, lapMs: Long?): Int {
     }
 }
 
-/**
- * The feed only holds this and next week. Keep the events already tagged in the
- * library in the picker so an older lap can still be tagged.
- */
 private fun eventsWithHistory(context: android.content.Context, cached: List<CachedEvent>): List<CachedEvent> {
     val cachedIds = cached.map { it.id }.toSet()
     val history = lapStore(context).summaries()

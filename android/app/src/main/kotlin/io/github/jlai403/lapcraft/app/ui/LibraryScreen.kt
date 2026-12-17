@@ -179,7 +179,6 @@ fun LibraryScreen(
             runCatching { EventRefresh.refresh(context) }
             cachedEvents = EventCache(context).events()
         }
-        // TTL-gated DR/SR refresh for stale drivers, only when a key is available.
         val apiKey = profileStore.apiKey
         if (!apiKey.isNullOrBlank()) {
             runCatching {

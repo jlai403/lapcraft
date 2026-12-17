@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Pair with a phone over wireless debugging and leave adb connected.
-# Usage: ./tools/demo/adb-pair.sh [phone-ip]
 set -euo pipefail
 
 PHONE_IP="${1:-}"

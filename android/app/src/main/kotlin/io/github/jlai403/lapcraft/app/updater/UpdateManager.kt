@@ -16,10 +16,6 @@ import kotlinx.coroutines.launch
 import java.net.HttpURLConnection
 import java.net.URL
 
-/**
- * Version check only. Updates are downloaded and installed by the browser, so the app never
- * requests the install-packages permission and Play Protect has nothing to flag.
- */
 object UpdateManager {
     private const val PREVIEW_MANIFEST =
         "https://github.com/jlai403/lapcraft/releases/download/preview-latest/latest.json"
@@ -32,7 +28,6 @@ object UpdateManager {
     private const val LAST_CHECK = "last_check_ms"
     private const val STABLE_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
 
-    // Installers and updaters that manage their own updates: stay quiet for them.
     private val MANAGED_INSTALLERS = setOf(
         "org.fdroid.fdroid",
         "com.android.vending",
@@ -98,7 +93,6 @@ object UpdateManager {
         }
     }
 
-    /** Opens the release page for this build's channel in the browser. */
     fun openReleasePage(context: Context) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(channel.pageUrl))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

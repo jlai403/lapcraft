@@ -38,7 +38,6 @@ val Hairline = Color(0xFF2C3944)
 
 val RowPressed = Color(0xFF12191E)
 
-// Geist Sans/Mono, OFL-1.1; see licenses/Geist-OFL.txt.
 val GeistSansFamily = FontFamily(
     Font(R.font.geist_regular, FontWeight.Normal),
     Font(R.font.geist_medium, FontWeight.Medium),

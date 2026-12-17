@@ -10,10 +10,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/**
- * The community bearer token, sealed with an Android Keystore key. The key never
- * leaves the keystore; the preference file only holds the IV and ciphertext.
- */
 class AccountTokenStore(context: Context) {
     private val prefs = context.getSharedPreferences("account", Context.MODE_PRIVATE)
 
