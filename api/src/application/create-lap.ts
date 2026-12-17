@@ -14,10 +14,10 @@ export async function createLap(deps: Deps, input: CreateLapInput): Promise<Resu
   const lap = draftLap(input.draft, input.accountId, isoNow(deps), deps.policy)
   if (!lap.ok) return lap
 
-  const inserted = await deps.laps.insert(lap.value)
+  const inserted = await deps.lapRepository.insert(lap.value)
   if (inserted) return ok({ id: lap.value.id })
 
-  const existing = await deps.laps.findById(lap.value.id)
+  const existing = await deps.lapRepository.findById(lap.value.id)
   if (existing === null || existing.ownerId !== input.accountId) return err({ code: 'not_found' })
   return err({ code: 'conflict', current: existing.state })
 }

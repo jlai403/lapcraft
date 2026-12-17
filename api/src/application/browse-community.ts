@@ -19,7 +19,7 @@ export type BoardInput = {
 
 export function browseCommunity(deps: Deps, input: BoardInput): Promise<BoardPage> {
   const limit = Math.min(Math.max(input.limit ?? BOARD_PAGE_SIZE, 1), BOARD_MAX_PAGE_SIZE)
-  return deps.community.browse({
+  return deps.communityQuery.browse({
     viewerId: input.accountId,
     q: input.q.trim().slice(0, BOARD_QUERY_MAX_CHARS),
     kind: input.kind,

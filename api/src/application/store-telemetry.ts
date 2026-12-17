@@ -38,7 +38,7 @@ export async function storeTelemetry(deps: Deps, input: StoreTelemetryInput): Pr
   const { normalised, facts, verdict } = checked.value
 
   const key = telemetryKey(lap.id)
-  const object = await deps.objects.put(key, normalised)
+  const object = await deps.objectStore.put(key, normalised)
   const next = applyTelemetry(
     lap,
     { ...object, key, sampleCount: facts.sampleCount, spanMs: facts.spanMs, rateHz: facts.rateHz },

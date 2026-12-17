@@ -5,13 +5,13 @@ import type { Refusal } from '../domain/refusal'
 import type { Deps } from './ports'
 
 export async function ownedLap(deps: Deps, lapId: string, owner: AccountId): Promise<Result<Lap, Refusal>> {
-  const lap = await deps.laps.findById(lapId)
+  const lap = await deps.lapRepository.findById(lapId)
   if (lap === null || lap.ownerId !== owner) return err({ code: 'not_found' })
   return ok(lap)
 }
 
 export async function visibleLap(deps: Deps, lapId: string, viewer: AccountId): Promise<Result<Lap, Refusal>> {
-  const lap = await deps.laps.findById(lapId)
+  const lap = await deps.lapRepository.findById(lapId)
   if (lap === null) return err({ code: 'not_found' })
   if (lap.ownerId !== viewer && lap.state !== 'published') return err({ code: 'not_found' })
   return ok(lap)
@@ -22,9 +22,9 @@ export function isoNow(deps: Deps): string {
 }
 
 export async function save(deps: Deps, lap: Lap, expected: Lap['state']): Promise<Result<Lap, Refusal>> {
-  const saved = await deps.laps.update(lap, expected)
+  const saved = await deps.lapRepository.update(lap, expected)
   if (saved) return ok(lap)
 
-  const latest = await deps.laps.findById(lap.id)
+  const latest = await deps.lapRepository.findById(lap.id)
   return err({ code: 'conflict', current: latest?.state ?? 'deleted' })
 }

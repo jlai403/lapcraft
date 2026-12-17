@@ -9,13 +9,13 @@ import { r2ObjectStore } from '../persistence/r2/object-store'
 
 export function createContainer(bindings: Env['Bindings']): Deps {
   return {
-    account: d1AccountRepository(bindings.DB),
-    laps: d1LapRepository(bindings.DB),
-    community: d1CommunityQuery(bindings.DB),
-    objects: r2ObjectStore(bindings.OBJECTS),
-    clips: r2ClipStore(bindings.OBJECTS),
+    accountRepository: d1AccountRepository(bindings.DB),
+    lapRepository: d1LapRepository(bindings.DB),
+    communityQuery: d1CommunityQuery(bindings.DB),
+    objectStore: r2ObjectStore(bindings.OBJECTS),
+    clipStore: r2ClipStore(bindings.OBJECTS),
     clock: { nowMs: () => Date.now() },
-    ids: { newId: () => crypto.randomUUID() },
+    idGenerator: { newId: () => crypto.randomUUID() },
     policy: DEFAULT_POLICY,
   }
 }

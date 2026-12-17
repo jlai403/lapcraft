@@ -20,11 +20,11 @@ export async function unpublishLap(
   if (!savedDeleted.ok) return savedDeleted
 
   if (lap.telemetry !== null) {
-    await deps.objects.delete(lap.telemetry.key)
+    await deps.objectStore.delete(lap.telemetry.key)
   }
 
   if (lap.clip !== null) {
-    await deps.clips.delete(lap.clip.key)
+    await deps.clipStore.delete(lap.clip.key)
   }
 
   const cleared = await save(deps, tombstone(deleted.value, isoNow(deps)), 'deleted')

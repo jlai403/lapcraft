@@ -28,7 +28,7 @@ export async function getLapTelemetry(
   const ref = lap.value.telemetry
   if (ref === null) return { ok: false, error: { code: 'not_found' } }
 
-  const object = await deps.objects.get(ref.key)
+  const object = await deps.objectStore.get(ref.key)
   if (object === null) {
     throw new Error(`telemetry object missing for ${lap.value.id}`)
   }

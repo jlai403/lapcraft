@@ -6,12 +6,12 @@ import type { IdGen } from '../domain/core/ids'
 import type { ClipStore, LapRepository, ObjectStore } from '../domain/community/ports'
 
 export type Deps = {
-  account: AccountRepository
-  laps: LapRepository
-  community: CommunityQuery
-  objects: ObjectStore
-  clips: ClipStore
+  accountRepository: AccountRepository
+  lapRepository: LapRepository
+  communityQuery: CommunityQuery
+  objectStore: ObjectStore
+  clipStore: ClipStore
   clock: Clock
-  ids: IdGen
+  idGenerator: IdGen
   policy: Policy
 }

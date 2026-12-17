@@ -46,13 +46,13 @@ export async function beginClipUpload(
     return err({ code: 'invalid_request', fields: [{ field: 'bytes', code: 'out_of_range' }] })
   }
 
-  const stored = await deps.laps.sumClipBytes(input.accountId)
+  const stored = await deps.lapRepository.sumClipBytes(input.accountId)
   const replacing = owned.value.clip?.bytes ?? 0
   if (stored - replacing + input.bytes > deps.policy.maxAccountClipBytes) {
     return err({ code: 'quota_exceeded' })
   }
 
-  const upload = await deps.clips.begin(clipKey(input.lapId))
+  const upload = await deps.clipStore.begin(clipKey(input.lapId))
   return ok({
     uploadId: upload.uploadId,
     partBytes: deps.policy.clipPartBytes,
@@ -80,37 +80,37 @@ export async function completeClipUpload(
 
   const key = clipKey(input.lapId)
 
-  const upload = await deps.clips.resume(key, input.uploadId)
+  const upload = await deps.clipStore.resume(key, input.uploadId)
   const object = await upload.complete(input.parts)
 
-  const head = await deps.clips.head(key, deps.policy.clipHeadBytes)
+  const head = await deps.clipStore.head(key, deps.policy.clipHeadBytes)
   if (head === null) {
-    await deps.clips.delete(key)
+    await deps.clipStore.delete(key)
     return err({ code: 'not_found' })
   }
 
   const checked = checkClipHead(head, object.bytes, deps.policy)
   if (!checked.ok) {
-    await deps.clips.delete(key)
+    await deps.clipStore.delete(key)
     return checked
   }
 
-  const stored = await deps.laps.sumClipBytes(input.accountId)
+  const stored = await deps.lapRepository.sumClipBytes(input.accountId)
   const replacing = lap.clip?.bytes ?? 0
   if (stored - replacing + object.bytes > deps.policy.maxAccountClipBytes) {
-    await deps.clips.delete(key)
+    await deps.clipStore.delete(key)
     return err({ code: 'quota_exceeded' })
   }
 
   const attached = attachClip(lap, { key, bytes: object.bytes }, isoNow(deps))
   if (!attached.ok) {
-    await deps.clips.delete(key)
+    await deps.clipStore.delete(key)
     return attached
   }
 
   const saved = await save(deps, attached.value, lap.state)
   if (!saved.ok) {
-    await deps.clips.delete(key)
+    await deps.clipStore.delete(key)
     return saved
   }
 
@@ -125,7 +125,7 @@ export async function openClip(
   if (!visible.ok) return visible
   if (visible.value.clip === null) return err({ code: 'not_found' })
 
-  const object = await deps.clips.stream(visible.value.clip.key)
+  const object = await deps.clipStore.stream(visible.value.clip.key)
   if (object === null) return err({ code: 'not_found' })
   return ok(object)
 }
@@ -141,6 +141,6 @@ export async function putClipPart(
     return err({ code: 'invalid_request', fields: [{ field: 'part', code: 'out_of_range' }] })
   }
 
-  const upload = await deps.clips.resume(clipKey(input.lapId), input.uploadId)
+  const upload = await deps.clipStore.resume(clipKey(input.lapId), input.uploadId)
   return ok(await upload.putPart(input.partNumber, input.bytes))
 }
