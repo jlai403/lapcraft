@@ -10,7 +10,6 @@ class TrimTailTest {
     @Test
     fun `late P-frame does not end the read before trailing B-frames`() {
         val tail = tail(1_000)
-        // Decode order: 0, 50, 33, 16 ms, as a B-frame GOP lays them out.
         assertFalse(tail.onSample(video = true, timeUs = 983_000))
         assertFalse(tail.onSample(video = true, timeUs = 1_016_000))
         assertFalse(tail.onSample(video = true, timeUs = 1_000_000))

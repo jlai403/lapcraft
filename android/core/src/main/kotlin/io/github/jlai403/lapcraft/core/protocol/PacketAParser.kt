@@ -37,7 +37,6 @@ object PacketAParser {
         )
     }
 
-    /** Packet B and later carry the wheel angle in radians, positive to the left, held at ±π. */
     private fun steering(packetSize: Int, b: ByteBuffer): Float? {
         if (packetSize < STEERING_END) return null
         val radians = b.getFloat(STEERING_OFFSET)

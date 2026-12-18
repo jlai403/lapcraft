@@ -29,7 +29,6 @@ export function initReveal(): void {
     }
   })
 
-  // reveal anything still hidden at the bottom of a tall viewport
   const revealAtEnd = (): void => {
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 100) {
       revealable.forEach(revealNow)
@@ -49,7 +48,6 @@ export function initReveal(): void {
     window.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('resize', onScroll)
     onScroll()
-    // safety: reveal anything still hidden shortly after load
     setTimeout(() => revealable.forEach(revealNow), 1500)
   }
 }

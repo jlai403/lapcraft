@@ -90,7 +90,6 @@ class HudGlyphReaderTest {
                 if (edge) img[y * w + x] = 1f
             }
             if (holes >= 1) {
-                // hollow interior is already background; nothing to add for one hole
             }
             if (holes >= 2) {
                 for (y in 9..38) for (x in 20 until 21) img[y * w + x] = 1f
@@ -160,9 +159,6 @@ class HudGlyphReaderTest {
                 val pl = prep.placements[j]
                 val rp = c.place[j]
 
-                // Only the full-height M:SS digits are stable enough to compare:
-                // the millisecond digits change every frame and are the most
-                // compression-sensitive part of the glyph.
                 if (j != 0 && j != 2 && j != 3) continue
 
                 val pv = intArrayOf(pl.minX, pl.minY, pl.maxX, pl.maxY, pl.nw, pl.nh, pl.ox, pl.oy)
@@ -173,7 +169,6 @@ class HudGlyphReaderTest {
                     )
                 }
 
-                // 8x8 block means: the actual normalization output, robust to decoder LSB noise.
                 val blocks = HudGlyphReader.cellBlocks(prep.cellImgs[j], blocks = 8)
                 assertEquals(64, blocks.size)
                 assertEquals(64, c.blocks[j].size, "${c.file} cell $j block count")

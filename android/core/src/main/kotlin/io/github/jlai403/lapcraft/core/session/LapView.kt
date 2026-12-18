@@ -18,11 +18,7 @@ data class LapView(
     val tcs: Int? = null,
     val brakeBalance: Int? = null,
 ) {
-    /**
-     * Real elapsed milliseconds of the lap, from its boundary ticks. GT7 reports [lapTimeMs] in
-     * 60ths of a second while a 59.94 Hz capture runs about 0.1% slower, so the clip has to cover
-     * this span instead. Falls back to [lapTimeMs] when the ticks are missing or implausible.
-     */
+    /** GT7 reports [lapTimeMs] in 60ths while a 59.94 Hz capture runs slower, so this is the real clip span. */
     val lapSpanMs: Int
         get() {
             val span = ((endNanos - startNanos) / 1_000_000L).toInt()

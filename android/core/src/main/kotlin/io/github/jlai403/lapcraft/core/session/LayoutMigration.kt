@@ -8,11 +8,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
-/**
- * One-shot, versioned migration of the on-disk layout. Runs at `LapStore` construction and
- * before every list/load. Each step deletes the legacy source files once its conversion has
- * succeeded, so a successful run leaves nothing for a later launch to reprocess.
- */
 object LayoutMigration {
     private const val TARGET_VERSION = 3
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
@@ -123,7 +118,6 @@ object LayoutMigration {
             val offset = obj["syncOffsetMs"]?.jsonPrimitive?.intOrNull ?: 0
             val newLeadIn = leadIn - offset
 
-            // rebuild preserving all other fields, dropping the legacy keys
             val mutable = obj.toMutableMap()
             mutable["leadInMs"] = kotlinx.serialization.json.JsonPrimitive(newLeadIn)
             mutable["schemaVersion"] = kotlinx.serialization.json.JsonPrimitive(3)
@@ -153,7 +147,6 @@ object LayoutMigration {
                 runCatching { sessionDir.deleteRecursively() }
             }
         }
-        // remove the container if empty
         if (legacy.listFiles()?.isEmpty() == true) {
             legacy.delete()
         }

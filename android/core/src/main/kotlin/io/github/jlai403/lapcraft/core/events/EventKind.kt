@@ -9,10 +9,25 @@ enum class EventKind {
     @SerialName("time-trial") TimeTrial,
     @SerialName("championship") Championship;
 
+    val wire: String
+        get() = when (this) {
+            Daily -> "daily"
+            TimeTrial -> "time-trial"
+            Championship -> "championship"
+        }
+
     val label: String
         get() = when (this) {
             Daily -> "Daily"
             TimeTrial -> "Time Trial"
             Championship -> "World Series"
         }
+
+    companion object {
+        fun fromWire(value: String): EventKind = when (value) {
+            "daily" -> Daily
+            "time-trial" -> TimeTrial
+            else -> Championship
+        }
+    }
 }

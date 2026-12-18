@@ -10,11 +10,7 @@ object Gt7Protocol {
     const val PORT_SEND = 33739
 }
 
-/**
- * GT7 selects the packet format with the heartbeat character. Each format is a strict
- * superset of A, so the base fields keep their offsets; only the length and the Salsa20
- * XOR constant differ.
- */
+/** GT7 selects the packet format with the heartbeat character; each format is a strict superset of A, differing in length and Salsa20 XOR constant. */
 enum class Gt7PacketFormat(val size: Int, val xor: Int) {
     A(296, 0xDEADBEAF.toInt()),
     B(316, 0xDEADBEEF.toInt()),

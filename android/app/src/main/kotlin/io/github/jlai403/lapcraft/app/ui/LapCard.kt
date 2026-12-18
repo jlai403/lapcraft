@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -50,8 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
-import io.github.jlai403.lapcraft.app.profile.countryFlagEmoji
-import io.github.jlai403.lapcraft.app.profile.ratingLabel
+import io.github.jlai403.lapcraft.core.session.LapAction
+import io.github.jlai403.lapcraft.core.session.LapOrigin
 import io.github.jlai403.lapcraft.core.session.LapSummary
 import kotlin.math.roundToInt
 
@@ -69,6 +70,8 @@ internal fun LapCard(
     onOpen: (LapSummary) -> Unit,
     onEdit: (LapSummary) -> Unit,
     onDelete: (LapSummary) -> Unit,
+    onPublish: (LapSummary) -> Unit = {},
+    onUnpublish: (LapSummary) -> Unit = {},
     modifier: Modifier = Modifier,
     compareMode: Boolean = false,
     pick: LapPick? = null,
@@ -189,136 +192,85 @@ internal fun LapCard(
                     onLongClick = { if (!compareMode) menuOpen = true },
                     onClick = { onOpen(lap) },
                 )
-                .testTag("lap-row")
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .testTag("lap-row"),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(modifier = Modifier.width(32.dp)) {
-                    countryFlagEmoji(driver?.countryCode)?.let {
-                        Text(it, style = MaterialTheme.typography.titleLarge)
-                    }
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            driver?.nickname ?: lap.driverPsnId ?: "Driver not set",
-                            modifier = Modifier.weight(1f).testTag("lap-driver"),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (driver == null && lap.driverPsnId == null) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (showDate) {
-                            Text(
-                                shortDateLabel(lap.createdAt),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            driver?.ratingLabel()?.let { rating ->
-                                Text(
-                                    rating,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                    if (showTrack) {
-                        Text(
-                            lap.trackLabel,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            val fetched = lap.origin == LapOrigin.Fetched
+            if (fetched) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .width(3.dp)
+                        .background(GhostSlate)
+                        .testTag("lap-fetched-rail"),
+                )
+            }
+            LapRowContent(
+                driverName = driver?.nickname ?: lap.driverPsnId ?: "Driver not set",
+                driverCountry = driver?.countryCode ?: lap.driverCountry,
+                trackLabel = if (showTrack) lap.trackLabel else null,
+                eventLabel = eventLabel,
+                carName = lap.carName,
+                timeText = lapTimeLabel(lap.lapTimeMs),
+                fastest = fastest,
+                deltaMs = deltaMs,
+                showFastestLabel = showFastestLabel,
+                dateLabel = if (showDate) shortDateLabel(lap.createdAt) else null,
+                published = lap.published != null,
+                fetched = fetched,
+                hasReplay = lap.hasReplay,
+                replayPending = lap.replayPending,
+                pickLabel = pick?.label,
+                trailing = if (compareMode) {
+                    {
+                        Checkbox(
+                            checked = pick != null,
+                            onCheckedChange = null,
+                            modifier = Modifier.testTag("lap-pick"),
                         )
                     }
-                    eventLabel?.let { label ->
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (showDate) {
-                        driver?.ratingLabel()?.let { rating ->
-                            Text(
-                                rating,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        NumericText(
-                            lapTimeLabel(lap.lapTimeMs),
-                            style = MaterialTheme.typography.displaySmall,
-                            modifier = Modifier.weight(1f).testTag("lap-time"),
-                        )
-                        when {
-                            fastest && showFastestLabel -> Text(
-                                "Fastest lap",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            deltaMs != null -> NumericText(
-                                "+%.3f".format(deltaMs / 1000.0),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    pick?.let {
-                        Text(
-                            it.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            lap.carName,
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        when {
-                            lap.hasReplay -> ReplayState("Replay", MaterialTheme.colorScheme.primary)
-                            lap.replayPending -> ReplayState("Sync pending", MaterialTheme.colorScheme.tertiary)
-                        }
-                    }
-                }
-                if (compareMode) {
-                    Checkbox(
-                        checked = pick != null,
-                        onCheckedChange = null,
-                        modifier = Modifier.testTag("lap-pick"),
+                } else {
+                    null
+                },
+                modifier = Modifier.padding(
+                    start = if (fetched) 17.dp else 20.dp,
+                    end = 20.dp,
+                    top = 14.dp,
+                    bottom = 14.dp,
+                ),
+            )
+        }
+
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (LapAction.Publish in lap.actions) {
+                    DropdownMenuItem(
+                        text = { Text("Publish to community") },
+                        onClick = {
+                            menuOpen = false
+                            onPublish(lap)
+                        },
+                        modifier = Modifier.testTag("lap-menu-publish"),
                     )
                 }
-            }
-
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("Edit lap") },
-                    onClick = {
-                        menuOpen = false
-                        onEdit(lap)
-                    },
-                )
+                if (LapAction.Unpublish in lap.actions) {
+                    DropdownMenuItem(
+                        text = { Text("Unpublish") },
+                        onClick = {
+                            menuOpen = false
+                            onUnpublish(lap)
+                        },
+                        modifier = Modifier.testTag("lap-menu-unpublish"),
+                    )
+                }
+                if (LapAction.Edit in lap.actions) {
+                    DropdownMenuItem(
+                        text = { Text("Edit lap") },
+                        onClick = {
+                            menuOpen = false
+                            onEdit(lap)
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Delete lap") },
                     onClick = {
@@ -327,22 +279,5 @@ internal fun LapCard(
                     },
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun ReplayState(label: String, color: androidx.compose.ui.graphics.Color) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(color),
-        )
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

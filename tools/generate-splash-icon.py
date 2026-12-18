@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Generate the Android 12 splash icon from the 2048 px master.
-
-The splash window is 288 dp with a 192 dp visible circle, so a bitmap drawn
-from the 108 dp adaptive icon is upscaled about 2.7x. These assets keep the
-art at native resolution for every density.
-"""
 from collections import deque
 from pathlib import Path
 
@@ -14,13 +8,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "docs/branding/launcher-icon-master.jpg"
 RES = ROOT / "android/app/src/main/res"
 
-# Splash canvas per density: 288 dp.
 SIZES = {"mdpi": 288, "hdpi": 432, "xhdpi": 576, "xxhdpi": 864, "xxxhdpi": 1152}
 VISIBLE = 192 / 288
 
 
 def keyed_art(path: Path) -> Image.Image:
-    """Drop the dark surround with a flood fill from the border."""
     im = Image.open(path).convert("RGB")
     w, h = im.size
 
@@ -65,7 +57,6 @@ def keyed_art(path: Path) -> Image.Image:
 
 
 def disc(art: Image.Image, size: int) -> Image.Image:
-    """Centre the art so its bounding box is the 192 dp visible circle."""
     target = round(VISIBLE * size)
     scale = target / max(art.size)
     w, h = round(art.width * scale), round(art.height * scale)

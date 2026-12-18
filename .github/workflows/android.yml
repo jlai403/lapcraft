@@ -7,8 +7,7 @@ on:
     paths:
       - 'android/**'
       - '.github/workflows/android.yml'
-  # No paths filter: the required checks (android-test, android-build) must
-  # report on every PR, including ones that only touch site/.
+  # Required checks must report on every PR; do not add a path filter.
   pull_request:
   workflow_dispatch:
     inputs:
@@ -149,8 +148,6 @@ jobs:
 
   release:
     name: android-release
-    # Signed artifacts only from main, tags and manual runs. PRs and feature
-    # branches build the debug variant above and never see the release key.
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -300,7 +297,6 @@ jobs:
           gh release list --limit 100 --json tagName,isPrerelease \
             | jq -r '.[] | select(.isPrerelease and (.tagName | startswith("v0.2."))) | .tagName' \
             | tail -n +11 | while read -r old; do
-                # Tags are protected by a ruleset; prune the release only.
                 gh release delete "$old" --yes || true
               done
 
@@ -424,9 +420,7 @@ jobs:
           else
             gh release create "$tag" dist/*.apk dist/latest.json
           fi
-          # Keep the commit's LapCraft-preview.apk: Obtainium configs pinned to a
-          # per-build tag would otherwise lose their asset the moment that tag is
-          # promoted, and the preview package id keeps it distinct from LapCraft.apk.
+          # Obtainium configs pinned to the build tag keep resolving after promotion.
           gh release edit "$tag" \
             --title "LapCraft ${{ steps.version.outputs.version_name }}" \
             --notes "Stable build ${{ steps.resolve.outputs.tag }}" \

@@ -61,7 +61,6 @@ const ogImage = new URL('/og.png', Astro.site).href
       (function () {
         var html = document.documentElement;
         html.classList.add('js');
-        // If the module never runs (broken bundle), stop hiding content.
         setTimeout(function () {
           if (!html.classList.contains('lc-ready')) html.classList.remove('js');
         }, 2000);

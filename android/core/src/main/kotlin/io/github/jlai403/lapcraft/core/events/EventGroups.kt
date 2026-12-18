@@ -43,7 +43,6 @@ fun List<LapSummary>.eventGroups(
     val lapsed = mutableListOf<LapEventGroup>()
     for ((key, laps) in byKey) {
         val tag = laps.first().event!!.normalizedDaily()
-        // Legacy tags in the same group have no window; any lap's window is the event's.
         val windowed = laps.firstNotNullOfOrNull { l ->
             l.event?.normalizedDaily()?.takeIf { it.startMs != null || it.endMs != null }
         } ?: tag
@@ -57,7 +56,6 @@ fun List<LapSummary>.eventGroups(
     }
     current.sortByDescending { eventStart(it.laps) }
 
-    // An untagged lap has no event that can lapse, so it always stays in the main feed.
     if (untagged.isNotEmpty()) {
         current += LapEventGroup(
             key = "untagged",

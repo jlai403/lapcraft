@@ -30,7 +30,6 @@ enum class TrimFailureReason {
     Unknown,
 }
 
-/** Maps a trim failure to the short message shown on the sync screen. Pure, unit-testable. */
 fun trimFailureMessage(reason: TrimFailureReason, hadClip: Boolean): String {
     val base = when (reason) {
         TrimFailureReason.SourceMissing -> "The replay file could not be read."
@@ -56,8 +55,6 @@ class ClipTrimmer {
             return TrimOutcome.Failure(TrimFailureReason.NoKeyframe)
         }
 
-        // Conservative space check: the temp, the backup and the output all live in the same
-        // directory, and the trimmed clip is never larger than the source.
         output.parentFile?.let { dir ->
             runCatching { dir.mkdirs() }
             val stat = runCatching { StatFs(dir.absolutePath) }.getOrNull()
@@ -117,7 +114,6 @@ class ClipTrimmer {
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) {
                     if (extractor.sampleTime >= 0) {
-                        // The sample did not fit in the buffer; grow and retry once.
                         if (bufferCapacity < (64 shl 20)) {
                             bufferCapacity = (bufferCapacity * 2).coerceAtMost(64 shl 20)
                             buffer = ByteBuffer.allocateDirect(bufferCapacity)
