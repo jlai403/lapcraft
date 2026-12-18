@@ -46,6 +46,26 @@ open class LapStore(
         return LapTelemetryCodec.decode(file.readBytes())
     }
 
+    fun readTelemetryBytes(id: LapId): ByteArray? =
+        File(lapDir(id), "lap.gt7lap").takeIf { it.isFile }?.readBytes()
+
+    fun hasLap(id: LapId): Boolean = File(lapDir(id), "lap.json").isFile
+
+    fun writeFetched(id: LapId, record: LapRecord, telemetry: ByteArray): Boolean {
+        if (hasLap(id)) return false
+        val dir = lapDir(id).apply { mkdirs() }
+        AtomicFiles.writeBytes(File(dir, "lap.gt7lap"), telemetry)
+        save(id, record.copy(schemaVersion = 3, origin = LapOrigin.Fetched))
+        return true
+    }
+
+    fun markPublished(id: LapId, ref: PublishedRef?): LapRecord? {
+        val record = load(id) ?: return null
+        val updated = record.copy(schemaVersion = 3, published = ref)
+        save(id, updated)
+        return updated
+    }
+
     fun writeSamples(id: LapId, samples: List<Sample>) {
         val dir = lapDir(id).apply { mkdirs() }
         AtomicFiles.writeBytes(File(dir, "lap.gt7lap"), LapTelemetryCodec.encode(samples))
@@ -159,6 +179,7 @@ open class LapStore(
                 hasReplay = replayFile != null,
                 replayPending = pendingFile != null,
                 driverPsnId = record.driverPsnId,
+                driverCountry = record.driverCountry,
                 event = record.event,
                 tyre = record.tyre,
                 tcs = record.tcs,
@@ -168,6 +189,9 @@ open class LapStore(
                 pendingBytes = pendingFile?.length() ?: 0,
                 carCode = record.carCode,
                 lapCount = record.lapCount,
+                origin = record.origin,
+                published = record.published,
+                actions = lapActions(record.origin, record.published),
             )
         }.sortedByDescending { parseInstant(it.createdAt) }
     }

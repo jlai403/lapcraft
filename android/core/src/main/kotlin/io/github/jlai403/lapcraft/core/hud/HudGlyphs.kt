@@ -8,16 +8,10 @@ import kotlin.math.sqrt
 
 data class GlyphTemplate(
     val char: Char,
-    val pixels: FloatArray, // row-major 0..1
+    val pixels: FloatArray,
     val aspect: Float,
 )
 
-/**
- * Multi-exemplar glyph atlas read from the compact `HUD2` binary produced by
- * `tools/hud/hud.py --export-atlas`. The atlas carries the preprocessing
- * pipeline version so a reader change can never silently pair with a stale
- * atlas: rebuild the atlas and bump [PIPELINE_VERSION] together.
- */
 class HudGlyphs(
     val cellWidth: Int,
     val cellHeight: Int,
@@ -32,7 +26,6 @@ class HudGlyphs(
 
     fun indexOf(char: Char): Int = index[char] ?: -1
 
-    /** Best adjusted score per class for one cell, written into [out]. */
     fun scores(cell: FloatArray, aspect: Float, holes: Int, out: FloatArray) {
         for (i in out.indices) out[i] = -1e9f
         for (t in templates) {

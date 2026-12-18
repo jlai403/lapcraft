@@ -58,7 +58,6 @@ object LapTelemetryCodec {
         return buffer.array()
     }
 
-    /** Validates the header and length without allocating the sample list. */
     fun validateHeader(bytes: ByteArray) {
         require(bytes.size >= HEADER_SIZE) { "telemetry header truncated" }
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -147,7 +146,6 @@ object LapTelemetryCodec {
             )
         }
 
-        // v1 has no presence byte; an all-zero steering column is treated as absent.
         return if (version == VERSION_V1) {
             val hasAny = samples.any { it.steering != null && it.steering != 0f }
             if (hasAny) samples else samples.map { it.copy(steering = null) }

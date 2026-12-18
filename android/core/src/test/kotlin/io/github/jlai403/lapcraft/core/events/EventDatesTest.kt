@@ -39,7 +39,6 @@ class EventDatesTest {
 
     @Test
     fun `range label follows the device calendar`() {
-        // North American R4 runs 15:00Z to 04:59Z the next UTC day but ends on the same local day.
         assertEquals(
             "Nov 21",
             eventRangeLabel(

@@ -51,7 +51,6 @@ class TrimTicksTest {
 
     @Test
     fun `density scaled spacing keeps a long clip legible`() {
-        // 8 px on a 3x screen is 2.7 dp: the px call is the bug, the dp call is the contract.
         assertEquals(5_000L, TrimTicks.intervalMs(600_000, 1080f))
         assertEquals(15_000L, TrimTicks.intervalMs(600_000, 1080f, 24f))
     }
