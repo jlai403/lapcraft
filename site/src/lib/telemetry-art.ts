@@ -1,6 +1,3 @@
-// Hand-authored speed trace for the stats backdrop. Low opacity, decorative.
-// Shape approximates a lap with two long straights and three braking zones.
-
 const SPEED_POINTS: number[] = [
   0.3, 0.45, 0.62, 0.78, 0.88, 0.95, 1.0, 1.0, 1.0,
   0.92, 0.7, 0.5, 0.4, 0.35, 0.42, 0.55, 0.7, 0.82, 0.9, 0.96, 1.0, 1.0, 1.0,

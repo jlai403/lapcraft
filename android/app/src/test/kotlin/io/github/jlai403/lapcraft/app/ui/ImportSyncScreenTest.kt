@@ -28,13 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/**
- * Composed through [runComposeUiTest] with a standard test dispatcher on purpose.
- * `createComposeRule` installs an unconfined composition dispatcher, so this screen's
- * effects resume on the IO worker after `withContext(Dispatchers.IO)` and then write
- * state off the main thread, which intermittently throws CalledFromWrongThreadException
- * from the attached view. A standard dispatcher keeps every state write on the test thread.
- */
+/** Uses a standard test dispatcher because createComposeRule's unconfined dispatcher intermittently throws CalledFromWrongThreadException from IO effects writing state. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)

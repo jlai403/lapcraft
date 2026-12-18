@@ -3,7 +3,6 @@ const GITHUB = 'https://github.com/jlai403/lapcraft'
 
 export type JsonLd = Record<string, unknown>
 
-/** JSON for a script tag, with < escaped so a string cannot close it. */
 export function toJsonLd(data: JsonLd): string {
   return JSON.stringify(data).replace(/</g, '\\u003c')
 }

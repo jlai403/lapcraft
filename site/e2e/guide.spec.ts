@@ -25,8 +25,6 @@ test('guide page loads with steps and images', async ({ page }) => {
     window.scrollTo(0, document.body.scrollHeight)
     await new Promise((r) => setTimeout(r, 1000))
   })
-  // The reduced-motion still is display:none by default and lazy, so it never
-  // loads. Only visible images have to be complete.
   await page.waitForFunction(() =>
     Array.from(document.images)
       .filter((i) => i.getClientRects().length > 0)

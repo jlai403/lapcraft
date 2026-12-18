@@ -63,7 +63,6 @@ class SeedLapsTest {
         }
         assertTrue("total replay too large: $totalReplay", totalReplay < 27L * 1024 * 1024)
 
-        // second import skips both
         context.assets.open("seed-laps.zip").use { input ->
             val report = LibraryArchive.import(root, input)
             assertEquals(0, report.laps)
@@ -87,7 +86,6 @@ class SeedLapsTest {
         val store = LapStore(root)
         val settings = SettingsStore(context)
         settings.seedVersion = 0
-        // simulate empty library by ensuring no laps
         assertEquals(0, store.list().size)
         val report = runBlocking { SeedLaps.importIfNeeded(context, store, settings, previewEmpty = false, rootDir = root) }
         assertNotNull(report)
@@ -97,11 +95,9 @@ class SeedLapsTest {
             val record = store.load(id)!!
             assertNull(record.driverPsnId)
             assertNull(record.event)
-            // capturedAt stamped within the last hour
             val parsed = java.time.Instant.parse(record.capturedAt)
             assertTrue(parsed.isAfter(java.time.Instant.now().minusSeconds(3600)))
         }
-        // not re-seeded while version is stamped
         val second = runBlocking { SeedLaps.importIfNeeded(context, store, settings, previewEmpty = false, rootDir = root) }
         assertNull(second)
     }

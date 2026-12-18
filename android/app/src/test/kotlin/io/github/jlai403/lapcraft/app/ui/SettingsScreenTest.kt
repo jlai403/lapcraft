@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -12,6 +13,17 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.community.api.AccountProfile
+import io.github.jlai403.lapcraft.community.api.BoardPage
+import io.github.jlai403.lapcraft.community.api.BoardSort
+import io.github.jlai403.lapcraft.community.api.ClipPart
+import io.github.jlai403.lapcraft.community.api.ClipTicket
+import java.io.File
+import io.github.jlai403.lapcraft.community.api.CommunityApi
+import io.github.jlai403.lapcraft.community.api.CommunityOutcome
+import io.github.jlai403.lapcraft.community.api.FetchedLap
+import io.github.jlai403.lapcraft.community.api.PublishedLap
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventCacheFile
@@ -19,6 +31,8 @@ import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.settings.ReplayPreset
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.app.updater.UpdateManager
+import io.github.jlai403.lapcraft.core.events.EventKind
+import io.github.jlai403.lapcraft.core.session.LapRecord
 import io.github.jlai403.lapcraft.core.update.UpdateManifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -52,7 +66,17 @@ class SettingsScreenTest {
         SettingsStore(context).developerTools = false
         SettingsStore(context).analyticsInternal = false
         SettingsStore(context).hapticsEnabled = true
+        SettingsStore(context).imperialUnits = false
+        SettingsStore(context).telemetryHud = true
+        SettingsStore(context).defaultPlaybackSpeed = 1f
+        SettingsStore(context).chartWindowSeconds = 5
+        SettingsStore(context).eventTags = false
+        SettingsStore(context).openEditAfterCapture = true
         SettingsStore(context).replayPreset = ReplayPreset.Balanced
+        SettingsStore(context).accountEmail = ""
+        SettingsStore(context).syncSettings = true
+        AccountTokenStore(context).clear()
+        context.getSharedPreferences("settings_sync", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @Test
@@ -110,7 +134,7 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun `fetching a profile saves it`() {
+    fun `saving a PSN sets the owner and refreshing enriches it`() {
         compose.setContent {
             LapCraftTheme {
                 SettingsScreen(
@@ -119,7 +143,11 @@ class SettingsScreenTest {
             }
         }
 
-        compose.onNodeWithTag("settings-profile-psn").performScrollTo().performTextInput("skino2024")
+        compose.onNodeWithTag("settings-profile-psn").performScrollTo().performClick()
+        compose.onNodeWithTag("settings-profile-psn-field").performTextInput("skino2024")
+        compose.onNodeWithTag("settings-profile-save").performClick()
+        assertEquals("skino2024", DriverProfileStore(context).owner()?.psnId)
+
         compose.onNodeWithTag("settings-profile-fetch").performScrollTo().performClick()
         compose.waitUntil(TIMEOUT) {
             compose.onAllNodesWithText("Skino").fetchSemanticsNodes().isNotEmpty()
@@ -140,7 +168,6 @@ class SettingsScreenTest {
             }
         }
 
-        compose.onNodeWithTag("settings-profile-psn").performScrollTo().performTextInput("other")
         compose.onNodeWithTag("settings-profile-fetch").performScrollTo().performClick()
         compose.waitUntil(TIMEOUT) {
             compose.onAllNodesWithText("No GT GridStats profile found for that PSN ID.")
@@ -158,10 +185,11 @@ class SettingsScreenTest {
             LapCraftTheme { SettingsScreen() }
         }
 
-        compose.onNodeWithTag("settings-profile-remove").performScrollTo().performClick()
+        compose.onNodeWithTag("settings-profile-psn").performScrollTo().performClick()
+        compose.onNodeWithTag("settings-profile-remove").performClick()
 
         assertNull(DriverProfileStore(context).owner())
-        compose.onNodeWithText("Fetch profile").performScrollTo().assertExists()
+        compose.onNodeWithTag("settings-profile-psn").assertExists()
     }
 
     @Test
@@ -173,6 +201,7 @@ class SettingsScreenTest {
             LapCraftTheme { SettingsScreen() }
         }
 
+        compose.onNodeWithTag("settings-drivers-expand").performScrollTo().performClick()
         compose.onNodeWithTag("settings-driver-remove-friend").performScrollTo().performClick()
         compose.onNodeWithTag("settings-driver-remove-confirm").performClick()
 
@@ -369,6 +398,159 @@ class SettingsScreenTest {
         compose.onNodeWithTag("dev-analytics-internal").performScrollTo().performClick()
 
         assertTrue(SettingsStore(context).analyticsInternal)
+    }
+
+    @Test
+    fun `signing in adopts the account PSN`() {
+        val api = FakeAccountApi().apply {
+            meResult = CommunityOutcome.Ok(AccountProfile("driver@example.com", "skino2024"))
+        }
+        compose.setContent {
+            LapCraftTheme {
+                SettingsScreen(
+                    accountApi = api,
+                    lookupProfile = { psn -> DriverProfile(psn, "Skino", "GB") },
+                )
+            }
+        }
+
+        signIn()
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Skino").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("skino2024", DriverProfileStore(context).owner()?.psnId)
+        assertEquals("driver@example.com", SettingsStore(context).accountEmail)
+    }
+
+    @Test
+    fun `an account without a PSN takes the device PSN`() {
+        DriverProfileStore(context).setOwner(DriverProfile("local_driver", "Local", "CA"))
+        val api = FakeAccountApi().apply {
+            meResult = CommunityOutcome.Ok(AccountProfile("driver@example.com", null))
+        }
+        compose.setContent {
+            LapCraftTheme { SettingsScreen(accountApi = api) }
+        }
+
+        signIn()
+
+        compose.waitUntil(TIMEOUT) { api.pushedPsn == "local_driver" }
+        assertEquals("local_driver", DriverProfileStore(context).owner()?.psnId)
+    }
+
+    @Test
+    fun `saving a PSN pushes it to the account`() {
+        val api = FakeAccountApi().apply {
+            meResult = CommunityOutcome.Ok(AccountProfile("driver@example.com", null))
+        }
+        compose.setContent {
+            LapCraftTheme { SettingsScreen(accountApi = api) }
+        }
+
+        signIn()
+        compose.waitUntil(TIMEOUT) { SettingsStore(context).accountEmail == "driver@example.com" }
+
+        compose.onNodeWithTag("settings-profile-psn").performScrollTo().performClick()
+        compose.onNodeWithTag("settings-profile-psn-field").performTextInput("skino2024")
+        compose.onNodeWithTag("settings-profile-save").performClick()
+
+        compose.waitUntil(TIMEOUT) { api.pushedPsn == "skino2024" }
+        assertEquals("skino2024", DriverProfileStore(context).owner()?.psnId)
+    }
+
+    @Test
+    fun `signing out keeps the local driver`() {
+        val api = FakeAccountApi().apply {
+            meResult = CommunityOutcome.Ok(AccountProfile("driver@example.com", "skino2024"))
+        }
+        compose.setContent {
+            LapCraftTheme {
+                SettingsScreen(
+                    accountApi = api,
+                    lookupProfile = { psn -> DriverProfile(psn, "Skino", "GB") },
+                )
+            }
+        }
+
+        signIn()
+        compose.waitUntil(TIMEOUT) { DriverProfileStore(context).owner()?.psnId == "skino2024" }
+
+        compose.onNodeWithTag("settings-account").performScrollTo().performClick()
+        compose.onNodeWithTag("settings-account-signout").performClick()
+
+        assertEquals("skino2024", DriverProfileStore(context).owner()?.psnId)
+        assertEquals("", SettingsStore(context).accountEmail)
+    }
+
+    private fun signIn() {
+        compose.onNodeWithTag("settings-account").performScrollTo().performClick()
+        compose.onNodeWithTag("settings-account-email").performTextInput("driver@example.com")
+        compose.onNodeWithTag("settings-account-primary").performClick()
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithTag("settings-account-code").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("settings-account-code").performTextInput("123456")
+        compose.onNodeWithTag("settings-account-primary").performClick()
+    }
+
+    private class FakeAccountApi : CommunityApi {
+        var meResult: CommunityOutcome<AccountProfile> = CommunityOutcome.Ok(AccountProfile("", null))
+        var pushedPsn: String? = null
+
+        override suspend fun requestCode(email: String) = CommunityOutcome.Ok(Unit)
+        override suspend fun signIn(email: String, code: String) = CommunityOutcome.Ok("token")
+        override suspend fun me() = meResult
+
+        override suspend fun setPsn(psn: String?): CommunityOutcome<AccountProfile> {
+            pushedPsn = psn
+            return CommunityOutcome.Ok(AccountProfile("driver@example.com", psn))
+        }
+
+        override suspend fun settings(): CommunityOutcome<Map<String, String>> = CommunityOutcome.Ok(emptyMap())
+        override suspend fun putSettings(values: Map<String, String>): CommunityOutcome<Map<String, String>> =
+            CommunityOutcome.Ok(values)
+
+        override suspend fun browse(
+            q: String,
+            kind: EventKind?,
+            trackId: String?,
+            carName: String?,
+            sort: BoardSort,
+            cursor: String?,
+        ): CommunityOutcome<BoardPage> = CommunityOutcome.Failed("not used")
+
+        override suspend fun createDraft(record: LapRecord, serverId: String) = CommunityOutcome.Ok(Unit)
+        override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) =
+            CommunityOutcome.Ok(Unit)
+
+        override suspend fun publish(serverId: String) =
+            CommunityOutcome.Ok(PublishedLap(serverId, null))
+
+        override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> =
+            CommunityOutcome.Failed("not used")
+
+        override suspend fun putClipPart(
+            serverId: String,
+            uploadId: String,
+            partNumber: Int,
+            bytes: ByteArray,
+        ): CommunityOutcome<ClipPart> = CommunityOutcome.Failed("not used")
+
+        override suspend fun completeClip(
+            serverId: String,
+            uploadId: String,
+            parts: List<ClipPart>,
+            bytes: Long,
+        ): CommunityOutcome<Long> = CommunityOutcome.Failed("not used")
+
+        override suspend fun downloadClip(serverId: String, target: File): CommunityOutcome<Long> =
+            CommunityOutcome.Failed("not used")
+
+        override suspend fun fetch(serverId: String): CommunityOutcome<FetchedLap> =
+            CommunityOutcome.Refused("not_found")
+
+        override suspend fun unpublish(serverId: String) = CommunityOutcome.Ok(Unit)
     }
 
     private companion object {

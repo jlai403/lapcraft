@@ -36,6 +36,40 @@ _Avoid_: backup file, export bundle
 Merging laps from an archive, skipping any id that already exists.
 _Avoid_: restore, sync
 
+## Community
+
+**Account**:
+The signed-in identity that publishes and fetches laps and carries the PSN ID used as the default driver. One account can hold laps driven by several drivers, and it is never the same thing as the Owner.
+_Avoid_: user, profile, login
+
+**Settings sync**:
+Copying the account's display, replay, capture, and event preferences to the server so another signed-in device adopts them. It never carries laps, the PS5 address, consent, or keys.
+_Avoid_: backup, cloud save
+
+**Publish**:
+Sending a lap to the community so other accounts can see it and compare against it. A lap is either published or not; the act is never called sharing or syncing.
+_Avoid_: upload, share, sync
+
+**Published lap**:
+A lap stored on the community server and shown in the Community feed. It is listed as soon as it is published, and unpublishing deletes it from the server.
+_Avoid_: cloud lap, shared lap, unlisted lap
+
+**Unpublish**:
+Removing a published lap from the server for good. The local lap is untouched and the old link stops working.
+_Avoid_: delete, remove (those act on the device)
+
+**Fetch**:
+Bringing a published lap onto this device to use as a reference. A fetched lap is a library lap.
+_Avoid_: download, import (import means a library archive)
+
+**Community**:
+The set of published laps belonging to signed-in accounts. Only accounts can see it; there is no anonymous or public view.
+_Avoid_: cloud, backend, network
+
+**Library**:
+The laps on this device, whether captured here or fetched.
+_Avoid_: my laps, local set
+
 ## Video
 
 **Clip**:

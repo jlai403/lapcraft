@@ -248,7 +248,6 @@ fun ImportSyncScreen(
         resolvingSource = false
     }
 
-    // Auto-sync owns the lap start. A retry restarts only the reader, never the source copy.
     LaunchedEffect(sourceFile, lap, durationMs, retry) {
         val file = sourceFile ?: return@LaunchedEffect
         val loaded = lap ?: return@LaunchedEffect

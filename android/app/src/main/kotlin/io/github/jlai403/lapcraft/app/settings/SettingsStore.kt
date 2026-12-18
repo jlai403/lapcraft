@@ -1,6 +1,7 @@
 package io.github.jlai403.lapcraft.app.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import io.github.jlai403.lapcraft.BuildConfig
 import io.github.jlai403.lapcraft.core.network.Ipv4
 import io.github.jlai403.lapcraft.core.tire.TyreCompound
@@ -131,6 +132,22 @@ class SettingsStore(context: Context) {
         get() = nullableInt(KEY_CURRENT_BRAKE_BALANCE)
         set(value) = putNullableInt(KEY_CURRENT_BRAKE_BALANCE, value)
 
+    var accountEmail: String
+        get() = prefs.getString(KEY_ACCOUNT_EMAIL, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_ACCOUNT_EMAIL, value).apply()
+
+    var syncSettings: Boolean
+        get() = prefs.getBoolean(KEY_SYNC_SETTINGS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SYNC_SETTINGS, value).apply()
+
+    fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
     private fun nullableInt(key: String): Int? =
         if (prefs.contains(key)) prefs.getInt(key, 0) else null
 
@@ -167,5 +184,7 @@ class SettingsStore(context: Context) {
         const val KEY_CURRENT_TYRE = "current_tyre"
         const val KEY_CURRENT_TCS = "current_tcs"
         const val KEY_CURRENT_BRAKE_BALANCE = "current_brake_balance"
+        const val KEY_ACCOUNT_EMAIL = "account_email"
+        const val KEY_SYNC_SETTINGS = "sync_settings"
     }
 }

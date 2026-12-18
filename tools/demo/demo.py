@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""adb and subtitle helpers used by the demo capture scripts."""
-
 import argparse
 import os
 import re
@@ -34,12 +32,7 @@ def bounds(node: ET.Element) -> tuple[int, int, int, int]:
 
 
 def dump_root() -> ET.Element | None:
-    """Read the UI tree in one adb round trip.
-
-    `exec-out uiautomator dump /dev/tty` takes about 2.4 s against 3.5 s for the
-    old rm + dump + cat, and a tty dump cannot leave a stale tree on disk for the
-    next tap to match.
-    """
+    """exec-out uiautomator dump /dev/tty takes about 2.4 s and cannot leave a stale tree on disk."""
     try:
         output = adb("exec-out", "uiautomator", "dump", "/dev/tty")
         start = output.find("<?xml")
@@ -52,11 +45,7 @@ def dump_root() -> ET.Element | None:
 
 
 def focused_package() -> str:
-    """The package holding input focus, in about 0.25 s.
-
-    Check this before paying for a 2.4 s dump: the chat client runs on the phone,
-    so focus is the cheapest way to tell whether the target app is in front.
-    """
+    """Checks focus in about 0.25 s before paying for a 2.4 s dump; the chat client runs on the phone and can take focus."""
     output = adb("shell", "dumpsys window | grep -m1 mCurrentFocus")
     match = FOCUS.search(output)
     return match.group(1).split("/")[0] if match else ""
@@ -87,12 +76,7 @@ def find(pattern: str, min_y: int = 0, row: bool = False) -> list[ET.Element]:
 
 
 def find_row_pill(root: ET.Element | None, time_label: str) -> tuple[int, int, str] | None:
-    """The Replace/Attach pill on the row whose lap time is [time_label].
-
-    The lap time node's bounds cover just the text, and the pill sits lower in the row,
-    so a vertical-overlap test misses it. Rows are far apart, so the nearest pill to the
-    time wins.
-    """
+    """Lap time bounds cover only the text while the pill sits lower; rows are far apart, so match the nearest pill."""
     if root is None:
         return None
     time_y = None
@@ -126,11 +110,6 @@ def find_row_pill(root: ET.Element | None, time_label: str) -> tuple[int, int, s
 
 
 def lap_rows() -> list[tuple[str, str]]:
-    """The visible Choose a lap rows as (lap time, pill label).
-
-    The row time is what the user reads off their library, so this is the menu to
-    offer when the run does not know which lap to use.
-    """
     root = dump_root()
     if root is None:
         return []
@@ -153,12 +132,7 @@ def print_lap_rows() -> None:
 
 
 def tap_row_pill(time_label: str, label: str = "", attempts: int = 5) -> None:
-    """Tap the pill on the row whose lap time is [time_label].
-
-    Rows in Choose a lap carry no click action: the lap time text sits beside a
-    Replace/Attach pill, and the pill is the only target. A lap with a replay reads
-    Replace and one without reads Attach, so an empty [label] accepts either.
-    """
+    """Choose a lap rows have no click action; the Replace/Attach pill is the only tap target."""
     for attempt in range(1, attempts + 1):
         hit = find_row_pill(dump_root(), time_label)
         if hit is not None and (not label or hit[2] == label):
@@ -176,7 +150,6 @@ def pill_failure(time_label: str, label: str = "") -> str:
 
 
 def find_pill_xy(time_label: str, attempts: int = 5) -> None:
-    """Print the pill's coordinates for the row, for a tap after recording starts."""
     for attempt in range(1, attempts + 1):
         hit = find_row_pill(dump_root(), time_label)
         if hit is not None:
@@ -264,8 +237,6 @@ def screenshot(out: str, scale: int = 1) -> None:
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_bytes(result.stdout)
     if scale > 1:
-        # Look checks only need a glance; a 360 px wide copy costs a fraction of the
-        # tokens of the 1080x2424 frame. ffmpeg is already a kit requirement.
         scaled = f"{out}.scaled.png"
         subprocess.run(
             ["ffmpeg", "-y", "-loglevel", "error", "-i", out,
@@ -277,11 +248,7 @@ def screenshot(out: str, scale: int = 1) -> None:
 
 
 def tap_xy(x: int, y: int, expect: str) -> None:
-    """Tap a point only after a fresh dump proves the expected screen is up.
-
-    A blind coordinate tap is what lands in whatever app happens to be in front
-    after a reply moves focus. Refuse instead of guessing.
-    """
+    """Refuse a coordinate tap unless a fresh dump shows the expected screen, because a chat reply can move focus."""
     if not find(expect):
         raise SystemExit(f"refusing to tap {x},{y}: {expect!r} is not on screen")
     adb("shell", "input", "tap", str(x), str(y))

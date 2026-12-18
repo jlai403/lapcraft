@@ -74,7 +74,7 @@ segment() {
   local take="$BEATS/$take_name.mkv"
   local trim="${7:-$PRE_ROLL}"
   if [[ ! -f "$take" && -f "$TOOLS/legacy/capture-$take_name.mp4" ]]; then
-    # Archived take: already framed on the device, no scrcpy pre-roll to drop.
+    # Archived take is already framed on device, so there is no scrcpy pre-roll to drop.
     log "WARNING: $take_name.mkv missing; using archived Nov 18 take (Record screen will be stale)"
     take="$TOOLS/legacy/capture-$take_name.mp4"
     [[ -n "${7:-}" ]] || trim=0
@@ -86,8 +86,6 @@ segment() {
     scale="$LANDSCAPE_SCALE"
     font_size="$LANDSCAPE_FONT"
     margin="$MARGIN"
-    # The landscape stage fills the height, so its caption sits underneath
-    # instead of in the side gutter, where it would run onto the frame.
     align=1
     margin_v=90
     [[ "$LAYOUT" == tall ]] && align=2
@@ -144,7 +142,6 @@ compare_trim() {
     printf '%s' "2.0"
     return
   fi
-  # Four seconds of replay before the cut to the telemetry tab.
   awk -v cut="$cut" 'BEGIN { t = cut - 4.0; if (t < 0) t = 0; printf "%.3f", t }'
 }
 
@@ -156,17 +153,12 @@ hero() {
   local glow_cy=$(( H / 2 + ICON_Y ))
   local glow_r=$(( ICON_SIZE * 135 / 100 ))
   local filter
-  # The splash icon carries the artwork on transparency, so nothing square is
-  # left behind the icon. Its content fills the middle two thirds of the
-  # canvas, so crop that before scaling.
   filter="[0:v]crop=iw*2/3:ih*2/3,scale=$ICON_SIZE:-1,format=rgba,split=2[icon][bloomsrc];"
   filter+="[bloomsrc]scale=iw*1.15:ih*1.15,pad=iw+200:ih+200:100:100:color=0x00000000,"
   filter+="gblur=sigma=34,colorchannelmixer=aa=0.24[bloom];"
-  # A round pool of accent light, so the halo cannot read as a square.
   filter+="[1:v]split=2[base][radialsrc];"
   filter+="[radialsrc]format=rgba,geq=r='52':g='211':b='153':"
   filter+="a='255*0.14*pow(max(0,1-hypot(X-$glow_cx,Y-$glow_cy)/$glow_r),2)'[radglow];"
-  # Blur so the 8-bit ramp does not band across the dark backdrop.
   filter+="[radglow]gblur=sigma=40[radial];"
   filter+="[base][radial]overlay=0:0[lit];"
   filter+="[lit][bloom]overlay=(W-w)/2:$icon_y[gl];"
