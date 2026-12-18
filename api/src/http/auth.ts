@@ -1,23 +1,24 @@
 import type { MiddlewareHandler } from 'hono'
-import type { Env } from '../config/env'
-import { accountId } from '../domain/core/account'
+import type { AccountId } from '../domain/core/account'
+import type { AppEnv } from './context'
 import { problem } from './problem'
 
-export type SessionSource = {
-  api: {
-    getSession(input: { headers: Headers }): Promise<{ user: { id: string; email: string } } | null>
-  }
+export type AccountIdentity = {
+  id: AccountId
+  email: string
 }
 
-export function requireAccount(auth: SessionSource): MiddlewareHandler<Env> {
-  return async (c, next) => {
-    const session = await auth.api.getSession({ headers: c.req.raw.headers })
-    const id = session === null ? null : accountId(session.user.id)
-    if (session === null || id === null) {
-      return problem({ code: 'unauthorized' })
-    }
+export type Auth = {
+  accountFor(headers: Headers): Promise<AccountIdentity | null>
+  handle(request: Request): Promise<Response>
+}
 
-    c.set('account', { id, email: session.user.email })
+export function requireAccount(auth: Auth): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const account = await auth.accountFor(c.req.raw.headers)
+    if (account === null) return problem({ code: 'unauthorized' })
+
+    c.set('account', account)
     await next()
   }
 }

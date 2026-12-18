@@ -3,6 +3,8 @@ import { bearer } from 'better-auth/plugins/bearer'
 import { emailOTP } from 'better-auth/plugins/email-otp'
 import { passkey } from '@better-auth/passkey'
 import type { Env } from '../config/env'
+import { accountId } from '../domain/core/account'
+import type { Auth } from '../http/auth'
 import {
   createOtpSender,
   resolveOtpDelivery,
@@ -112,13 +114,12 @@ export function authOptions(options: Options): BetterAuthOptions {
   }
 }
 
-/** Fresh instance per request: bindings only exist inside one. */
 export function createAuth(
   bindings: Env['Bindings'],
   sendOtp?: (message: OtpMessage) => Promise<void>,
-) {
+): Auth {
   const config = resolveAuthConfig(bindings)
-  return betterAuth({
+  const instance = betterAuth({
     ...authOptions({
       secret: config.secret,
       baseURL: config.baseURL,
@@ -128,4 +129,17 @@ export function createAuth(
     }),
     database: bindings.DB,
   })
+
+  return {
+    async accountFor(headers) {
+      const session = await instance.api.getSession({ headers })
+      if (session === null) return null
+      const id = accountId(session.user.id)
+      if (id === null) return null
+      return { id, email: session.user.email }
+    },
+    async handle(request) {
+      return instance.handler(request)
+    },
+  }
 }
