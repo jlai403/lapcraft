@@ -39,8 +39,7 @@ object PolyphonyCdnParser {
                 val startMs = runCatching { Instant.parse(start).toEpochMilli() }.getOrNull() ?: return@forEach
                 val endMs = runCatching { Instant.parse(end).toEpochMilli() }.getOrNull() ?: startMs
                 val id = "champ-$seriesId-$seasonId-r$roundId"
-                // The same round is listed once per league group with different slots.
-                // Keep the widest window so GT1 and GT2/3 laps both fall inside it.
+                // Polyphony lists the same round once per league group with different slots; keep the widest window so GT1 and GT2/3 laps both fall inside it.
                 val existing = merged[id]
                 merged[id] = if (existing == null) {
                     CachedEvent(

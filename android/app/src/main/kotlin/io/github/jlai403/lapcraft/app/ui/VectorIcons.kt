@@ -1,7 +1,5 @@
 package io.github.jlai403.lapcraft.app.ui
 
-// Material Symbols paths are vendored so the debug APK avoids the icons-extended artifact.
-
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector

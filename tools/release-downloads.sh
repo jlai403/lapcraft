@@ -1,18 +1,5 @@
 #!/usr/bin/env bash
-# Daily release download counts for the LapCraft GitHub releases.
-#
-# GitHub only reports the current download_count per release asset: the preview
-# job clobbers preview-latest on every push and old previews are pruned, so the
-# history has to be captured here. .github/workflows/metrics.yml appends a
-# snapshot to downloads.csv on the unprotected `metrics` branch every day.
-#
-#   fetch              print today's rows for every release asset, as csv
-#   merge <csv>        fold stdin rows into <csv>, replacing today's rows
-#   summary <csv>      cumulative and today's new downloads, by channel
-#   --self-test        offline checks of merge and summary
-#
-# METRICS_TZ sets the day boundary (default America/Edmonton). METRICS_DATE
-# overrides the date itself and exists for the self-test only.
+# GitHub reports only the current download_count per asset; snapshot daily because preview-latest is clobbered and old previews are pruned.
 set -euo pipefail
 
 REPO=${REPO:-jlai403/lapcraft}
@@ -35,8 +22,6 @@ usage: release-downloads.sh <command>
 EOF
 }
 
-# Tag and asset names come from our own pipeline. Anything outside the expected
-# shape is refused, which also keeps a leading =, +, - or @ out of the csv.
 check_name() {
   [[ $1 =~ $NAME_RE ]] || die "unexpected name: $1"
 }
@@ -54,7 +39,6 @@ cmd_fetch() {
   local date tag asset count
   command -v gh >/dev/null 2>&1 || die 'gh is not installed'
   date=$(today)
-  # $t is a jq binding, not a shell variable.
   # shellcheck disable=SC2016
   gh api --paginate "repos/$REPO/releases?per_page=100" \
     --jq '.[] | select(.draft | not) | .tag_name as $t | .assets[] | [$t, .name, .download_count] | @tsv' |
@@ -66,10 +50,6 @@ cmd_fetch() {
     done
 }
 
-# Rewrites the whole file so a second run on the same day cannot double-count:
-# a row on stdin replaces the row with the same tag and asset. Rows for today
-# that the input does not mention are kept, so a truncated snapshot cannot
-# erase the rest of the day.
 cmd_merge() {
   [ $# -eq 1 ] || die 'merge needs exactly one path'
   local file=$1 date incoming old keep out line
@@ -105,9 +85,6 @@ cmd_merge() {
   rm -f "$incoming" "$old" "$keep"
 }
 
-# Cumulative is the highest count ever seen for a (tag, asset) pair, so a
-# clobbered asset that drops to zero and a pruned release that disappears never
-# subtract. Today's new downloads are that maximum minus the previous maximum.
 cmd_summary() {
   [ $# -eq 1 ] || die 'summary needs exactly one path'
   local file=$1
@@ -169,7 +146,6 @@ EOF
 2026-11-30,v0.2.1,latest.json,0
 EOF
 
-  # Same day again: today's block is replaced, not appended.
   cmd_merge "$csv" <<'EOF'
 2026-11-30,v0.2.1,LapCraft-preview.apk,9
 2026-11-30,v0.2.2,LapCraft-preview.apk,1
@@ -178,7 +154,6 @@ EOF
   lines=$(wc -l <"$csv")
   [ "$lines" -eq 6 ] || die "self-test: merge is not idempotent ($lines lines, want 6)"
 
-  # v0.2.1 is pruned before this snapshot; its last count has to survive.
   METRICS_DATE=2026-12-01
   cmd_merge "$csv" <<'EOF'
 2026-12-01,v0.2.2,LapCraft-preview.apk,3
@@ -199,7 +174,6 @@ EOF
     die 'self-test: an empty snapshot was accepted'
   fi
 
-  # A truncated snapshot must not erase the rest of the day.
   METRICS_DATE=2026-12-01
   local partial=$dir/partial.csv
   printf '%s\n' '2026-12-01,v0.2.2,LapCraft-preview.apk,3' | cmd_merge "$partial"

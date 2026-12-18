@@ -7,13 +7,17 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
+import io.github.jlai403.lapcraft.core.session.LapAction
 import io.github.jlai403.lapcraft.core.session.LapId
+import io.github.jlai403.lapcraft.core.session.LapOrigin
 import io.github.jlai403.lapcraft.core.session.LapSummary
+import io.github.jlai403.lapcraft.core.session.PublishedRef
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -49,8 +53,7 @@ class LapCardTest {
         }
 
         compose.onNodeWithText("1:30.000").assertExists()
-        compose.onNodeWithText("Suzuka").assertExists()
-        compose.onNodeWithText("BRZ GT300 '21").assertExists()
+        compose.onNodeWithText("Suzuka · BRZ GT300 '21").assertExists()
         compose.onNodeWithText("Nov 11").assertExists()
     }
 
@@ -62,7 +65,7 @@ class LapCardTest {
             }
         }
 
-        compose.onNodeWithText("Fastest lap").assertExists()
+        compose.onNodeWithText("Fastest").assertExists()
     }
 
     @Test
@@ -110,6 +113,63 @@ class LapCardTest {
         }
 
         compose.onNodeWithText("Driver not set").assertExists()
+    }
+
+    @Test
+    fun `a fetched lap carries the pill and the rail`() {
+        compose.setContent {
+            LapCraftTheme {
+                LapCard(lap.copy(origin = LapOrigin.Fetched), null, false, null, { _ -> }, { _ -> }, { _ -> })
+            }
+        }
+
+        compose.onNodeWithText("Fetched").assertExists()
+        compose.onNodeWithTag("lap-fetched-rail", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun `a published lap shows the published pill`() {
+        compose.setContent {
+            LapCraftTheme {
+                LapCard(
+                    lap.copy(published = PublishedRef("lap-1", "2026-12-12T00:00:00Z")),
+                    null,
+                    false,
+                    null,
+                    { _ -> },
+                    { _ -> },
+                    { _ -> },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Published").assertExists()
+    }
+
+    @Test
+    fun `a published lap offers unpublish in its menu`() {
+        var unpublished = 0
+        compose.setContent {
+            LapCraftTheme {
+                LapCard(
+                    lap.copy(
+                        published = PublishedRef("lap-1", "2026-12-12T00:00:00Z"),
+                        actions = setOf(LapAction.Unpublish, LapAction.Edit),
+                    ),
+                    null,
+                    false,
+                    null,
+                    { _ -> },
+                    { _ -> },
+                    { _ -> },
+                    onUnpublish = { unpublished++ },
+                )
+            }
+        }
+
+        compose.onNodeWithTag("lap-card").performTouchInput { longClick() }
+        compose.onNodeWithText("Unpublish").performClick()
+        assertEquals(1, unpublished)
     }
 
     @Test

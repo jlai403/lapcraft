@@ -5,10 +5,6 @@ import android.media.MediaFormat
 import io.github.jlai403.lapcraft.core.clip.FrameTimeline
 import java.io.File
 
-/**
- * Reads the video track's real frame presentation timestamps from the container's sample table.
- * Pure extraction, no decoding; returns null on any failure so callers fall back to the estimate.
- */
 fun readFrameTimes(file: File): FrameTimeline? {
     val extractor = MediaExtractor()
     return try {
@@ -30,7 +26,6 @@ fun readFrameTimes(file: File): FrameTimeline? {
     }
 }
 
-/** Video keyframe presentation times in milliseconds, from the sample table. */
 fun readKeyframeTimes(file: File): List<Long> {
     val extractor = MediaExtractor()
     return try {
@@ -54,7 +49,6 @@ fun readKeyframeTimes(file: File): List<Long> {
     }
 }
 
-/** Points the extractor at [file] and returns the video track's index, or -1. */
 private fun MediaExtractor.openVideoTrack(file: File): Int {
     setDataSource(file.absolutePath)
     for (i in 0 until trackCount) {

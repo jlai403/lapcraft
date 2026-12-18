@@ -131,11 +131,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    /**
-     * The demo capture script drives the phone from adb and cannot post a notification
-     * itself, so it writes a phase to a global setting. Mirror it into the status bar
-     * for the preview and debug builds.
-     */
+    /** The adb-driven demo capture script cannot post notifications, so it writes a phase to a global setting mirrored into the status bar for preview and debug builds. */
     private fun syncCaptureStatus() {
         if (!CaptureStatusService.enabled) return
         val intent = Intent(this, CaptureStatusService::class.java)
@@ -162,7 +158,6 @@ class MainActivity : ComponentActivity() {
 
     private fun connect() {
         val host = Ipv4.normalize(settings.ps5Ip) ?: return
-        // Start the foreground service while the activity is definitely visible.
         Log.i("LapCraft", "connect requested · $host")
         startTelemetry(host)
         requestNotificationPermission()

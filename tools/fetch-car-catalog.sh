@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Fetches the GT7 car catalogue from GT GridStats and writes app/src/main/assets/car-catalog.json.
-# Requires GRIDSTATS_API_KEY in the environment. Uses ~10 metered calls; spacing keeps us under 10/min.
+# GT GridStats allows 10 metered calls/min; sleep 7 keeps the page loop under it.
 set -euo pipefail
 
 : "${GRIDSTATS_API_KEY:?set GRIDSTATS_API_KEY to your GT GridStats token}"

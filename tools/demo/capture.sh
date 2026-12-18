@@ -22,7 +22,6 @@ CONNECT=""
 
 log() { printf '%s\n' "$*"; }
 die() {
-  # Leave a red icon on the phone for a moment so a failed run is visible there too.
   if (( ! DRY_RUN )) && [[ -n "${ADB:-}" && -x "${ADB:-}" ]]; then
     adb shell settings put global lapcraft_capture_phase failed >/dev/null 2>&1 || true
     sleep 1.5
@@ -61,7 +60,7 @@ wait_ui() { ui wait "$1" "${@:2}"; }
 swipe() { ui swipe "$1" --dx "$2" --duration "$3"; }
 
 chrome_visible() {
-  # Focus is a 0.25 s dumpsys read; a dump is 2.4 s. Check the cheap one first.
+  # Focus is a ~0.25 s dumpsys read; uiautomator dump is ~2.4 s.
   local pkg
   pkg="$(python3 "$PY" focus 2>/dev/null || true)"
   [[ "$pkg" == "${APP_PKG:-io.github.jlai403.lapcraft}" ]] || return 1
@@ -104,7 +103,6 @@ set_touches() {
 }
 
 snapshot_device() {
-  # A dry run must not touch the phone, so skip the snapshot entirely.
   if (( DRY_RUN )); then
     DEVICE_SNAPSHOT_FILE=""
     return 0
@@ -148,7 +146,6 @@ restore_device() {
 }
 
 cleanup() {
-  # A sync take is stopped by hand, so a failure can exit with scrcpy still running.
   if [[ -n "${CAPTURE_PID:-}" ]]; then
     kill -TERM "$CAPTURE_PID" 2>/dev/null || true
     wait "$CAPTURE_PID" 2>/dev/null || true
@@ -166,8 +163,7 @@ cleanup() {
 
 preflight() {
   if [[ -z "${ADB:-}" ]]; then
-    # type -P, not command -v: this script defines its own adb() wrapper, so command -v
-    # reports that function even when no adb binary is installed.
+    # type -P, not command -v: the adb() wrapper below shadows the binary.
     ADB="$(type -P adb || true)"
     [[ -z "$ADB" && -x /opt/android-sdk/platform-tools/adb ]] && ADB=/opt/android-sdk/platform-tools/adb
     [[ -n "$ADB" ]] && export ADB
@@ -180,8 +176,7 @@ preflight() {
     [[ -z "${ADB_SERIAL:-}" ]] && export ADB_SERIAL="$CONNECT"
   fi
   if (( ! DRY_RUN )) && [[ -z "${ADB_SERIAL:-}" ]]; then
-    # One phone answering mDNS is unambiguous; more than one needs --serial. The
-    # instance name alone is not a serial; adb wants instance + service type.
+    # adb mDNS serial is instance + service type, not the instance name alone; use it only when one phone answers.
     local mdns
     mdns="$(adb mdns services 2>/dev/null | awk '/_adb-tls-connect/ {printf "%s._adb-tls-connect._tcp\n", $1}')"
     if [[ -n "$mdns" ]] && [[ "$(printf '%s\n' "$mdns" | wc -l)" -eq 1 ]]; then
@@ -196,8 +191,7 @@ preflight() {
   run adb shell input keyevent 224
   run adb shell wm dismiss-keyguard
   run adb shell am start -n ${APP_PKG:-io.github.jlai403.lapcraft}/io.github.jlai403.lapcraft.app.MainActivity
-  # The sync pass waits for a share, and a chrome check would press Back and could cancel
-  # it. Beats and marketing still need the Library on screen.
+  # A chrome check during the sync pass presses Back and can cancel the share; beats and marketing still need Library.
   if (( ! STILLS_ONLY )) || [[ "$STILLS_KIND" == "marketing" ]]; then
     ensure_chrome
   fi
@@ -382,9 +376,7 @@ screen_hash() {
   adb exec-out screencap -p | md5sum | cut -d' ' -f1
 }
 
-# Playback is confirmed by the picture changing, not by the play/pause label:
-# uiautomator dumps lag behind a tap and a stale label looks like a failed start,
-# which is what made the script tap Play a second time and pause the replay.
+# Playback is confirmed by the picture changing because uiautomator dumps lag behind a tap and a stale label looks like a failed start.
 screen_moving() {
   local first second
   first="$(screen_hash)"
@@ -521,8 +513,7 @@ beat_04() {
   ensure_player
   tap "^Compare$"
   wait_ui "Compare with"
-  # Compare is landscape-only: on a portrait-locked display the screen is
-  # letterboxed into a scaled window and every tap lands somewhere else.
+  # Compare is landscape-only; a portrait-locked display letterboxes it and taps land elsewhere.
   set_rotation 1
   tap_row "$(time_pattern "$REFERENCE")"
   log "reference lap $REFERENCE selected"
@@ -533,8 +524,7 @@ beat_04() {
   brake_xy="$(control_xy "Next brake point")"
   telemetry_xy="$(control_xy "^Telemetry$")"
   video_xy="$(control_xy "^Video$")"
-  # Lay out the map and charts once before the take: on a cold switch they take
-  # about two seconds to compose, which would land on the wrong frame.
+  # Warm up map and charts first: a cold switch takes about two seconds to compose and would land on the wrong frame.
   tap_xy $telemetry_xy
   pause 2.0
   tap_xy $video_xy
@@ -571,9 +561,7 @@ take_health() {
 }
 
 capture_stills_marketing() {
-  # Capture the five marketing stills in a separate pass (no recording competing).
   mkdir -p "$STILLS"
-  # 01: Record screen while streaming (best-effort)
   set_rotation 0
   tap "^Record$" --min-y 2000
   if wait_ui "packets/s" --timeout 10 2>/dev/null; then
@@ -581,7 +569,6 @@ capture_stills_marketing() {
     pause 2.0
     run python3 "$PY" screenshot "$STILLS/capture.png" || true
   fi
-  # 02: lap player + charts
   restart_app
   set_rotation 0
   ensure_player
@@ -597,7 +584,6 @@ capture_stills_marketing() {
   swipe "Frame ruler" -900 700 --repeat 2 --gap 600
   pause 2.0
   run python3 "$PY" screenshot "$STILLS/charts.png"
-  # 04: compare video + telemetry
   restart_app
   ensure_player
   tap "^Compare$"
@@ -646,16 +632,13 @@ restore_status_bar() {
 CAPTURE_PHASE_KEY=lapcraft_capture_phase
 
 phase() {
-  # waiting:<seconds>:<message>, running, failed or off. The message is what the
-  # notification shows, so the phone says what the script is waiting for. The value is
-  # single quoted for the device shell because the message has spaces.
+  # Phase value is single-quoted for the device shell because the notification message has spaces.
   local remote="settings put global $CAPTURE_PHASE_KEY '$1'"
   ( run adb shell "$remote" ) || true
 }
 
 wait_for_share() {
-  # Share while this runs: the share sheet opens LapCraft on top, so Choose a lap
-  # appears without touching the phone's tasks. Nothing here may pin or switch tasks.
+  # Share sheet opens LapCraft on top, so Choose a lap appears without touching tasks; do not pin or switch tasks.
   if (( DRY_RUN )); then
     printf 'DRY wait for the shared clip\n'
     return 0
@@ -686,10 +669,6 @@ capture_sync_stills() {
     printf 'DRY hide the status bar, screenshot %s/sync-result.png, discard, back to Library\n' "$STILLS"
     return
   fi
-  # No lap or edit-sheet navigation: the share opens LapCraft on Choose a lap by itself,
-  # and the sheet only added taps that could miss and leave the screen stuck. The landed
-  # screen is what the still needs: START, END, the scan line, the trim strip, the
-  # compression line and Save.
   phase running
   set_rotation 0
   if wait_ui "^Sync clip$" --timeout 2; then
@@ -704,7 +683,6 @@ capture_sync_stills() {
   if ! wait_ui "^Sync clip$" --timeout 3; then
     STATUS_POLICY="$(status_bar_policy)"
     hide_status_bar
-    # Find the pill before the take so a miss fails without recording junk.
     local pill px py plabel
     pill="$(ui pill "$LAP")" || die "no pill on the $LAP row"
     read -r px py plabel <<< "$pill"
@@ -728,7 +706,6 @@ capture_sync_stills() {
     die "no landed sync screen on $LAP"
   fi
   if (( VIDEO )); then
-    # Hold the landed screen for a beat so the take ends on it, not on the tap.
     pause 2.0
     record_stop_now
   fi
@@ -737,7 +714,6 @@ capture_sync_stills() {
   restore_status_bar "$STATUS_POLICY"
   STATUS_POLICY=""
   phase off
-  # Leave the lap as it was: the copied clip is discarded and the attached replay stays.
   run adb shell input keyevent 4
   if wait_ui "^Discard this clip\\?$" --timeout 3; then
     tap "^Discard$"

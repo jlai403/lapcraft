@@ -23,7 +23,6 @@ class GridStatsProfileClient(
             ?: throw ProfileNotFoundException()
     }
 
-    /** Fetches up to 16 drivers in a single metered request. */
     suspend fun fetchBatch(psnIds: List<String>): List<DriverProfile> = withContext(Dispatchers.IO) {
         val trimmed = psnIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (trimmed.isEmpty()) return@withContext emptyList()

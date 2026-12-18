@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Verify that a published release APK is not a debug build.
-# Usage: ci/verify-release.sh path/to/app-stable.apk [path/to/app-preview.apk ...]
 set -euo pipefail
 
 if [[ $# -eq 0 ]]; then
@@ -8,7 +6,7 @@ if [[ $# -eq 0 ]]; then
   exit 2
 fi
 
-# SHA-256 of the public AOSP debug certificate (android/ci/debug.keystore).
+# Public AOSP debug certificate.
 DEBUG_KEY_SHA256="44d7752796ba72b17d7103f8fb4eb452877cd70e678f48d799b302bf47160cb9"
 
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"

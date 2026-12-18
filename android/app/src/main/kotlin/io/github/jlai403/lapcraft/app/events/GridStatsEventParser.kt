@@ -51,8 +51,7 @@ object GridStatsEventParser {
                 }.orEmpty()
                 val cars = listOfNotNull(metaCar) + otherCars
                 val startMs = dailyWeekStart(begin) ?: return@forEach
-                // The feed dates a daily week Monday 00:00 to Sunday 23:59:59; GT7
-                // rolls it at 07:00 UTC, so the raw end is seven hours early.
+                // GridStats dates a daily week Monday 00:00 to Sunday 23:59:59, but GT7 rolls it at 07:00 UTC.
                 val endMs = sportModeWeekEnd(startMs)
                 val id = "daily-$raceLabel-${begin ?: ""}"
                 val ownerCar = ownerResults.firstOrNull {
@@ -143,7 +142,6 @@ object GridStatsEventParser {
         }.getOrNull()
     }
 
-    /** Anchor the feed's calendar date to the Monday 07:00 UTC Sport Mode roll. */
     private fun dailyWeekStart(begin: String?): Long? {
         if (begin.isNullOrBlank()) return null
         return runCatching { LocalDate.parse(begin.trim().take(10)) }.getOrNull()?.let(::sportModeWeekStart)

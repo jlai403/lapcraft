@@ -10,7 +10,6 @@ export function initShowcase(): void {
     steps.forEach((s, idx) => s.classList.toggle('active', idx === i))
     shots.forEach((s, idx) => s.classList.toggle('active', idx === i))
     device.setAttribute('data-orient', steps[i]?.dataset.orient ?? 'portrait')
-    // play active video, pause the rest
     shots.forEach((s, idx) => {
       const v = s.querySelector<HTMLVideoElement>('video')
       if (!v) return
@@ -21,7 +20,6 @@ export function initShowcase(): void {
 
   if (reduced) {
     steps.forEach((s) => s.classList.add('active'))
-    // show posters: hide the stage, show inline figures
     const stage = document.querySelector<HTMLElement>('[data-stage]')
     if (stage) stage.hidden = true
     document.querySelectorAll<HTMLElement>('[data-inline-media]').forEach((m) => {
@@ -30,8 +28,6 @@ export function initShowcase(): void {
     return
   }
 
-  // Desktop shows the stage beside the copy, so the reading band is the middle of the
-  // viewport. Mobile pins the stage in the top half, so the band moves to the lower half.
   const narrow = window.matchMedia('(max-width: 900px)')
   const band = (): string => (narrow.matches ? '-52% 0px 0px' : '-45% 0px -45% 0px')
 
@@ -69,6 +65,5 @@ export function initShowcase(): void {
   observe()
   narrow.addEventListener('change', observe)
 
-  // initial
   activate(0)
 }

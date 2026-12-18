@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -98,7 +99,7 @@ class LibraryScreenTest {
         compose.waitUntil(TIMEOUT) {
             compose.onAllNodesWithText("1:30.000").fetchSemanticsNodes().isNotEmpty()
         }
-        assertEquals(1, compose.onAllNodesWithText("Fastest lap").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("Fastest").fetchSemanticsNodes().size)
         compose.onNodeWithText("+1.500").assertExists()
     }
 
@@ -312,12 +313,11 @@ class LibraryScreenTest {
         compose.waitUntil(TIMEOUT) {
             compose.onAllNodesWithText("1:30.000").fetchSemanticsNodes().isNotEmpty()
         }
-        assertEquals(0, compose.onAllNodesWithText("Fastest lap").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Fastest").fetchSemanticsNodes().size)
     }
 
     @Test
     fun `empty library explains where to capture`() {
-        // Suppress the bundled sample laps so the true empty state is reachable.
         SettingsStore(context).seedVersion = Int.MAX_VALUE
         var record = 0
 
@@ -414,6 +414,24 @@ class LibraryScreenTest {
         assertEquals(TyreCompound.RACING_SOFT, record.tyre)
         assertEquals(3, record.tcs)
         assertEquals(-2, record.brakeBalance)
+    }
+
+    @Test
+    fun `the row menu offers publish for a captured lap`() {
+        SessionFixtures.install(context, SessionFixtures.session(lapTimesMs = listOf(90_000)))
+
+        compose.setContent {
+            LapCraftTheme { LibraryScreen(onOpenLap = { _ -> }) }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("1:30.000").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("lap-card").performTouchInput { longClick() }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Publish to community").fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Test

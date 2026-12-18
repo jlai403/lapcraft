@@ -9,12 +9,7 @@ import java.io.Closeable
 import java.io.File
 import java.util.concurrent.Executors
 
-/**
- * Single frames from a clip for the sync screen's start and end pictures.
- *
- * One retriever is opened per clip and every decode runs on one lane: the retriever is not
- * thread-safe, and the screen asks for two frames on each change.
- */
+/** MediaMetadataRetriever is not thread-safe, so each clip opens one retriever and decodes on a single lane. */
 class ClipStills(file: File) : Closeable {
     private val executor = Executors.newSingleThreadExecutor { Thread(it, "clip-stills") }
     private val lane: CoroutineDispatcher = executor.asCoroutineDispatcher()

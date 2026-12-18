@@ -25,7 +25,6 @@ data class HudSyncResult(
     val keyframes: Boolean = false,
 )
 
-/** One probe frame as it was read, for the sync screen's probe grid and frame viewer. */
 data class HudProbe(
     val clipMs: Long,
     val timerMs: Int?,
@@ -35,18 +34,7 @@ data class HudProbe(
     val margin: Float = 0f,
 )
 
-/**
- * Reads the GT7 replay lap timer on a handful of frames and recovers the lap
- * start from the timer's known slope.
- *
- * Frames are decoded at the source resolution (capped at 1080p): downscaling a
- * 1080p capture to 720p destroys the millisecond strokes.
- *
- * Probes land on keyframes and decode with `OPTION_CLOSEST_SYNC`, so a read
- * costs one frame instead of a whole GOP. The extractor's keyframe timestamp is
- * the clip time used in the vote. When the lap window holds too few keyframes,
- * the reader falls back to exact frames on the old path.
- */
+/** Decodes at source resolution up to 1080p; downscaling 1080p captures to 720p destroys the millisecond strokes. */
 object HudTimerReader {
     const val READ_MAX_WIDTH = 1920
     const val READ_MAX_HEIGHT = 1080
@@ -134,8 +122,6 @@ object HudTimerReader {
             ) ?: return@withContext null
             if (vote.inliers < 3) return@withContext null
 
-            // Second pass: the first vote places the timer within a frame, so
-            // re-read each probe in a narrow window and vote again.
             val ratio = lapTimeMs.toDouble() / spanMs
             val refined = ArrayList<HudRead>(prepared.size)
             for ((clip, prep) in prepared) {
@@ -180,14 +166,8 @@ object HudTimerReader {
     private const val THUMB_WIDTH = 320
     private const val THUMB_HEIGHT = 180
 
-    /** Room around the timer box so the crop keeps the digits off its own edge. */
     private const val CROP_PAD = 4
 
-    /**
-     * Probe positions spread over four strata of the lap window. The lead-in
-     * and the tail after the line never show a running timer, and spreading
-     * the probes keeps one frozen capture segment from taking the pool.
-     */
     internal fun probePositions(clipDurationMs: Long, spanMs: Int, count: Int): List<Long> {
         if (count <= 0) return emptyList()
         val lapStart = maxOf(0L, clipDurationMs - spanMs)
@@ -219,14 +199,6 @@ object HudTimerReader {
         )
     }
 
-    /**
-     * Calibrates the timer box and the eight slots from several frames. A single
-     * frame can pick the wrong HUD row or split a digit, so the median across
-     * candidates is used.
-     *
-     * Calibration frames are keyframes when the clip has them, so the whole read
-     * stays at one decode per probe.
-     */
     private fun calibrate(
         retriever: MediaMetadataRetriever,
         size: FrameSize,
@@ -311,7 +283,6 @@ object HudTimerReader {
 
     private fun cropTimer(bitmap: Bitmap, box: HudGlyphReader.Box?): Bitmap? {
         if (box == null) return null
-        // The reader's box lives in band-upscaled space; map it back before cropping the frame.
         val rect = HudGlyphReader.frameRect(box, bitmap.width, bitmap.height)
         val x = (rect.x0 - CROP_PAD).coerceAtLeast(0)
         val y = (rect.y0 - CROP_PAD).coerceAtLeast(0)
