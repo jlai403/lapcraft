@@ -313,7 +313,7 @@ Unpublish is a three-step sequence, ordered so the invisible failure is the reco
 
 ```sql
 update laps set state = 'deleted', deleted_at = ? where id = ? and owner_id = ? and state = 'published';
--- delete objects 'laps/{id}/telemetry.gt7lap'
+-- delete objects 'accounts/{accountId}/laps/{id}/telemetry.gt7lap'
 update laps set telemetry_key = null, driver_psn = '', driver_psn_key = '' where id = ?;  -- tombstone
 ```
 
@@ -324,8 +324,8 @@ The soft-deleted row is the work item. The sweep is `state = 'deleted' and telem
 ### R2
 
 ```
-laps/{id}/telemetry.gt7lap    immutable, ETag = sha256
-laps/{id}/clip.mp4            the driver's own replay, as their settings produced it
+accounts/{accountId}/laps/{id}/telemetry.gt7lap    immutable, ETag = sha256
+accounts/{accountId}/laps/{id}/clip.mp4            the driver's own replay, as their settings produced it
 ```
 
 Not content-addressed: cross-account dedupe saves bytes that are not scarce, and it complicates erasure.
