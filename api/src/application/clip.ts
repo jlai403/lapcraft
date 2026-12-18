@@ -56,7 +56,7 @@ export async function beginClipUpload(
     return err({ code: 'quota_exceeded' })
   }
 
-  const upload = await services.clipStore.begin(clipKey(input.lapId))
+  const upload = await services.clipStore.begin(clipKey(owned.value.ownerId, input.lapId))
   return ok({
     uploadId: upload.uploadId,
     partBytes: services.policy.clipPartBytes,
@@ -82,7 +82,7 @@ export async function completeClipUpload(
     return err({ code: 'invalid_request', fields: [{ field: 'parts', code: 'empty' }] })
   }
 
-  const key = clipKey(input.lapId)
+  const key = clipKey(lap.ownerId, input.lapId)
 
   const upload = await services.clipStore.resume(key, input.uploadId)
   const object = await upload.complete(input.parts)
@@ -145,6 +145,6 @@ export async function putClipPart(
     return err({ code: 'invalid_request', fields: [{ field: 'part', code: 'out_of_range' }] })
   }
 
-  const upload = await services.clipStore.resume(clipKey(input.lapId), input.uploadId)
+  const upload = await services.clipStore.resume(clipKey(owned.value.ownerId, input.lapId), input.uploadId)
   return ok(await upload.putPart(input.partNumber, input.bytes))
 }

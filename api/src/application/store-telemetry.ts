@@ -41,7 +41,7 @@ export async function storeTelemetry(services: StoreTelemetryServices, input: St
   if (!checked.ok) return checked
   const { normalised, facts, verdict } = checked.value
 
-  const key = telemetryKey(lap.id)
+  const key = telemetryKey(lap.ownerId, lap.id)
   const object = await services.objectStore.put(key, normalised)
   const next = applyTelemetry(
     lap,

@@ -120,12 +120,15 @@ async function uploadClip(id: string, token: string, bytes: Uint8Array): Promise
 }
 
 let owner = ''
+let ownerId = ''
 let viewer = ''
 
 describe('clips', () => {
   beforeAll(async () => {
     await applyD1Migrations(bindings.DB, bindings.TEST_MIGRATIONS)
     owner = await signIn('owner@example.com')
+    const me = await call('/v1/me', {}, owner)
+    ownerId = ((await me.json()) as { id: string }).id
     viewer = await signIn('viewer@example.com')
   })
 
@@ -137,13 +140,16 @@ describe('clips', () => {
     expect(completed.status).toBe(200)
     expect(((await completed.json()) as { bytes: number }).bytes).toBe(bytes.byteLength)
 
+    const key = `accounts/${ownerId}/laps/${id}/clip.mp4`
+    expect(await bindings.OBJECTS.head(key)).not.toBeNull()
+
     const fetched = await call(`/v1/laps/${id}/clip`, {}, viewer)
     expect(fetched.status).toBe(200)
     expect(fetched.headers.get('Content-Type')).toBe('video/mp4')
     expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(bytes)
 
     expect((await call(`/v1/laps/${id}`, { method: 'DELETE' }, owner)).status).toBe(204)
-    expect(await bindings.OBJECTS.get(`laps/${id}/clip.mp4`)).toBeNull()
+    expect(await bindings.OBJECTS.get(key)).toBeNull()
     expect((await call(`/v1/laps/${id}/clip`, {}, viewer)).status).toBe(404)
   })
 
@@ -154,7 +160,7 @@ describe('clips', () => {
     const completed = await uploadClip(id, owner, junk)
     expect(completed.status).toBe(422)
     expect(((await completed.json()) as { code: string }).code).toBe('bad_clip')
-    expect(await bindings.OBJECTS.get(`laps/${id}/clip.mp4`)).toBeNull()
+    expect(await bindings.OBJECTS.get(`accounts/${ownerId}/laps/${id}/clip.mp4`)).toBeNull()
   })
 
   it('refuses a declared size past the ceiling before any upload starts', async () => {

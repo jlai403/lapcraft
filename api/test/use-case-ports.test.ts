@@ -16,7 +16,7 @@ const accountId = 'account-1' as AccountId
 const clock = { nowMs: () => 0 }
 
 const telemetry = {
-  key: 'laps/lap-1/telemetry.gt7lap',
+  key: 'accounts/account-1/laps/lap-1/telemetry.gt7lap',
   sha256: 'abc',
   bytes: 2,
   sampleCount: 2,

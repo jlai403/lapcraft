@@ -34,10 +34,10 @@ export type ClipStore = {
   delete(key: string): Promise<void>
 }
 
-export function telemetryKey(lapId: string): string {
-  return `laps/${lapId}/telemetry.gt7lap`
+export function telemetryKey(ownerId: AccountId, lapId: string): string {
+  return `accounts/${ownerId}/laps/${lapId}/telemetry.gt7lap`
 }
 
-export function clipKey(lapId: string): string {
-  return `laps/${lapId}/clip.mp4`
+export function clipKey(ownerId: AccountId, lapId: string): string {
+  return `accounts/${ownerId}/laps/${lapId}/clip.mp4`
 }

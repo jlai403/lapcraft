@@ -69,7 +69,7 @@ describe('persistence', () => {
     const stored = storeTelemetry(
       draft.value,
       {
-        key: 'laps/lap-stale/telemetry.gt7lap',
+        key: 'accounts/user-persist/laps/lap-stale/telemetry.gt7lap',
         sha256: 'b'.repeat(64),
         bytes: 10,
         sampleCount: 100,

@@ -36,7 +36,7 @@ function input(overrides: Partial<DraftInput> = {}): DraftInput {
 }
 
 const telemetry: TelemetryRef = {
-  key: 'laps/lap-1/telemetry.gt7lap',
+  key: 'accounts/acct_1/laps/lap-1/telemetry.gt7lap',
   sha256: 'a'.repeat(64),
   bytes: 445_924,
   sampleCount: 5750,
