@@ -4,7 +4,9 @@ import { clipKey, type ClipPart } from '../domain/community/ports'
 import type { AccountId } from '../domain/core/account'
 import { err, ok, type Result } from '../domain/core/result'
 import type { Refusal } from '../domain/refusal'
-import { isoNow, ownedLap, save, visibleLap } from './load'
+import { loadOwnedLap, loadVisibleLap } from './load-lap'
+import { saveLap } from './save-lap'
+import { isoNow } from './time'
 import type { RequestServices } from './ports'
 
 type ClipServices = Pick<RequestServices, 'lapRepository' | 'clipStore' | 'policy' | 'clock'>
@@ -29,7 +31,7 @@ async function publishedOwned(
   lapId: string,
   accountId: AccountId,
 ): Promise<Result<Lap, Refusal>> {
-  const owned = await ownedLap(services, lapId, accountId)
+  const owned = await loadOwnedLap(services, lapId, accountId)
   if (!owned.ok) return owned
   if (owned.value.state !== 'published') {
     return err({ code: 'conflict', current: owned.value.state })
@@ -110,7 +112,7 @@ export async function completeClipUpload(
     return attached
   }
 
-  const saved = await save(services, attached.value, lap.state)
+  const saved = await saveLap(services, attached.value, lap.state)
   if (!saved.ok) {
     await services.clipStore.delete(key)
     return saved
@@ -123,7 +125,7 @@ export async function openClip(
   services: ClipServices,
   input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<ClipStream, Refusal>> {
-  const visible = await visibleLap(services, input.lapId, input.viewerId)
+  const visible = await loadVisibleLap(services, input.lapId, input.viewerId)
   if (!visible.ok) return visible
   if (visible.value.clip === null) return err({ code: 'not_found' })
 

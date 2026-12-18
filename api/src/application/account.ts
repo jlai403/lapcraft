@@ -3,7 +3,7 @@ import { err, ok, type Result } from '../domain/core/result'
 import { normalizePsn, type AccountProfile } from '../domain/account/profile'
 import { settingsIssues, type AccountSettings } from '../domain/account/settings'
 import type { Refusal } from '../domain/refusal'
-import { isoNow } from './load'
+import { isoNow } from './time'
 import type { RequestServices } from './ports'
 
 type AccountServices = Pick<RequestServices, 'accountRepository' | 'clock'>

@@ -2,7 +2,7 @@ import type { AccountId } from '../domain/core/account'
 import { err, ok, type Result } from '../domain/core/result'
 import { draftLap, type DraftInput } from '../domain/community/lap'
 import type { Refusal } from '../domain/refusal'
-import { isoNow } from './load'
+import { isoNow } from './time'
 import type { RequestServices } from './ports'
 
 type CreateLapServices = Pick<RequestServices, 'lapRepository' | 'policy' | 'clock'>

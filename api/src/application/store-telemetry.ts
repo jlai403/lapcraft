@@ -4,7 +4,9 @@ import { storeTelemetry as applyTelemetry, type Lap } from '../domain/community/
 import { telemetryKey } from '../domain/community/ports'
 import { checkTelemetry } from '../domain/community/validate'
 import type { Refusal } from '../domain/refusal'
-import { isoNow, ownedLap, save } from './load'
+import { loadOwnedLap } from './load-lap'
+import { saveLap } from './save-lap'
+import { isoNow } from './time'
 import type { RequestServices } from './ports'
 
 type StoreTelemetryServices = Pick<RequestServices, 'lapRepository' | 'objectStore' | 'policy' | 'clock'>
@@ -23,7 +25,7 @@ export type StoredTelemetry = {
 }
 
 export async function storeTelemetry(services: StoreTelemetryServices, input: StoreTelemetryInput): Promise<Result<StoredTelemetry, Refusal>> {
-  const owned = await ownedLap(services, input.lapId, input.accountId)
+  const owned = await loadOwnedLap(services, input.lapId, input.accountId)
   if (!owned.ok) return owned
   const lap = owned.value
 
@@ -49,7 +51,7 @@ export async function storeTelemetry(services: StoreTelemetryServices, input: St
   )
   if (!next.ok) return next
 
-  const saved = await save(services, next.value, lap.state)
+  const saved = await saveLap(services, next.value, lap.state)
   if (!saved.ok) return saved
   return ok({ lap: saved.value, check: verdict })
 }
