@@ -67,7 +67,6 @@ object EventMatcher {
             val reasons = mutableListOf<EventReason>()
             var score = 0
 
-            // Track: exact normalized match; a known track that differs drops the event.
             val eventTrackN = normalize(e.trackName)
             if (eventTrackN.isNotEmpty() && trackN.isNotEmpty()) {
                 if (eventTrackN == trackN) {
@@ -78,7 +77,6 @@ object EventMatcher {
                 }
             }
 
-            // Car class: compatible gives points, incompatible drops the event.
             val eventClassN = normalizeClass(e.carClass)
             if (eventClassN.isNotEmpty() && classN.isNotEmpty()) {
                 if (classCompatible(e.carClass, facts.carClass)) {
@@ -89,19 +87,16 @@ object EventMatcher {
                 }
             }
 
-            // Lap count: a daily cannot be shorter than the lap you just did.
             if (e.laps != null && lapNumber > 0 && e.laps < lapNumber) {
                 return@mapNotNull null
             }
 
-            // Car in the field: meta car plus other top cars.
             if (e.cars.isNotEmpty() && carN.isNotEmpty()) {
                 if (e.cars.any { normalize(it) == carN }) {
                     score += 3
                     reasons += EventReason.Car
                 }
             }
-            // Owner car for that event, when it matches.
             if (e.ownerCarName != null && carN.isNotEmpty() &&
                 normalize(e.ownerCarName) == carN
             ) {
@@ -111,7 +106,6 @@ object EventMatcher {
                 }
             }
 
-            // Tyre: family match plus a compound that is allowed.
             if (tyreFamily != null && e.tyreFamily != null &&
                 tyreFamily.equals(e.tyreFamily, ignoreCase = true)
             ) {
@@ -158,14 +152,12 @@ object EventMatcher {
         val b = carClass?.trim()?.lowercase()
         if (a.isNullOrBlank() || b.isNullOrBlank()) return false
         if (a == b) return true
-        // "Road" dailies accept road cars (Gr.N); treat Gr.X as unknown, not wrong.
         if (a == "road") {
             return b == "gr.n" || b == "grn"
         }
         return false
     }
 
-    // Keep the old signature working for callers that only have raw values.
     fun match(
         createdAtMs: Long,
         trackLabel: String?,

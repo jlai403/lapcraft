@@ -14,7 +14,6 @@ class LapViewTest {
 
     @Test
     fun `span comes from the lap's boundary ticks`() {
-        // GT7 counts in 60ths; a 59.94 Hz capture runs the lap about 0.1% longer.
         val lap = lap(lapTimeMs = 123_333, spanMs = 123_456)
         assertEquals(123_456, lap.lapSpanMs)
         assertEquals(123_456L, lap.lapClock().trimOutMs)

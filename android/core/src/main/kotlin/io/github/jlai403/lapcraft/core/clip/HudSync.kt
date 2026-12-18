@@ -28,19 +28,11 @@ data class HudVote(
 )
 
 object HudSync {
-    /** Where the clip would have to start for this read to show its timer. */
     fun impliedStartMs(read: HudRead, lapTimeMs: Int, spanMs: Int): Long {
         if (lapTimeMs <= 0 || spanMs <= 0) return read.clipMs
         return (read.clipMs - read.timerMs * spanMs.toDouble() / lapTimeMs).roundToLong()
     }
 
-    /**
-     * Picks the keyframe nearest each probe position inside the lap window.
-     *
-     * A keyframe decode costs one frame instead of a whole GOP, and its presentation time is
-     * the same timeline the player and the trimmer use. Returns an empty list when the window
-     * holds fewer than [minProbes] keyframes, so the caller can fall back to exact frames.
-     */
     fun keyframeProbes(
         positionsMs: List<Long>,
         keyframesMs: List<Long>,
@@ -58,10 +50,6 @@ object HudSync {
         return if (picked.size >= minProbes) picked else emptyList()
     }
 
-    /**
-     * Fit timer reads to a line: timer = a + b * clipMs.
-     * Start is -a/b. Slope b should be lapTimeMs/spanMs (~0.999).
-     */
     fun fit(
         reads: List<HudRead>,
         lapTimeMs: Int,
@@ -103,16 +91,6 @@ object HudSync {
         return HudFit(startMs, b, rms, reads)
     }
 
-    /**
-     * Consensus on the lap start. The slope is known (lapTimeMs / spanMs), so
-     * each read implies a start. Pick the densest cluster and average its
-     * middle 80% so a few bad reads cannot drag the answer.
-     *
-     * Reads outside `[startMinMs, startMaxMs]` are dropped first, so a frozen
-     * capture segment (which implies a start seconds late) cannot win the vote.
-     * A read whose timer did not advance while the clip did is treated as
-     * stalled and dropped too.
-     */
     fun vote(
         reads: List<HudRead>,
         lapTimeMs: Int,

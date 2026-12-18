@@ -246,6 +246,7 @@ object LibraryArchive {
         val newLapFile = File(newDir, "lap.json")
         if (newLapFile.isFile) {
             val record = runCatching { json.decodeFromString<LapRecord>(newLapFile.readText()) }.getOrNull() ?: return null
+            if (record.origin == LapOrigin.Fetched) return null
             val media = buildList {
                 val telemetry = File(newDir, "lap.gt7lap")
                 if (telemetry.isFile) add(ArchivedFile("lap.gt7lap", telemetry))

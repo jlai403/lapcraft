@@ -44,12 +44,10 @@ class HudSyncTest {
         val startMs = 801L
         val reads = listOf(0.25, 0.5, 0.75).mapIndexed { i, p ->
             val clipMs = startMs + (spanMs * p).roundToLong()
-            // corrupt one read badly
             val t = if (i == 1) truth(clipMs, startMs) + 5000 else truth(clipMs, startMs)
             HudRead(clipMs, t)
         }
         val fit = HudSync.fit(reads, lapTimeMs, spanMs, frameMs)
-        // may be null due to residual/slope; either way should not give a confident wrong start
         if (fit != null) {
             assertTrue(abs(fit.startMs - startMs) <= 2000)
         }
@@ -57,7 +55,6 @@ class HudSyncTest {
 
     @Test
     fun `fit rejects impossible slope`() {
-        // reads that imply half speed
         val reads = listOf(
             HudRead(10_000, 5_000),
             HudRead(20_000, 10_000),
@@ -93,8 +90,6 @@ class HudSyncTest {
             val clipMs = startMs + (spanMs * p).roundToLong()
             HudRead(clipMs, truth(clipMs, startMs))
         }
-        // A wrong seconds digit implies a start two seconds late; enough of
-        // these would win the vote without the prior.
         val bad = (fracs + listOf(0.4, 0.6)).map { p ->
             val clipMs = startMs + (spanMs * p).roundToLong()
             HudRead(clipMs, truth(clipMs, startMs) - 2_000)

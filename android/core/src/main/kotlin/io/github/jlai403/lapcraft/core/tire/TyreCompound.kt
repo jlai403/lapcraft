@@ -3,10 +3,7 @@ package io.github.jlai403.lapcraft.core.tire
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/**
- * GT7 tyre compound. Codes match the in-game abbreviations (CH, RM, ...).
- * GT7's telemetry carries no compound, so this is always user-supplied metadata.
- */
+/** GT7 telemetry carries no tyre compound, so this is always user-supplied metadata. */
 @Serializable
 enum class TyreCompound(
     val code: String,

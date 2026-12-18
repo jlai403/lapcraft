@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LapCraft"
-include(":core", ":app")
+include(":core", ":community", ":app")
