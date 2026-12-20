@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "varlock-wrangler dev --ip 0.0.0.0 --port 8787",
+    "deploy": "varlock-wrangler deploy --env=\"\"",
+    "deploy:preview": "varlock-wrangler deploy --env preview",
     "db:migrate": "wrangler d1 migrations apply lapcraft-prod --local",
     "env:check": "varlock load",
     "auth:schema": "bunx auth@latest generate --config auth.schema.ts",

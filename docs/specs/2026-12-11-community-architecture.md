@@ -449,10 +449,10 @@ Rules:
 | Rate limits | Cloudflare rules on the API host |
 
 - GitHub environment `website` for the web Worker; a new `api` environment with a narrower Cloudflare token for the API.
-- Environment values are declared once in `api/.env.schema` and validated by varlock. `varlock-wrangler dev` injects them locally; the deploy task switches `deploy` to `varlock-wrangler deploy`, which uploads non-sensitive values as vars and sensitive values as secrets and makes the schema the owner of both. A 1Password service account is the secret-zero for CI.
+- Environment values are declared once in `api/.env.schema` and validated by varlock. `varlock-wrangler dev` injects them locally; both deploy jobs run `varlock-wrangler deploy`, which uploads non-sensitive values as vars and sensitive values as secrets from the `api` GitHub environment. Locally a 1Password service account is the secret-zero; CI reads `PREVIEW_BETTER_AUTH_SECRET`, `PROD_BETTER_AUTH_SECRET`, and `RESEND_API_KEY` from that environment.
 - Preview at `preview.api.lapcraft.jlai.ca` with passkeys **off**, because a shared RP ID would mix preview passkeys into production password-manager entries.
 - Workers Paid for the API: the free CPU limit is a coin flip for a 550 KB parse plus session handling.
-- Pipeline: PR runs tests only. Merge to main deploys staging. Production is a manual dispatch of a sha. Migrations are forward-only and run before the code deploy. CI rejects destructive SQL unless the migration opts in explicitly.
+- Pipeline: PR runs tests only. Merge to main deploys preview. Production is a manual dispatch of a sha. Migrations are forward-only and run before the code deploy. CI rejects destructive SQL unless the migration opts in explicitly.
 - Client tolerates an older API because `/v1` is additive, so app and API deploys are independent.
 
 ## Android client

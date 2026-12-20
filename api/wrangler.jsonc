@@ -7,14 +7,6 @@
   "observability": {
     "enabled": true
   },
-  "vars": {
-    "ENVIRONMENT": "production",
-    "PASSKEYS_ENABLED": "true",
-    "BETTER_AUTH_URL": "https://api.lapcraft.jlai.ca",
-    "AUTH_TRUSTED_ORIGINS": "https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca",
-    "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
-    "OTP_DELIVERY": "resend"
-  },
   "d1_databases": [
     {
       "binding": "DB",
@@ -38,14 +30,6 @@
   "env": {
     "preview": {
       "name": "lapcraft-api-preview",
-      "vars": {
-        "ENVIRONMENT": "preview",
-        "PASSKEYS_ENABLED": "false",
-        "BETTER_AUTH_URL": "https://preview.api.lapcraft.jlai.ca",
-        "AUTH_TRUSTED_ORIGINS": "https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca",
-        "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
-        "OTP_DELIVERY": "resend"
-      },
       "routes": [
         {
           "pattern": "preview.api.lapcraft.jlai.ca",
