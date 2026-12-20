@@ -59,7 +59,7 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: api
+    environment: preview
     concurrency:
       group: api-deploy-preview
       cancel-in-progress: false
@@ -75,7 +75,7 @@ jobs:
       AUTH_TRUSTED_ORIGINS: https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca
       AUTH_FROM_EMAIL: sign-in@lapcraft.jlai.ca
       OTP_DELIVERY: resend
-      BETTER_AUTH_SECRET: ${{ secrets.PREVIEW_BETTER_AUTH_SECRET }}
+      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
     steps:
       - uses: actions/checkout@v5
@@ -102,7 +102,7 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: api
+    environment: prod
     concurrency:
       group: api-deploy-production
       cancel-in-progress: false
@@ -118,7 +118,7 @@ jobs:
       AUTH_TRUSTED_ORIGINS: https://lapcraft.jlai.ca,https://app.lapcraft.jlai.ca
       AUTH_FROM_EMAIL: sign-in@lapcraft.jlai.ca
       OTP_DELIVERY: resend
-      BETTER_AUTH_SECRET: ${{ secrets.PROD_BETTER_AUTH_SECRET }}
+      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
     steps:
       - uses: actions/checkout@v5
