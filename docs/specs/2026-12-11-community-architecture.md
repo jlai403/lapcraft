@@ -44,8 +44,8 @@ A driver can publish a lap to a community of signed-in accounts, and fetch someo
 ```
 Android app ──┐
               ├── https://api.lapcraft.jlai.ca   Worker  lapcraft-api
-Web app ──────┘        │  D1  lapcraft            (rows)
-                       │  R2  lapcraft-objects    (bytes)
+Web app ──────┘        │  D1  lapcraft-prod         (rows)
+                       │  R2  lapcraft-objects-prod (bytes)
 
 https://lapcraft.jlai.ca   Worker lapcraft, static assets
 https://app.lapcraft.jlai.ca  same Worker, second custom domain
@@ -443,16 +443,16 @@ Rules:
 |---|---|
 | Worker (web) | `lapcraft`, custom domains `lapcraft.jlai.ca` and `app.lapcraft.jlai.ca` |
 | Worker (api) | `lapcraft-api`, custom domain `api.lapcraft.jlai.ca`, `workers_dev: false` |
-| D1 | `lapcraft`, `lapcraft-preview` |
+| D1 | `lapcraft-prod`, `lapcraft-preview` |
 | R2 | `lapcraft-objects-prod`, `lapcraft-objects-preview` |
 | Cron | draft expiry and deletion sweep on `lapcraft-api` |
 | Rate limits | Cloudflare rules on the API host |
 
-- GitHub environment `website` for the web Worker; a new `api` environment with a narrower Cloudflare token for the API.
-- Environment values are declared once in `api/.env.schema` and validated by varlock. `varlock-wrangler dev` injects them locally; the deploy task switches `deploy` to `varlock-wrangler deploy`, which uploads non-sensitive values as vars and sensitive values as secrets and makes the schema the owner of both. A 1Password service account is the secret-zero for CI.
+- GitHub environment `website` for the web Worker; `preview` and `prod` environments with a narrower Cloudflare token for the API.
+- Environment values are declared once in `api/.env.schema` and validated by varlock. `varlock-wrangler dev` injects them locally; both deploy jobs run `varlock-wrangler deploy`, which uploads non-sensitive values as vars and sensitive values as secrets from the `preview` and `prod` GitHub environments. Each environment holds `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BETTER_AUTH_SECRET`, and `RESEND_API_KEY`; locally a 1Password service account is the secret-zero.
 - Preview at `preview.api.lapcraft.jlai.ca` with passkeys **off**, because a shared RP ID would mix preview passkeys into production password-manager entries.
 - Workers Paid for the API: the free CPU limit is a coin flip for a 550 KB parse plus session handling.
-- Pipeline: PR runs tests only. Merge to main deploys staging. Production is a manual dispatch of a sha. Migrations are forward-only and run before the code deploy. CI rejects destructive SQL unless the migration opts in explicitly.
+- Pipeline: PR runs tests only. Merge to main deploys preview. Production is a manual dispatch of a sha. Migrations are forward-only and run before the code deploy. CI rejects destructive SQL unless the migration opts in explicitly.
 - Client tolerates an older API because `/v1` is additive, so app and API deploys are independent.
 
 ## Android client
