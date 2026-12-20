@@ -15,12 +15,11 @@
     "AUTH_FROM_EMAIL": "sign-in@lapcraft.jlai.ca",
     "OTP_DELIVERY": "resend"
   },
-  // TODO: replace both database_id values with ids from `wrangler d1 create lapcraft` and `wrangler d1 create lapcraft-preview` before the first deploy.
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "lapcraft",
-      "database_id": "00000000-0000-0000-0000-00000000a001",
+      "database_name": "lapcraft-prod",
+      "database_id": "95b03486-a6de-44db-af91-474f92b3ef84",
       "migrations_dir": "src/persistence/d1/migrations"
     }
   ],
@@ -57,7 +56,7 @@
         {
           "binding": "DB",
           "database_name": "lapcraft-preview",
-          "database_id": "00000000-0000-0000-0000-00000000a002",
+          "database_id": "fe526352-61e9-4b27-880c-c56401b76b1e",
           "migrations_dir": "src/persistence/d1/migrations"
         }
       ],

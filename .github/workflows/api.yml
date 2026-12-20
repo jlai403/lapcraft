@@ -117,7 +117,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Migrate production D1
-        run: bunx wrangler d1 migrations apply lapcraft --remote
+        run: bunx wrangler d1 migrations apply lapcraft-prod --remote
 
       - name: Deploy production Worker
         run: bunx wrangler deploy

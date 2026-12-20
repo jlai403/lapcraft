@@ -44,8 +44,8 @@ A driver can publish a lap to a community of signed-in accounts, and fetch someo
 ```
 Android app ──┐
               ├── https://api.lapcraft.jlai.ca   Worker  lapcraft-api
-Web app ──────┘        │  D1  lapcraft            (rows)
-                       │  R2  lapcraft-objects    (bytes)
+Web app ──────┘        │  D1  lapcraft-prod         (rows)
+                       │  R2  lapcraft-objects-prod (bytes)
 
 https://lapcraft.jlai.ca   Worker lapcraft, static assets
 https://app.lapcraft.jlai.ca  same Worker, second custom domain
@@ -443,7 +443,7 @@ Rules:
 |---|---|
 | Worker (web) | `lapcraft`, custom domains `lapcraft.jlai.ca` and `app.lapcraft.jlai.ca` |
 | Worker (api) | `lapcraft-api`, custom domain `api.lapcraft.jlai.ca`, `workers_dev: false` |
-| D1 | `lapcraft`, `lapcraft-preview` |
+| D1 | `lapcraft-prod`, `lapcraft-preview` |
 | R2 | `lapcraft-objects-prod`, `lapcraft-objects-preview` |
 | Cron | draft expiry and deletion sweep on `lapcraft-api` |
 | Rate limits | Cloudflare rules on the API host |
