@@ -402,6 +402,12 @@ class LibraryScreenTest {
 
         compose.onNodeWithTag("edit-tcs-change").performScrollTo().performClick()
         compose.onNodeWithTag("setup-pick-3").performClick()
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithTag("setup-pick-3").fetchSemanticsNodes().isEmpty()
+        }
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithTag("edit-brake-balance-change").fetchSemanticsNodes().isNotEmpty()
+        }
 
         compose.onNodeWithTag("edit-brake-balance-change").performScrollTo().performClick()
         compose.onNodeWithTag("setup-pick--2").performClick()
