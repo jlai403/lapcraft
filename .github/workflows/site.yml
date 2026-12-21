@@ -31,6 +31,7 @@ jobs:
       PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY }}
       PUBLIC_POSTHOG_HOST: ${{ vars.PUBLIC_POSTHOG_HOST }}
       PUBLIC_CF_BEACON_TOKEN: ${{ vars.PUBLIC_CF_BEACON_TOKEN }}
+      PUBLIC_API_URL: ${{ vars.PUBLIC_API_URL || 'https://api.lapcraft.jlai.ca' }}
     defaults:
       run:
         working-directory: site

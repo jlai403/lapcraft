@@ -1,5 +1,6 @@
 User-agent: *
 Allow: /
 Disallow: /prototypes/
+Disallow: /admin
 
 Sitemap: https://lapcraft.jlai.ca/sitemap-index.xml
