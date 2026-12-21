@@ -1,13 +1,14 @@
-import { Hono } from 'hono'
+import { Hono, type MiddlewareHandler } from 'hono'
 import { requireAccount } from '../http/auth'
 import type { AppEnv } from '../http/context'
+import { cors } from '../http/cors'
 import { problem } from '../http/problem'
 import { lapRoutes } from '../http/routes/laps'
 import { communityRoutes } from '../http/routes/community'
 import { meRoutes } from '../http/routes/me'
 import { adminRoutes, requireAdmin } from '../http/routes/admin'
 import type { OtpMessage } from '../persistence/resend/email'
-import { createAuth } from './auth'
+import { createAuth, parseTrustedOrigins } from './auth'
 import { createRequestServices } from './services'
 
 export const HEALTH_BODY = { status: 'ok' } as const
@@ -19,8 +20,15 @@ export type AppOptions = {
 export function createApp(options: AppOptions = {}) {
   const app = new Hono<AppEnv>()
 
+  const trustedCors: MiddlewareHandler<AppEnv> = (c, next) => {
+    if (c.req.header('Origin') === undefined && c.req.method !== 'OPTIONS') return next()
+    return cors(parseTrustedOrigins(c.env.AUTH_TRUSTED_ORIGINS))(c, next)
+  }
+  app.use('/v1/*', trustedCors)
+  app.use('/api/auth/*', trustedCors)
+
   app.use('/v1/*', (c, next) => {
-    if (c.req.path === '/v1/health') return next()
+    if (c.req.path === '/v1/health' || c.req.path === '/v1/auth/config') return next()
     c.set('services', createRequestServices(c.env))
     c.set('auth', createAuth(c.env, options.sendOtp))
     return requireAccount(c.get('auth'), c.get('services').adminRepository)(c, next)
@@ -29,6 +37,11 @@ export function createApp(options: AppOptions = {}) {
   app.get('/v1/health', (c) => {
     c.header('Cache-Control', 'no-store')
     return c.json(HEALTH_BODY)
+  })
+
+  app.get('/v1/auth/config', (c) => {
+    c.header('Cache-Control', 'no-store')
+    return c.json({ passkeys: c.env.PASSKEYS_ENABLED === 'true' })
   })
 
   app.route('/v1/me', meRoutes())

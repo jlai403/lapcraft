@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { resolveAuthConfig } from '../src/main/auth'
 
 const bindings = {
+  ENVIRONMENT: 'production' as const,
   BETTER_AUTH_SECRET: 'test-secret-at-least-32-characters-long',
   BETTER_AUTH_URL: 'https://api.lapcraft.jlai.ca',
   AUTH_TRUSTED_ORIGINS: 'https://lapcraft.jlai.ca, https://app.lapcraft.jlai.ca',
@@ -47,5 +48,42 @@ describe('resolveAuthConfig', () => {
     expect(() => resolveAuthConfig({ ...bindings, AUTH_TRUSTED_ORIGINS: 'https://lapcraft.jlai.ca/path' })).toThrow(
       'AUTH_TRUSTED_ORIGINS contains a non-origin value: https://lapcraft.jlai.ca/path',
     )
+  })
+
+  it('enables cross-subdomain cookies only for the production API host', () => {
+    const production = resolveAuthConfig({
+      ...bindings,
+      ENVIRONMENT: 'production',
+      BETTER_AUTH_URL: 'https://api.lapcraft.jlai.ca',
+    })
+    expect(production.crossSubDomainCookies).toEqual({ enabled: true, domain: '.lapcraft.jlai.ca' })
+
+    const local = resolveAuthConfig({
+      ...bindings,
+      ENVIRONMENT: 'development',
+      BETTER_AUTH_URL: 'http://localhost:8787',
+    })
+    expect(local.crossSubDomainCookies).toEqual({ enabled: false })
+
+    const preview = resolveAuthConfig({
+      ...bindings,
+      ENVIRONMENT: 'preview',
+      BETTER_AUTH_URL: 'https://preview.api.lapcraft.jlai.ca',
+    })
+    expect(preview.crossSubDomainCookies).toEqual({ enabled: false })
+
+    const productionLocalhost = resolveAuthConfig({
+      ...bindings,
+      ENVIRONMENT: 'production',
+      BETTER_AUTH_URL: 'http://localhost:8787',
+    })
+    expect(productionLocalhost.crossSubDomainCookies).toEqual({ enabled: false })
+
+    const previewProductionHost = resolveAuthConfig({
+      ...bindings,
+      ENVIRONMENT: 'preview',
+      BETTER_AUTH_URL: 'https://api.lapcraft.jlai.ca',
+    })
+    expect(previewProductionHost.crossSubDomainCookies).toEqual({ enabled: false })
   })
 })

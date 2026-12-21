@@ -15,6 +15,7 @@ import {
 
 type AuthBindings = Pick<
   Env['Bindings'],
+  | 'ENVIRONMENT'
   | 'BETTER_AUTH_SECRET'
   | 'BETTER_AUTH_URL'
   | 'AUTH_TRUSTED_ORIGINS'
@@ -24,12 +25,15 @@ type AuthBindings = Pick<
   | 'AUTH_FROM_EMAIL'
 >
 
+export type CrossSubDomainCookies = { enabled: true; domain: string } | { enabled: false }
+
 export type AuthConfig = {
   secret: string
   baseURL: string
   passkeys: boolean
   trustedOrigins: string[]
   otp: OtpDelivery
+  crossSubDomainCookies: CrossSubDomainCookies
 }
 
 export function parseTrustedOrigins(raw: string): string[] {
@@ -54,6 +58,13 @@ export function parseTrustedOrigins(raw: string): string[] {
   return origins
 }
 
+function resolveCrossSubDomainCookies(bindings: AuthBindings): CrossSubDomainCookies {
+  if (bindings.ENVIRONMENT !== 'production') return { enabled: false }
+  const host = new URL(bindings.BETTER_AUTH_URL).hostname
+  if (host !== 'api.lapcraft.jlai.ca') return { enabled: false }
+  return { enabled: true, domain: '.lapcraft.jlai.ca' }
+}
+
 export function resolveAuthConfig(bindings: AuthBindings): AuthConfig {
   if (bindings.BETTER_AUTH_SECRET.length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be at least 32 characters')
@@ -64,6 +75,7 @@ export function resolveAuthConfig(bindings: AuthBindings): AuthConfig {
     passkeys: bindings.PASSKEYS_ENABLED === 'true',
     trustedOrigins: parseTrustedOrigins(bindings.AUTH_TRUSTED_ORIGINS),
     otp: resolveOtpDelivery(bindings),
+    crossSubDomainCookies: resolveCrossSubDomainCookies(bindings),
   }
 }
 
@@ -73,11 +85,13 @@ type Options = {
   passkeys: boolean
   trustedOrigins: string[]
   sendOtp: (message: OtpMessage) => Promise<void>
+  crossSubDomainCookies?: CrossSubDomainCookies
   isSuspended?: (userId: string) => Promise<boolean>
 }
 
 export function authOptions(options: Options): BetterAuthOptions {
   const isSuspended = options.isSuspended
+  const crossSubDomainCookies = options.crossSubDomainCookies ?? { enabled: false }
   return {
     appName: 'LapCraft',
     secret: options.secret,
@@ -99,6 +113,7 @@ export function authOptions(options: Options): BetterAuthOptions {
       updateAge: 60 * 60 * 24,
     },
     advanced: {
+      crossSubDomainCookies,
       // Cloudflare sets cf-connecting-ip; Better Auth buckets all clients together without it.
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
     },
@@ -148,6 +163,7 @@ export function createAuth(
       passkeys: config.passkeys,
       trustedOrigins: config.trustedOrigins,
       sendOtp: sendOtp ?? createOtpSender(config.otp),
+      crossSubDomainCookies: config.crossSubDomainCookies,
       isSuspended: async (userId) => {
         const id = accountId(userId)
         return id !== null && adminRepository.isSuspended(id)
