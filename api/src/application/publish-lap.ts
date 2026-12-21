@@ -3,11 +3,12 @@ import type { Result } from '../domain/core/result'
 import { publish as applyPublish, type Lap } from '../domain/community/lap'
 import type { Refusal } from '../domain/refusal'
 import { loadOwnedLap } from './load-lap'
+import { appendAudit } from './record-audit'
 import { saveLap } from './save-lap'
 import { isoNow } from './time'
 import type { RequestServices } from './ports'
 
-type PublishLapServices = Pick<RequestServices, 'lapRepository' | 'clock'>
+type PublishLapServices = Pick<RequestServices, 'lapRepository' | 'clock' | 'auditLog' | 'idGenerator'>
 
 export type PublishLapInput = {
   accountId: AccountId
@@ -21,5 +22,15 @@ export async function publishLap(services: PublishLapServices, input: PublishLap
   const next = applyPublish(owned.value, isoNow(services))
   if (!next.ok) return next
 
-  return saveLap(services, next.value, owned.value.state)
+  const saved = await saveLap(services, next.value, owned.value.state)
+  if (!saved.ok) return saved
+
+  await appendAudit(services, {
+    lapId: saved.value.id,
+    accountId: saved.value.ownerId,
+    actorAccountId: input.accountId,
+    type: 'published',
+    detail: null,
+  })
+  return saved
 }

@@ -22,7 +22,7 @@ export function createApp(options: AppOptions = {}) {
     if (c.req.path === '/v1/health') return next()
     c.set('services', createRequestServices(c.env))
     c.set('auth', createAuth(c.env, options.sendOtp))
-    return requireAccount(c.get('auth'))(c, next)
+    return requireAccount(c.get('auth'), c.get('services').adminRepository)(c, next)
   })
 
   app.get('/v1/health', (c) => {

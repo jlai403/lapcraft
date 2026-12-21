@@ -3,11 +3,15 @@ import { ok, type Result } from '../domain/core/result'
 import { deleteLap as applyDelete, tombstone, type Lap } from '../domain/community/lap'
 import type { Refusal } from '../domain/refusal'
 import { loadOwnedLap } from './load-lap'
+import { appendAudit } from './record-audit'
 import { saveLap } from './save-lap'
 import { isoNow } from './time'
 import type { RequestServices } from './ports'
 
-type UnpublishLapServices = Pick<RequestServices, 'lapRepository' | 'objectStore' | 'clipStore' | 'clock'>
+type UnpublishLapServices = Pick<
+  RequestServices,
+  'lapRepository' | 'objectStore' | 'clipStore' | 'clock' | 'auditLog' | 'idGenerator'
+>
 
 export async function unpublishLap(
   services: UnpublishLapServices,
@@ -34,5 +38,12 @@ export async function unpublishLap(
   const cleared = await saveLap(services, tombstone(deleted.value, isoNow(services)), 'deleted')
   if (!cleared.ok) return cleared
 
+  await appendAudit(services, {
+    lapId: lap.id,
+    accountId: lap.ownerId,
+    actorAccountId: input.accountId,
+    type: 'unpublished',
+    detail: null,
+  })
   return ok(null)
 }

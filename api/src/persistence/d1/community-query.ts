@@ -68,6 +68,7 @@ export function d1CommunityQuery(db: D1Database): CommunityQuery {
         'l.deleted_at is null',
         'l.telemetry_key is not null',
         'l.owner_id != ?',
+        'not exists (select 1 from account_suspension s where s.account_id = l.owner_id)',
       ]
       const args: unknown[] = [query.viewerId]
 

@@ -5,7 +5,7 @@ import type { Refusal } from '../domain/refusal'
 import { loadVisibleLap } from './load-lap'
 import type { RequestServices } from './ports'
 
-type GetLapServices = Pick<RequestServices, 'lapRepository' | 'objectStore'>
+type GetLapServices = Pick<RequestServices, 'lapRepository' | 'objectStore' | 'adminRepository'>
 
 export async function getLap(
   services: GetLapServices,
