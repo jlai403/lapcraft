@@ -1,9 +1,10 @@
 # Installing a build on a phone
 
-Two packages exist, and they do not replace each other:
+Three packages exist, and they install side by side:
 
 - `io.github.jlai403.lapcraft` (stable)
 - `io.github.jlai403.lapcraft.preview` (preview)
+- `io.github.jlai403.lapcraft.debug` (debug, amber DEBUG icon)
 
 Check which one is installed and which version:
 
@@ -12,9 +13,9 @@ adb shell dumpsys package io.github.jlai403.lapcraft.preview 2>/dev/null | grep 
 adb shell dumpsys package io.github.jlai403.lapcraft 2>/dev/null | grep -iE "versionCode|versionName" | head
 ```
 
-## Debug cannot install over a release build
+## Debug package
 
-`debug` shares `applicationId` with `stable` and is signed with the public debug key, so `adb install` fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` on a phone that has the stable or preview release. Do not try to build a signed APK locally. The release key lives only in the GitHub `android` environment.
+Debug has its own package id `io.github.jlai403.lapcraft.debug`, so it does not replace stable or preview. Release builds are signed with a private key held only in the GitHub `android` environment, so do not try to build a signed release APK locally.
 
 ## Where a release APK comes from
 
