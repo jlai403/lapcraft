@@ -3,6 +3,7 @@ import { test, expect, type Page, type Route } from '@playwright/test'
 type RecordedRequest = {
   method: string
   pathname: string
+  search: string
   body: unknown
 }
 
@@ -10,6 +11,7 @@ type AdminMock = {
   signedIn: boolean
   passkeys: boolean
   overview: 'ok' | 'not-found'
+  audit: 'ok' | 'empty' | 'error'
   requests: RecordedRequest[]
   overviewCalls: number
   signOutCalls: number
@@ -36,6 +38,68 @@ const session = {
   userAgent: 'playwright',
 }
 
+const recentAudit = [
+  {
+    id: 'audit-recent-1',
+    type: 'taken_down',
+    at: '2026-12-20T10:00:00.000Z',
+    lapId: 'lap-1',
+    accountId: 'acct-owner',
+    actorAccountId: 'acct-1',
+    actorEmail: 'admin@example.com',
+    accountEmail: 'owner@example.com',
+    detail: { reason: 'spam' },
+  },
+  {
+    id: 'audit-recent-2',
+    type: 'suspended',
+    at: '2026-12-19T09:00:00.000Z',
+    lapId: null,
+    accountId: 'acct-other',
+    actorAccountId: null,
+    actorEmail: null,
+    accountEmail: null,
+    detail: { note: 'appeal pending' },
+  },
+]
+
+const auditEntries = [
+  {
+    id: 'audit-1',
+    type: 'taken_down',
+    at: '2026-12-20T10:00:00.000Z',
+    lapId: 'lap-1',
+    accountId: 'acct-owner',
+    actorAccountId: 'acct-1',
+    actorEmail: 'admin@example.com',
+    accountEmail: 'owner@example.com',
+    detail: { reason: 'spam', note: 'seen on board' },
+  },
+  {
+    id: 'audit-2',
+    type: 'admin_revoked',
+    at: '2026-12-19T08:00:00.000Z',
+    lapId: null,
+    accountId: 'acct-plain',
+    actorAccountId: 'acct-actor',
+    actorEmail: null,
+    accountEmail: null,
+    detail: { note: 'removed by operator' },
+  },
+]
+
+const nextAuditEntry = {
+  id: 'audit-3',
+  type: 'published',
+  at: '2026-12-18T07:00:00.000Z',
+  lapId: 'lap-2',
+  accountId: 'acct-owner',
+  actorAccountId: null,
+  actorEmail: null,
+  accountEmail: 'owner@example.com',
+  detail: null,
+}
+
 const overview = {
   publishedLaps: 12,
   takenDownLaps: 2,
@@ -45,7 +109,7 @@ const overview = {
   telemetryBytes: 123456,
   clipBytes: 654321,
   checks: { ok: 30, flagged: 4, pending: 6 },
-  recentAudit: [],
+  recentAudit,
 }
 
 function corsHeaders(route: Route): Record<string, string> {
@@ -86,17 +150,24 @@ function record(state: AdminMock, route: Route): void {
   } catch {
     body = request.postData() ?? null
   }
-  state.requests.push({ method: request.method(), pathname: new URL(request.url()).pathname, body })
+  const url = new URL(request.url())
+  state.requests.push({
+    method: request.method(),
+    pathname: url.pathname,
+    search: url.search,
+    body,
+  })
 }
 
 async function mockAdminApi(
   page: Page,
-  options: Partial<Pick<AdminMock, 'signedIn' | 'passkeys' | 'overview'>> = {}
+  options: Partial<Pick<AdminMock, 'signedIn' | 'passkeys' | 'overview' | 'audit'>> = {}
 ): Promise<AdminMock> {
   const state: AdminMock = {
     signedIn: options.signedIn ?? false,
     passkeys: options.passkeys ?? false,
     overview: options.overview ?? 'ok',
+    audit: options.audit ?? 'ok',
     requests: [],
     overviewCalls: 0,
     signOutCalls: 0,
@@ -137,6 +208,13 @@ async function mockAdminApi(
       state.overviewCalls += 1
       if (state.overview === 'not-found') return fulfillJson(route, { code: 'not_found' }, 404)
       return fulfillJson(route, overview)
+    }
+    if (pathname === '/v1/admin/audit') {
+      if (state.audit === 'error') return fulfillJson(route, { code: 'internal' }, 500)
+      if (state.audit === 'empty') return fulfillJson(route, { entries: [], next: null })
+      const cursor = new URL(route.request().url()).searchParams.get('cursor')
+      if (cursor === 'cursor-1') return fulfillJson(route, { entries: [nextAuditEntry], next: null })
+      return fulfillJson(route, { entries: auditEntries, next: 'cursor-1' })
     }
     return fulfillJson(route, { code: 'not_found' }, 404)
   })
@@ -237,4 +315,96 @@ test('mobile viewport has no horizontal overflow', async ({ page }) => {
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
   expect(await hasOverflow(page)).toBe(false)
+})
+
+test('dashboard renders counts, storage totals, verdict buckets and recent audit', async ({ page }) => {
+  await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin')
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+
+  const statValue = (label: string) =>
+    page
+      .locator('.paper-stat')
+      .filter({ has: page.locator('.paper-stat-label', { hasText: new RegExp(`^${label}$`) }) })
+      .locator('.paper-stat-value')
+
+  await expect(statValue('Published laps')).toHaveText('12')
+  await expect(statValue('Taken down laps')).toHaveText('2')
+  await expect(statValue('Accounts')).toHaveText('40')
+  await expect(statValue('Suspended accounts')).toHaveText('1')
+  await expect(statValue('Admins')).toHaveText('3')
+  await expect(statValue('Telemetry storage')).toHaveText('120.6 KiB')
+  await expect(statValue('Clip storage')).toHaveText('639 KiB')
+
+  const verdicts = page.getByRole('list', { name: 'Telemetry check verdicts' })
+  await expect(verdicts.getByRole('listitem').filter({ hasText: 'Ok' })).toContainText('30')
+  await expect(verdicts.getByRole('listitem').filter({ hasText: 'Flagged' })).toContainText('4')
+  await expect(verdicts.getByRole('listitem').filter({ hasText: 'Pending' })).toContainText('6')
+
+  const recent = page.getByRole('region', { name: 'Recent audit activity' })
+  await expect(recent).toContainText('Taken down')
+  await expect(recent).toContainText('admin@example.com')
+  await expect(recent).toContainText('owner@example.com')
+  await expect(recent).toContainText('Reason: spam')
+  await expect(recent.getByRole('link', { name: 'lap-1' })).toHaveAttribute('href', '#/laps/lap-1')
+  await expect(recent.getByRole('link', { name: 'owner@example.com' })).toHaveAttribute(
+    'href',
+    '#/accounts/acct-owner',
+  )
+  await expect(recent).toContainText('Suspended')
+  await expect(recent.getByRole('link', { name: 'acct-other' })).toHaveAttribute(
+    'href',
+    '#/accounts/acct-other',
+  )
+  await expect(recent).toContainText('Note: appeal pending')
+})
+
+test('audit log sends filters, renders details and loads the next page with the cursor', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/audit')
+  await expect(page.getByRole('heading', { name: 'Audit log' })).toBeVisible()
+
+  const table = page.getByRole('table')
+  await expect(table.getByText('admin@example.com')).toBeVisible()
+  await expect(table.getByText('owner@example.com')).toBeVisible()
+  await expect(table.getByText('Reason: spam')).toBeVisible()
+  await expect(table.getByText('Note: seen on board')).toBeVisible()
+  await expect(table.getByText('acct-actor')).toBeVisible()
+  await expect(table.getByText('acct-plain')).toBeVisible()
+  await expect(table.getByText('Note: removed by operator')).toBeVisible()
+
+  await page.getByLabel('Type').selectOption('taken_down')
+  await page.getByLabel('Actor id').fill('acct-1')
+  await page.getByLabel('Account id').fill('acct-owner')
+  await page.getByRole('button', { name: 'Apply filters' }).click()
+
+  const auditRequests = () => state.requests.filter((request) => request.pathname === '/v1/admin/audit')
+  await expect.poll(() => auditRequests().length).toBe(2)
+  const filtered = new URLSearchParams(auditRequests().at(-1)?.search ?? '')
+  expect(filtered.get('type')).toBe('taken_down')
+  expect(filtered.get('actor')).toBe('acct-1')
+  expect(filtered.get('account')).toBe('acct-owner')
+  expect(filtered.get('cursor')).toBeNull()
+
+  await page.getByRole('button', { name: 'Load more' }).click()
+  await expect.poll(() => auditRequests().length).toBe(3)
+  const more = new URLSearchParams(auditRequests().at(-1)?.search ?? '')
+  expect(more.get('cursor')).toBe('cursor-1')
+  expect(more.get('type')).toBe('taken_down')
+  expect(more.get('actor')).toBe('acct-1')
+  expect(more.get('account')).toBe('acct-owner')
+  await expect(table.getByRole('link', { name: 'lap-2' })).toHaveAttribute('href', '#/laps/lap-2')
+  await expect(table.getByText('admin@example.com')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0)
+})
+
+test('audit log shows empty and error states', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true, audit: 'empty' })
+  await page.goto('/admin#/audit')
+  await expect(page.getByText('No audit entries match these filters.')).toBeVisible()
+
+  state.audit = 'error'
+  await page.getByRole('button', { name: 'Apply filters' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Could not load the audit log. Try again.')
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
 })

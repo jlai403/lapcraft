@@ -2,6 +2,8 @@
   import { onMount } from 'svelte'
   import { authClient } from '../../lib/admin/auth'
   import { AdminApiError, apiBaseUrl, createAdminApi, type AdminApi } from '../../lib/admin/api'
+  import AuditView from './AuditView.svelte'
+  import Dashboard from './Dashboard.svelte'
   import PaperBadge from './PaperBadge.svelte'
   import SignIn from './SignIn.svelte'
 
@@ -225,11 +227,7 @@
         </section>
       {:else if access === 'granted'}
         {#if route.name === 'overview'}
-          <section class="paper-card admin-section" aria-labelledby="overview-title">
-            <p class="admin-kicker">Community</p>
-            <h2 id="overview-title" class="admin-section-title">Overview</h2>
-            <p class="admin-section-lede">Counts, storage totals and recent audit activity.</p>
-          </section>
+          <Dashboard {api} />
         {:else if route.name === 'laps'}
           <section class="paper-card admin-section">
             <p class="admin-kicker">Moderation</p>
@@ -261,11 +259,7 @@
             <p class="admin-section-lede">Grant and revoke admin access.</p>
           </section>
         {:else if route.name === 'audit'}
-          <section class="paper-card admin-section">
-            <p class="admin-kicker">History</p>
-            <h2 class="admin-section-title">Audit log</h2>
-            <p class="admin-section-lede">Review moderation and access changes.</p>
-          </section>
+          <AuditView {api} />
         {:else}
           <section class="paper-card admin-section">
             <h2 class="admin-section-title">Page not found</h2>
