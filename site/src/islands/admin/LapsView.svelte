@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import type { AdminApi, AdminLapSummaryDto, AdminLapsQuery, LapState } from '../../lib/admin/api'
   import { AdminApiError } from '../../lib/admin/api'
-  import { formatDateTime } from '../../lib/admin/format'
+  import { formatDateTime, formatLapTime } from '../../lib/admin/format'
   import PaperBadge from './PaperBadge.svelte'
 
   interface Props {
@@ -40,6 +40,7 @@
   let loading = $state(true)
   let loadingMore = $state(false)
   let error = $state('')
+  let requestGeneration = 0
 
   function errorMessage(caught: unknown): string {
     if (caught instanceof AdminApiError) {
@@ -50,15 +51,8 @@
     return 'Could not load laps. Try again.'
   }
 
-  function formatLapTime(ms: number): string {
-    const total = Math.max(0, Math.round(ms))
-    const minutes = Math.floor(total / 60000)
-    const seconds = Math.floor((total % 60000) / 1000)
-    const millis = total % 1000
-    return `${minutes}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`
-  }
-
   async function loadWith(filters: AppliedFilters, cursor: string | undefined, append: boolean): Promise<void> {
+    const generation = ++requestGeneration
     if (append) loadingMore = true
     else loading = true
     error = ''
@@ -69,17 +63,21 @@
         cursor,
       }
       const page = await api.laps(query)
+      if (generation !== requestGeneration) return
       laps = append ? [...laps, ...page.laps] : page.laps
       next = page.next
     } catch (caught) {
+      if (generation !== requestGeneration) return
       error = errorMessage(caught)
       if (!append) {
         laps = []
         next = null
       }
     } finally {
-      loading = false
-      loadingMore = false
+      if (generation === requestGeneration) {
+        loading = false
+        loadingMore = false
+      }
     }
   }
 
@@ -102,7 +100,7 @@
 <section class="paper-card admin-section" aria-labelledby="laps-title">
   <p class="admin-kicker">Moderation</p>
   <h2 id="laps-title" class="admin-section-title">Laps</h2>
-  <p class="admin-section-lede">Search and review published laps.</p>
+  <p class="admin-section-lede">Search and review laps across every state.</p>
 </section>
 
 <section class="paper-card admin-section" aria-label="Lap results">
@@ -113,7 +111,7 @@
         class="paper-input"
         type="search"
         bind:value={q}
-        placeholder="Lap id, track, car, driver or owner"
+        placeholder="Lap id, owner email, driver PSN or track id"
         autocomplete="off"
       />
     </label>

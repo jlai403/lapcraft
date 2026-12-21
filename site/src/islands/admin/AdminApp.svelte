@@ -16,7 +16,7 @@
     | { name: 'overview' | 'laps' | 'accounts' | 'admins' | 'audit' | 'not-found' }
     | { name: 'lap' | 'account'; id: string }
 
-  type Access = 'signed-out' | 'checking' | 'granted' | 'denied' | 'error'
+  type Access = 'signed-out' | 'checking' | 'granted' | 'denied' | 'suspended' | 'error'
 
   const api: AdminApi = createAdminApi(apiBaseUrl())
 
@@ -26,6 +26,7 @@
   let sessionEmail = $state('')
   let access = $state<Access>('signed-out')
   let loadError = $state('')
+  let signOutError = $state('')
   let bootError = $state('')
   let signingOut = $state(false)
 
@@ -93,6 +94,10 @@
         access = 'signed-out'
         return
       }
+      if (error instanceof AdminApiError && (error.status === 403 || error.code === 'account_suspended')) {
+        access = 'suspended'
+        return
+      }
       access = 'error'
       loadError = 'Could not load the admin overview. Try again.'
     } finally {
@@ -104,6 +109,7 @@
     checking = true
     bootError = ''
     loadError = ''
+    signOutError = ''
     try {
       const result = await authClient.getSession()
       if (result.error) throw result.error
@@ -129,18 +135,23 @@
 
   async function signOut(): Promise<void> {
     signingOut = true
+    signOutError = ''
     try {
-      await authClient.signOut()
-    } catch {
-      loadError = ''
-    } finally {
-      signingOut = false
+      const result = await authClient.signOut()
+      if (result.error) {
+        signOutError = 'Could not sign out. Try again.'
+        return
+      }
       signedIn = false
       sessionEmail = ''
       access = 'signed-out'
       loadError = ''
       bootError = ''
       checking = false
+    } catch {
+      signOutError = 'Could not sign out. Try again.'
+    } finally {
+      signingOut = false
     }
   }
 
@@ -206,6 +217,9 @@
 
   <main class="admin-main">
     <div class="admin-wrap">
+      {#if signOutError}
+        <p class="paper-error" role="alert">{signOutError}</p>
+      {/if}
       {#if checking}
         <p class="paper-loading" role="status">Checking your session...</p>
       {:else if bootError}
@@ -222,6 +236,22 @@
           <p class="admin-kicker">Admin console</p>
           <h2 id="no-access-title" class="admin-section-title">No access</h2>
           <p class="admin-section-lede">This account does not have access.</p>
+        </section>
+      {:else if access === 'suspended'}
+        <section class="paper-card admin-section" aria-labelledby="suspended-title">
+          <p class="admin-kicker">Admin console</p>
+          <h2 id="suspended-title" class="admin-section-title">Account suspended</h2>
+          <p class="admin-section-lede">This account is suspended.</p>
+          <div class="paper-actions">
+            <button
+              type="button"
+              class="paper-btn primary"
+              onclick={() => void signOut()}
+              disabled={signingOut}
+            >
+              {signingOut ? 'Signing out...' : 'Sign out'}
+            </button>
+          </div>
         </section>
       {:else if access === 'error'}
         <section class="paper-card admin-section">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { auditSql, parseAdminCommand, revokeGuard } from '../tools/admin'
+import { auditSql, grantAdminSql, parseAdminCommand, revokeAdminSql } from '../tools/admin'
 
 describe('parseAdminCommand', () => {
   it('accepts grant and revoke for the default local target', () => {
@@ -76,15 +76,34 @@ describe('parseAdminCommand', () => {
   })
 })
 
-describe('revokeGuard', () => {
-  it('refuses when fewer than two active admins remain', () => {
-    expect(revokeGuard(0)).toBe('last_admin')
-    expect(revokeGuard(1)).toBe('last_admin')
+describe('grantAdminSql', () => {
+  it('inserts without overwriting an existing grant and returns the new row', () => {
+    const sql = grantAdminSql('account-1', '2026-12-21T10:00:00.000Z')
+
+    expect(sql).toContain('insert or ignore into account_admin')
+    expect(sql).toContain("values ('account-1', '2026-12-21T10:00:00.000Z', null)")
+    expect(sql).toContain('returning account_id')
+    expect(sql).not.toContain('do update')
   })
 
-  it('allows when two or more active admins remain', () => {
-    expect(revokeGuard(2)).toBeNull()
-    expect(revokeGuard(3)).toBeNull()
+  it('escapes quotes in the account id', () => {
+    expect(grantAdminSql("account-'1", '2026-12-21T10:00:00.000Z')).toContain("'account-''1'")
+  })
+})
+
+describe('revokeAdminSql', () => {
+  it('deletes only when the target is suspended or another active admin exists', () => {
+    const sql = revokeAdminSql('account-1')
+
+    expect(sql).toContain('delete from account_admin where account_id = \'account-1\'')
+    expect(sql).toContain('exists (select 1 from account_suspension s where s.account_id = \'account-1\')')
+    expect(sql).toContain('other.account_id <> \'account-1\'')
+    expect(sql).toContain('not exists (select 1 from account_suspension s where s.account_id = other.account_id)')
+    expect(sql).toContain('returning account_id')
+  })
+
+  it('escapes quotes in the account id', () => {
+    expect(revokeAdminSql("account-'1")).toContain("'account-''1'")
   })
 })
 

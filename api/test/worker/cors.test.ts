@@ -60,12 +60,32 @@ describe('cors', () => {
     expect(response.headers.get('Vary')).toContain('Origin')
   })
 
-  it('omits cors headers for untrusted origins', async () => {
+  it('omits cors headers for untrusted origins but still varies by origin', async () => {
     const response = await app.request('/v1/health', { headers: { Origin: 'https://evil.example' } }, bindings)
 
     expect(response.status).toBe(200)
     expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull()
     expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull()
+    expect(response.headers.get('Vary')).toContain('Origin')
+  })
+
+  it('varies by origin for requests without an origin header across api prefixes', async () => {
+    const health = await app.request('/v1/health', {}, bindings)
+    expect(health.status).toBe(200)
+    expect(health.headers.get('Vary')).toContain('Origin')
+    expect(health.headers.get('Access-Control-Allow-Origin')).toBeNull()
+
+    const config = await app.request('/v1/auth/config', {}, bindings)
+    expect(config.status).toBe(200)
+    expect(config.headers.get('Vary')).toContain('Origin')
+
+    const authPreflight = await app.request(
+      '/api/auth/sign-in/email-otp',
+      { method: 'OPTIONS', headers: { 'Access-Control-Request-Method': 'POST' } },
+      bindings,
+    )
+    expect(authPreflight.status).toBe(403)
+    expect(authPreflight.headers.get('Vary')).toContain('Origin')
   })
 
   it('rejects preflight from an unsupported origin', async () => {
@@ -84,6 +104,7 @@ describe('cors', () => {
     expect(response.status).toBe(403)
     expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull()
     expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull()
+    expect(response.headers.get('Vary')).toContain('Origin')
   })
 
   it('leaves health and auth config anonymous', async () => {

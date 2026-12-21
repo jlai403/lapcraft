@@ -4,6 +4,7 @@ import { appendAudit } from '../../src/application/record-audit'
 import type { Env } from '../../src/config/env'
 import { accountId } from '../../src/domain/core/account'
 import { d1AdminRepository, d1AuditLog } from '../../src/persistence/d1/admin-repository'
+import { auditSql, grantAdminSql, revokeAdminSql } from '../../tools/admin-sql'
 
 const bindings = env as unknown as Env['Bindings'] & {
   TEST_MIGRATIONS: Array<{ name: string; queries: string[] }>
@@ -112,25 +113,97 @@ describe('moderation persistence', () => {
     expect(await repo.activeAdminCount()).toBe(2)
   })
 
-  it('upserts a suspension and removes it on unsuspend', async () => {
+  it('suspends once and removes the suspension on unsuspend', async () => {
     const repo = d1AdminRepository(bindings.DB)
     expect(await repo.suspension(owner)).toBeNull()
     expect(await repo.isSuspended(owner)).toBe(false)
-
-    await repo.suspend(owner, 'first', '2026-12-21T00:00:00.000Z', admin)
-    await repo.suspend(owner, 'second', '2026-12-21T01:00:00.000Z', target)
+    expect(await repo.suspend(owner, 'first', '2026-12-21T00:00:00.000Z', admin)).toBe('suspended')
+    expect(await repo.suspend(owner, 'second', '2026-12-21T01:00:00.000Z', target)).toBe('unchanged')
 
     expect(await repo.isSuspended(owner)).toBe(true)
     expect(await repo.suspension(owner)).toEqual({
       accountId: owner,
-      reason: 'second',
-      suspendedAt: '2026-12-21T01:00:00.000Z',
-      suspendedById: target,
+      reason: 'first',
+      suspendedAt: '2026-12-21T00:00:00.000Z',
+      suspendedById: admin,
     })
 
-    await repo.unsuspend(owner)
+    expect(await repo.unsuspend(owner)).toBe('unsuspended')
     expect(await repo.isSuspended(owner)).toBe(false)
     expect(await repo.suspension(owner)).toBeNull()
+    expect(await repo.unsuspend(owner)).toBe('unchanged')
+    expect(await repo.unsuspend(accountId('missing-account')!)).toBe('missing')
+    expect(await repo.suspend(accountId('missing-account')!, 'missing', now, admin)).toBe('missing')
+  })
+
+  it('refuses revoking the last active admin and allows suspended admins to be revoked', async () => {
+    const repo = d1AdminRepository(bindings.DB)
+
+    expect(await repo.revokeAdmin(owner)).toBe('not_admin')
+
+    expect(await repo.grantAdmin(owner, now, admin)).toBe(true)
+    expect(await repo.revokeAdmin(owner)).toBe('last_admin')
+    expect(await repo.isAdmin(owner)).toBe(true)
+
+    await bindings.DB.prepare('delete from account_admin').run()
+    expect(await repo.suspend(owner, 'inactive', now, admin)).toBe('suspended')
+    expect(await repo.grantAdmin(owner, now, admin)).toBe(true)
+    expect(await repo.activeAdminCount()).toBe(0)
+    expect(await repo.revokeAdmin(owner)).toBe('revoked')
+    expect(await repo.isAdmin(owner)).toBe(false)
+  })
+
+  it('revokes only one of two active admins under a concurrent race', async () => {
+    const repo = d1AdminRepository(bindings.DB)
+    await repo.grantAdmin(owner, now, admin)
+    await repo.grantAdmin(target, now, admin)
+
+    const outcomes = await Promise.all([repo.revokeAdmin(owner), repo.revokeAdmin(target)])
+
+    expect(outcomes.sort()).toEqual(['last_admin', 'revoked'])
+    expect(await repo.activeAdminCount()).toBe(1)
+  })
+
+  it('refuses suspending the last active admin and allows suspending an admin beside another active admin', async () => {
+    const repo = d1AdminRepository(bindings.DB)
+    await repo.grantAdmin(owner, now, admin)
+    expect(await repo.suspend(owner, 'only', now, admin)).toBe('last_admin')
+    expect(await repo.isSuspended(owner)).toBe(false)
+
+    await repo.grantAdmin(target, now, admin)
+    expect(await repo.suspend(owner, 'allowed', now, admin)).toBe('suspended')
+    expect(await repo.suspend(target, 'last', now, admin)).toBe('last_admin')
+    expect(await repo.isSuspended(target)).toBe(false)
+
+    expect(await repo.unsuspend(owner)).toBe('unsuspended')
+    expect(await repo.suspend(target, 'now allowed', now, admin)).toBe('suspended')
+  })
+
+  it('runs the CLI grant and revoke SQL atomically against D1', async () => {
+    const runReturning = async (sql: string): Promise<string[]> => {
+      const result = await bindings.DB.prepare(sql).all<{ account_id: string }>()
+      return (result.results ?? []).map((row) => row.account_id)
+    }
+
+    expect(await runReturning(grantAdminSql(owner, now))).toEqual([owner])
+    expect(await runReturning(grantAdminSql(owner, '2026-12-21T05:00:00.000Z'))).toEqual([])
+    const granted = await bindings.DB.prepare(
+      'select granted_at, granted_by from account_admin where account_id = ?',
+    )
+      .bind(owner)
+      .first<{ granted_at: string; granted_by: string | null }>()
+    expect(granted).toEqual({ granted_at: now, granted_by: null })
+
+    expect(await runReturning(grantAdminSql(target, now))).toEqual([target])
+    expect(await runReturning(revokeAdminSql(owner))).toEqual([owner])
+    expect(await runReturning(revokeAdminSql(target))).toEqual([])
+    expect(await d1AdminRepository(bindings.DB).isAdmin(target)).toBe(true)
+
+    await bindings.DB.prepare(auditSql(target, 'admin_revoked', now)).run()
+    const audit = await bindings.DB.prepare(
+      "select account_id, actor_account_id, type, detail from audit_log where type = 'admin_revoked'",
+    ).first<{ account_id: string; actor_account_id: string | null; type: string; detail: string | null }>()
+    expect(audit).toEqual({ account_id: target, actor_account_id: null, type: 'admin_revoked', detail: null })
   })
 
   it('deletes only the target account sessions', async () => {
@@ -146,6 +219,27 @@ describe('moderation persistence', () => {
 
     const { results } = await bindings.DB.prepare('select id from session order by id').all<{ id: string }>()
     expect(results).toEqual([{ id: 'session-target' }])
+  })
+
+  it('revokes only one admin under concurrent CLI revoke statements', async () => {
+    const repo = d1AdminRepository(bindings.DB)
+    await repo.grantAdmin(owner, now, admin)
+    await repo.grantAdmin(target, now, admin)
+
+    const results = await Promise.all([
+      bindings.DB.prepare(revokeAdminSql(owner)).all<{ account_id: string }>(),
+      bindings.DB.prepare(revokeAdminSql(target)).all<{ account_id: string }>(),
+    ])
+    const revoked = results.flatMap((result) =>
+      (result.results ?? []).map((row) => row.account_id),
+    )
+    expect(revoked).toHaveLength(1)
+
+    const active = await bindings.DB.prepare(
+      `select count(*) as total from account_admin a
+       where not exists (select 1 from account_suspension s where s.account_id = a.account_id)`,
+    ).first<{ total: number }>()
+    expect(active?.total).toBe(1)
   })
 
   it('stores audit detail as JSON and appends with the injected clock and id generator', async () => {

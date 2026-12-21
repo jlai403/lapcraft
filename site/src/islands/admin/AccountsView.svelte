@@ -18,6 +18,7 @@
   let loading = $state(true)
   let loadingMore = $state(false)
   let error = $state('')
+  let requestGeneration = 0
 
   function errorMessage(caught: unknown): string {
     if (caught instanceof AdminApiError) {
@@ -29,23 +30,28 @@
   }
 
   async function loadWith(search: string, cursor: string | undefined, append: boolean): Promise<void> {
+    const generation = ++requestGeneration
     if (append) loadingMore = true
     else loading = true
     error = ''
     try {
       const query: AdminAccountsQuery = { q: search || undefined, cursor }
       const page = await api.accounts(query)
+      if (generation !== requestGeneration) return
       accounts = append ? [...accounts, ...page.accounts] : page.accounts
       next = page.next
     } catch (caught) {
+      if (generation !== requestGeneration) return
       error = errorMessage(caught)
       if (!append) {
         accounts = []
         next = null
       }
     } finally {
-      loading = false
-      loadingMore = false
+      if (generation === requestGeneration) {
+        loading = false
+        loadingMore = false
+      }
     }
   }
 
@@ -98,7 +104,7 @@
       </button>
     </div>
   {:else if accounts.length === 0}
-    <p class="paper-empty">No accounts match this search.</p>
+    <p class="paper-empty">{appliedQ ? 'No accounts match this search.' : 'No accounts yet.'}</p>
   {:else}
     {#if error}
       <p class="paper-error" role="alert">{error}</p>

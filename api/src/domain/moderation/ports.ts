@@ -19,6 +19,10 @@ export type Suspension = {
   suspendedById: AccountId | null
 }
 
+export type RevokeAdminOutcome = 'revoked' | 'not_admin' | 'last_admin'
+export type SuspendAccountOutcome = 'suspended' | 'unchanged' | 'missing' | 'last_admin'
+export type UnsuspendAccountOutcome = 'unsuspended' | 'unchanged' | 'missing'
+
 export type AdminRepository = {
   isAdmin(accountId: AccountId): Promise<boolean>
   isSuspended(accountId: AccountId): Promise<boolean>
@@ -27,9 +31,9 @@ export type AdminRepository = {
   accountExists(accountId: AccountId): Promise<boolean>
   activeAdminCount(): Promise<number>
   grantAdmin(accountId: AccountId, grantedAt: string, grantedBy: AccountId | null): Promise<boolean>
-  revokeAdmin(accountId: AccountId): Promise<void>
-  suspend(accountId: AccountId, reason: string, suspendedAt: string, suspendedBy: AccountId | null): Promise<void>
-  unsuspend(accountId: AccountId): Promise<void>
+  revokeAdmin(accountId: AccountId): Promise<RevokeAdminOutcome>
+  suspend(accountId: AccountId, reason: string, suspendedAt: string, suspendedBy: AccountId | null): Promise<SuspendAccountOutcome>
+  unsuspend(accountId: AccountId): Promise<UnsuspendAccountOutcome>
   revokeSessions(accountId: AccountId): Promise<void>
 }
 

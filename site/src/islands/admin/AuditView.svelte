@@ -26,6 +26,7 @@
   let loading = $state(true)
   let loadingMore = $state(false)
   let error = $state('')
+  let requestGeneration = 0
 
   function errorMessage(caught: unknown): string {
     if (caught instanceof AdminApiError) {
@@ -37,6 +38,7 @@
   }
 
   async function loadWith(filters: AppliedFilters, cursor: string | undefined, append: boolean): Promise<void> {
+    const generation = ++requestGeneration
     if (append) loadingMore = true
     else loading = true
     error = ''
@@ -48,17 +50,21 @@
         cursor,
       }
       const page = await api.audit(query)
+      if (generation !== requestGeneration) return
       entries = append ? [...entries, ...page.entries] : page.entries
       next = page.next
     } catch (caught) {
+      if (generation !== requestGeneration) return
       error = errorMessage(caught)
       if (!append) {
         entries = []
         next = null
       }
     } finally {
-      loading = false
-      loadingMore = false
+      if (generation === requestGeneration) {
+        loading = false
+        loadingMore = false
+      }
     }
   }
 

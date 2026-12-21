@@ -234,11 +234,18 @@ describe('deleteLap', () => {
 })
 
 describe('tombstone', () => {
-  it('keeps no telemetry reference, driver or country', () => {
-    const deleted = deleteLap(published({ driverCountry: 'GB' }), now)
+  it('keeps no telemetry reference, clip, driver or country', () => {
+    const clipped = attachClip(
+      published({ driverCountry: 'GB' }),
+      { key: 'accounts/acct_1/laps/lap-1/clip.mp4', bytes: 24 },
+      now,
+    )
+    if (!clipped.ok) throw new Error('expected clip')
+    const deleted = deleteLap(clipped.value, now)
     if (!deleted.ok) throw new Error('expected deleted')
     const cleared = tombstone(deleted.value, now)
     expect(cleared.telemetry).toBeNull()
+    expect(cleared.clip).toBeNull()
     expect(cleared.driver).toBeNull()
     expect(cleared.driverCountry).toBeNull()
   })

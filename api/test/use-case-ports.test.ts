@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { getAccountProfile } from '../src/application/account'
 import { browseCommunity } from '../src/application/browse-community'
-import { beginClipUpload } from '../src/application/clip'
+import { beginClipUpload, openClip } from '../src/application/clip'
 import { createLap } from '../src/application/create-lap'
 import { getLapTelemetry } from '../src/application/get-lap'
 import { publishLap } from '../src/application/publish-lap'
@@ -106,9 +106,9 @@ function fakeAdminRepository(
     accountExists: async () => false,
     activeAdminCount: async () => 0,
     grantAdmin: async () => false,
-    revokeAdmin: async () => {},
-    suspend: async () => {},
-    unsuspend: async () => {},
+    revokeAdmin: async () => 'not_admin',
+    suspend: async () => 'missing',
+    unsuspend: async () => 'missing',
     revokeSessions: async () => {},
     ...overrides,
   }
@@ -217,6 +217,29 @@ describe('use case ports', () => {
         partBytes: DEFAULT_POLICY.clipPartBytes,
         maxBytes: DEFAULT_POLICY.maxClipBytes,
       },
+    })
+  })
+
+  it('accepts only the visible clip ports', async () => {
+    const body = new ReadableStream()
+    const services: Pick<RequestServices, 'lapRepository' | 'clipStore' | 'adminRepository'> = {
+      lapRepository: fakeLapRepository({
+        findById: async () =>
+          fakeLap({
+            state: 'published',
+            check: { status: 'ok' },
+            clip: { key: 'accounts/account-1/laps/lap-1/clip.mp4', bytes: 24 },
+          }),
+      }),
+      clipStore: fakeClipStore({
+        stream: async () => ({ body, bytes: 24 }),
+      }),
+      adminRepository: fakeAdminRepository(),
+    }
+
+    await expect(openClip(services, { viewerId: accountId, lapId: 'lap-1' })).resolves.toEqual({
+      ok: true,
+      value: { body, bytes: 24 },
     })
   })
 

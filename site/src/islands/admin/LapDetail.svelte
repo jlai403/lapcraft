@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import type { AdminApi, AdminLapDetailDto, LapState } from '../../lib/admin/api'
   import { AdminApiError } from '../../lib/admin/api'
-  import { auditTypeLabel, formatBytes, formatDateTime } from '../../lib/admin/format'
+  import { auditTypeLabel, formatBytes, formatDateTime, formatLapTime } from '../../lib/admin/format'
   import ConfirmAction from './ConfirmAction.svelte'
   import PaperBadge from './PaperBadge.svelte'
 
@@ -33,14 +33,6 @@
   let actionError = $state('')
   let notice = $state('')
   let clipLoaded = $state(false)
-
-  function formatLapTime(ms: number): string {
-    const total = Math.max(0, Math.round(ms))
-    const minutes = Math.floor(total / 60000)
-    const seconds = Math.floor((total % 60000) / 1000)
-    const millis = total % 1000
-    return `${minutes}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`
-  }
 
   function errorFor(caught: unknown): string {
     if (caught instanceof AdminApiError) {

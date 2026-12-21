@@ -41,13 +41,20 @@ export function requireAdmin(
   }
 }
 
-function accountOf(c: Context<AppEnv>): AccountId | null {
-  return c.get('account')?.id ?? null
+function actorId(c: Context<AppEnv>): AccountId {
+  const account = c.get('account')
+  if (account === undefined) throw new Error('admin route requires an account')
+  return account.id
 }
 
-async function bodyOf(c: Context<AppEnv>): Promise<{ ok: true; value: unknown } | { ok: false }> {
+async function bodyOf(
+  c: Context<AppEnv>,
+  allowEmpty = false,
+): Promise<{ ok: true; value: unknown } | { ok: false }> {
+  const raw = await c.req.text()
+  if (raw.trim().length === 0) return allowEmpty ? { ok: true, value: {} } : { ok: false }
   try {
-    return { ok: true, value: await c.req.json() }
+    return { ok: true, value: JSON.parse(raw) }
   } catch {
     return { ok: false }
   }
@@ -175,8 +182,7 @@ export function adminRoutes(): Hono<AppEnv> {
   })
 
   app.post('/laps/:id/take-down', async (c) => {
-    const adminId = accountOf(c)
-    if (adminId === null) return problem({ code: 'unauthorized' })
+    const adminId = actorId(c)
 
     const body = await bodyOf(c)
     if (!body.ok) return invalidJson()
@@ -194,10 +200,9 @@ export function adminRoutes(): Hono<AppEnv> {
   })
 
   app.post('/laps/:id/restore', async (c) => {
-    const adminId = accountOf(c)
-    if (adminId === null) return problem({ code: 'unauthorized' })
+    const adminId = actorId(c)
 
-    const body = await bodyOf(c)
+    const body = await bodyOf(c, true)
     if (!body.ok) return invalidJson()
 
     const parsed = noteSchema.safeParse(body.value)
@@ -213,8 +218,7 @@ export function adminRoutes(): Hono<AppEnv> {
   })
 
   app.post('/accounts/:id/suspend', async (c) => {
-    const adminId = accountOf(c)
-    if (adminId === null) return problem({ code: 'unauthorized' })
+    const adminId = actorId(c)
 
     const body = await bodyOf(c)
     if (!body.ok) return invalidJson()
@@ -235,10 +239,9 @@ export function adminRoutes(): Hono<AppEnv> {
   })
 
   app.post('/accounts/:id/unsuspend', async (c) => {
-    const adminId = accountOf(c)
-    if (adminId === null) return problem({ code: 'unauthorized' })
+    const adminId = actorId(c)
 
-    const body = await bodyOf(c)
+    const body = await bodyOf(c, true)
     if (!body.ok) return invalidJson()
 
     const parsed = noteSchema.safeParse(body.value)
@@ -257,8 +260,7 @@ export function adminRoutes(): Hono<AppEnv> {
   })
 
   app.post('/admins', async (c) => {
-    const adminId = accountOf(c)
-    if (adminId === null) return problem({ code: 'unauthorized' })
+    const adminId = actorId(c)
 
     const body = await bodyOf(c)
     if (!body.ok) return invalidJson()
@@ -275,8 +277,7 @@ export function adminRoutes(): Hono<AppEnv> {
   })
 
   app.delete('/admins/:accountId', async (c) => {
-    const adminId = accountOf(c)
-    if (adminId === null) return problem({ code: 'unauthorized' })
+    const adminId = actorId(c)
 
     const targetId = accountId(c.req.param('accountId'))
     if (targetId === null) return problem({ code: 'not_found' })

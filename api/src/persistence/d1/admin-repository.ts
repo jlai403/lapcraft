@@ -84,23 +84,90 @@ export function d1AdminRepository(db: D1Database): AdminRepository {
     },
 
     async revokeAdmin(accountIdValue) {
-      await db.prepare('delete from account_admin where account_id = ?').bind(accountIdValue).run()
+      const result = await db
+        .prepare(
+          `delete from account_admin
+           where account_id = ?
+             and (
+               exists (
+                 select 1 from account_suspension s
+                 where s.account_id = ?
+               )
+               or exists (
+                 select 1 from account_admin other
+                 where other.account_id <> ?
+                   and not exists (
+                     select 1 from account_suspension os
+                     where os.account_id = other.account_id
+                   )
+               )
+             )`,
+        )
+        .bind(accountIdValue, accountIdValue, accountIdValue)
+        .run()
+      if (result.meta.changes === 1) return 'revoked'
+      const existing = await db
+        .prepare('select 1 as found from account_admin where account_id = ?')
+        .bind(accountIdValue)
+        .first<{ found: number }>()
+      return existing === null ? 'not_admin' : 'last_admin'
     },
 
     async suspend(accountIdValue, reason, suspendedAt, suspendedBy) {
-      await db
+      const result = await db
         .prepare(
           `insert into account_suspension (account_id, reason, suspended_at, suspended_by)
-           values (?, ?, ?, ?)
-           on conflict(account_id) do update set reason = excluded.reason,
-             suspended_at = excluded.suspended_at, suspended_by = excluded.suspended_by`,
+           select ?, ?, ?, ?
+           where exists (select 1 from user where id = ?)
+             and not exists (select 1 from account_suspension where account_id = ?)
+             and (
+               not exists (select 1 from account_admin where account_id = ?)
+               or exists (
+                 select 1 from account_admin other
+                 where other.account_id <> ?
+                   and not exists (
+                     select 1 from account_suspension os
+                     where os.account_id = other.account_id
+                   )
+               )
+             )
+           on conflict(account_id) do nothing`,
         )
-        .bind(accountIdValue, reason, suspendedAt, suspendedBy)
+        .bind(
+          accountIdValue,
+          reason,
+          suspendedAt,
+          suspendedBy,
+          accountIdValue,
+          accountIdValue,
+          accountIdValue,
+          accountIdValue,
+        )
         .run()
+      if (result.meta.changes === 1) return 'suspended'
+      const account = await db
+        .prepare('select 1 as found from user where id = ?')
+        .bind(accountIdValue)
+        .first<{ found: number }>()
+      if (account === null) return 'missing'
+      const suspended = await db
+        .prepare('select 1 as found from account_suspension where account_id = ?')
+        .bind(accountIdValue)
+        .first<{ found: number }>()
+      return suspended === null ? 'last_admin' : 'unchanged'
     },
 
     async unsuspend(accountIdValue) {
-      await db.prepare('delete from account_suspension where account_id = ?').bind(accountIdValue).run()
+      const result = await db
+        .prepare('delete from account_suspension where account_id = ?')
+        .bind(accountIdValue)
+        .run()
+      if (result.meta.changes === 1) return 'unsuspended'
+      const account = await db
+        .prepare('select 1 as found from user where id = ?')
+        .bind(accountIdValue)
+        .first<{ found: number }>()
+      return account === null ? 'missing' : 'unchanged'
     },
 
     async revokeSessions(accountIdValue) {

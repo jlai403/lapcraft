@@ -228,6 +228,14 @@ async function sessionCount(accountId: string): Promise<number> {
   return row?.total ?? 0
 }
 
+async function activeAdminCount(): Promise<number> {
+  const row = await bindings.DB.prepare(
+    `select count(*) as total from account_admin a
+     where not exists (select 1 from account_suspension s where s.account_id = a.account_id)`,
+  ).first<{ total: number }>()
+  return row?.total ?? 0
+}
+
 let owner: Account
 let viewer: Account
 let admin: Account
@@ -279,7 +287,7 @@ describe('moderation enforcement and audit emission', () => {
     }
   })
 
-  it('hides a suspended owner\u2019s lap from the board and direct reads', async () => {
+  it('hides a suspended owner\'s lap from the board and direct reads', async () => {
     const before = (await (await call('/v1/community/laps', {}, viewer.token)).json()) as {
       laps: Array<{ id: string }>
     }
@@ -893,6 +901,136 @@ describe('moderation enforcement and audit emission', () => {
       expect(last.status).toBe(409)
       expect(((await last.json()) as { code: string }).code).toBe('last_admin')
     })
+
+    it('accepts absent and empty restore and unsuspend bodies', async () => {
+      const absentLap = await publishedLap(owner.token)
+      await expectOk(await post(`/v1/admin/laps/${absentLap}/take-down`, { reason: 'absent' }, admin.token))
+      const absentRestore = await call(
+        `/v1/admin/laps/${absentLap}/restore`,
+        { method: 'POST' },
+        admin.token,
+      )
+      await expectOk(absentRestore)
+      expect(await lapState(absentLap)).toBe('published')
+      expect(JSON.parse((await auditRow(absentLap, 'restored'))?.detail ?? 'null')).toBeNull()
+
+      const emptyLap = await publishedLap(owner.token)
+      await expectOk(await post(`/v1/admin/laps/${emptyLap}/take-down`, { reason: 'empty' }, admin.token))
+      const emptyRestore = await call(
+        `/v1/admin/laps/${emptyLap}/restore`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '' },
+        admin.token,
+      )
+      await expectOk(emptyRestore)
+      expect(await lapState(emptyLap)).toBe('published')
+      expect(JSON.parse((await auditRow(emptyLap, 'restored'))?.detail ?? 'null')).toBeNull()
+
+      const target = await createAccount('empty-unsuspend@example.com')
+      await expectOk(
+        await post(`/v1/admin/accounts/${target.id}/suspend`, { reason: 'empty body' }, admin.token),
+      )
+      const absentUnsuspend = await call(
+        `/v1/admin/accounts/${target.id}/unsuspend`,
+        { method: 'POST' },
+        admin.token,
+      )
+      await expectOk(absentUnsuspend)
+      const unsuspendedRows = await auditRowsForAccount(target.id, 'unsuspended')
+      expect(unsuspendedRows).toHaveLength(1)
+      expect(JSON.parse(unsuspendedRows[0]?.detail ?? 'null')).toBeNull()
+
+      await expectOk(
+        await post(`/v1/admin/accounts/${target.id}/suspend`, { reason: 'empty body again' }, admin.token),
+      )
+      const emptyUnsuspend = await call(
+        `/v1/admin/accounts/${target.id}/unsuspend`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '' },
+        admin.token,
+      )
+      await expectOk(emptyUnsuspend)
+      const updatedRows = await auditRowsForAccount(target.id, 'unsuspended')
+      expect(updatedRows).toHaveLength(2)
+      expect(JSON.parse(updatedRows[1]?.detail ?? 'null')).toBeNull()
+    })
+
+    it('clears clip metadata and bytes accounting when a lap is unpublished', async () => {
+      const before = (await (await call('/v1/admin/overview', {}, admin.token)).json()) as {
+        clipBytes: number
+      }
+      const id = await publishedLap(owner.token, {}, true)
+      const withClip = (await (await call('/v1/admin/overview', {}, admin.token)).json()) as {
+        clipBytes: number
+      }
+      expect(withClip.clipBytes).toBe(before.clipBytes + clipBytes().byteLength)
+
+      const deleted = await call(`/v1/laps/${id}`, { method: 'DELETE' }, owner.token)
+      expect(deleted.status).toBe(204)
+
+      const detail = (await (await call(`/v1/admin/laps/${id}`, {}, admin.token)).json()) as {
+        hasClip: boolean
+        clip: unknown
+      }
+      expect(detail.hasClip).toBe(false)
+      expect(detail.clip).toBeNull()
+
+      const clipResponse = await call(`/v1/admin/laps/${id}/clip`, {}, admin.token)
+      expect(clipResponse.status).toBe(404)
+      expect(((await clipResponse.json()) as { code: string }).code).toBe('not_found')
+
+      const after = (await (await call('/v1/admin/overview', {}, admin.token)).json()) as {
+        clipBytes: number
+      }
+      expect(after.clipBytes).toBe(before.clipBytes)
+    })
+
+    it('keeps at least one active admin under concurrent revoke attempts', async () => {
+      const left = await createAccount('race-revoke-left@example.com')
+      const right = await createAccount('race-revoke-right@example.com')
+      await bindings.DB.batch([
+        bindings.DB.prepare('delete from account_admin'),
+        bindings.DB.prepare(
+          'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, null)',
+        ).bind(left.id, NOW),
+        bindings.DB.prepare(
+          'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, null)',
+        ).bind(right.id, NOW),
+      ])
+
+      const [leftRevokesRight, rightRevokesLeft] = await Promise.all([
+        call(`/v1/admin/admins/${right.id}`, { method: 'DELETE' }, left.token),
+        call(`/v1/admin/admins/${left.id}`, { method: 'DELETE' }, right.token),
+      ])
+
+      const statuses = [leftRevokesRight.status, rightRevokesLeft.status]
+      expect(statuses.filter((status) => status === 204)).toHaveLength(1)
+      expect(statuses.every((status) => status === 204 || status === 404 || status === 409)).toBe(true)
+      expect(await activeAdminCount()).toBe(1)
+    })
+
+    it('keeps at least one active admin under concurrent suspend and revoke attempts', async () => {
+      const suspended = await createAccount('race-suspend-left@example.com')
+      const revoked = await createAccount('race-suspend-right@example.com')
+      await bindings.DB.batch([
+        bindings.DB.prepare('delete from account_admin'),
+        bindings.DB.prepare(
+          'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, null)',
+        ).bind(suspended.id, NOW),
+        bindings.DB.prepare(
+          'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, null)',
+        ).bind(revoked.id, NOW),
+      ])
+
+      const [suspendResponse, revokeResponse] = await Promise.all([
+        post(`/v1/admin/accounts/${suspended.id}/suspend`, { reason: 'race' }, revoked.token),
+        call(`/v1/admin/admins/${revoked.id}`, { method: 'DELETE' }, suspended.token),
+      ])
+
+      const successes = [suspendResponse.status, revokeResponse.status].filter(
+        (status) => status === 200 || status === 204,
+      )
+      expect(successes).toHaveLength(1)
+      expect(await activeAdminCount()).toBe(1)
+    })
   })
 })
 
@@ -1377,14 +1515,18 @@ describe('admin read queries and endpoints', () => {
       '/v1/admin/laps?limit=51',
       '/v1/admin/laps?limit=abc',
       '/v1/admin/laps?cursor=not-a-cursor',
+      '/v1/admin/laps?cursor=1~lap-1',
+      '/v1/admin/laps?cursor=2026-12-11~lap-1',
       '/v1/admin/laps?cursor=2026-12-11T00%3A00%3A00.000Z~bad%20id',
       '/v1/admin/accounts?limit=0',
       '/v1/admin/accounts?cursor=bad',
+      '/v1/admin/accounts?cursor=1~account-owner',
       '/v1/admin/audit?type=bogus',
       '/v1/admin/audit?actor=bad%20id',
       '/v1/admin/audit?account=bad%20id',
       '/v1/admin/audit?lap=..%2Fbad',
       '/v1/admin/audit?cursor=bad',
+      '/v1/admin/audit?cursor=2026-12-11~audit-01',
       '/v1/admin/audit?limit=51',
     ]) {
       const response = await adminGet(path)

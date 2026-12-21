@@ -26,6 +26,8 @@ from lap_audit;
 
 drop table lap_audit;
 
+update laps set clip_key = null, clip_bytes = null where state = 'deleted';
+
 create table account_admin (
   account_id text primary key references "user" ("id") on delete cascade,
   granted_at text not null,

@@ -36,16 +36,10 @@ export async function revokeAdmin(
   services: ManageAdminsServices,
   input: { adminId: AccountId; accountId: AccountId },
 ): Promise<Result<null, Refusal>> {
-  if (!(await services.adminRepository.isAdmin(input.accountId))) {
-    return err({ code: 'not_found' })
-  }
+  const outcome = await services.adminRepository.revokeAdmin(input.accountId)
+  if (outcome === 'not_admin') return err({ code: 'not_found' })
+  if (outcome === 'last_admin') return err({ code: 'last_admin' })
 
-  const suspended = await services.adminRepository.isSuspended(input.accountId)
-  if (!suspended && (await services.adminRepository.activeAdminCount()) <= 1) {
-    return err({ code: 'last_admin' })
-  }
-
-  await services.adminRepository.revokeAdmin(input.accountId)
   await appendAudit(services, {
     lapId: null,
     accountId: input.accountId,

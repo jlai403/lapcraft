@@ -20,18 +20,18 @@ export function cors(origins: string[]): MiddlewareHandler<AppEnv> {
     const origin = c.req.header('Origin')
     const trusted = origin !== undefined && allowed.has(origin)
     if (c.req.method === 'OPTIONS') {
+      c.header('Vary', 'Origin')
       if (!trusted) return c.text('Forbidden', 403)
       c.header('Access-Control-Allow-Origin', origin)
       c.header('Access-Control-Allow-Credentials', 'true')
-      c.header('Vary', 'Origin')
       c.header('Access-Control-Allow-Methods', ALLOW_METHODS)
       c.header('Access-Control-Allow-Headers', ALLOW_HEADERS)
       return c.body(null, 204)
     }
     await next()
+    appendVaryOrigin(c.res.headers)
     if (!trusted) return
     c.res.headers.set('Access-Control-Allow-Origin', origin)
     c.res.headers.set('Access-Control-Allow-Credentials', 'true')
-    appendVaryOrigin(c.res.headers)
   }
 }

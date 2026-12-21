@@ -1,11 +1,10 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { auditSql, grantAdminSql, revokeAdminSql } from './admin-sql'
 
 export type AdminAction = 'grant' | 'revoke'
-export type AdminAuditType = 'admin_granted' | 'admin_revoked'
 export type AdminTarget = {
   database: 'lapcraft-prod' | 'lapcraft-preview'
   mode: 'local' | 'remote'
@@ -68,17 +67,10 @@ function selectTarget(current: AdminTarget | null, next: AdminTarget): AdminTarg
   return next
 }
 
-export function revokeGuard(activeAdmins: number): 'last_admin' | null {
-  return activeAdmins <= 1 ? 'last_admin' : null
-}
+export { auditSql, grantAdminSql, revokeAdminSql } from './admin-sql'
 
 function sqlLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`
-}
-
-export function auditSql(targetId: string, type: AdminAuditType, now: string): string {
-  const id = randomUUID()
-  return `insert into audit_log (id, lap_id, account_id, actor_account_id, type, detail, at) values (${sqlLiteral(id)}, null, ${sqlLiteral(targetId)}, null, ${sqlLiteral(type)}, null, ${sqlLiteral(now)});`
 }
 
 function wranglerArgs(target: AdminTarget, sql: string): string[] {
@@ -120,42 +112,31 @@ function numberField(row: Record<string, unknown> | undefined, field: string): n
   return typeof value === 'number' ? value : Number(value ?? 0)
 }
 
-function revokeStateSql(targetId: string): string {
-  const id = sqlLiteral(targetId)
-  return [
-    'select',
-    `exists(select 1 from account_admin where account_id = ${id}) as is_admin,`,
-    `(select count(*) from account_admin a where not exists (select 1 from account_suspension s where s.account_id = a.account_id)) as active_admins,`,
-    `exists(select 1 from account_admin a where a.account_id = ${id} and not exists (select 1 from account_suspension s where s.account_id = a.account_id)) as target_active;`,
-  ].join(' ')
-}
-
 async function handleGrant(command: AdminCommand, targetId: string, now: string): Promise<number> {
-  const id = sqlLiteral(targetId)
-  await executeSql(
-    command.target,
-    `insert into account_admin (account_id, granted_at, granted_by) values (${id}, ${sqlLiteral(now)}, null) on conflict(account_id) do update set granted_at = excluded.granted_at, granted_by = excluded.granted_by;`,
-  )
+  const rows = await executeSql(command.target, grantAdminSql(targetId, now))
+  if (rows.length === 0) {
+    console.log(`${command.email} is already an admin.`)
+    return 0
+  }
   await executeSql(command.target, auditSql(targetId, 'admin_granted', now))
   console.log(`Granted admin to ${command.email}.`)
   return 0
 }
 
 async function handleRevoke(command: AdminCommand, targetId: string, now: string): Promise<number> {
-  const rows = await executeSql(command.target, revokeStateSql(targetId))
-  const state = rows[0]
-
-  if (numberField(state, 'is_admin') === 0) {
-    console.error('That account is not an admin.')
-    return 1
-  }
-
-  if (numberField(state, 'target_active') > 0 && revokeGuard(numberField(state, 'active_admins')) !== null) {
+  const rows = await executeSql(command.target, revokeAdminSql(targetId))
+  if (rows.length === 0) {
+    const existing = await executeSql(
+      command.target,
+      `select exists(select 1 from account_admin where account_id = ${sqlLiteral(targetId)}) as is_admin;`,
+    )
+    if (numberField(existing[0], 'is_admin') === 0) {
+      console.error('That account is not an admin.')
+      return 1
+    }
     console.error('Refused: last_admin.')
     return 1
   }
-
-  await executeSql(command.target, `delete from account_admin where account_id = ${sqlLiteral(targetId)};`)
   await executeSql(command.target, auditSql(targetId, 'admin_revoked', now))
   console.log(`Revoked admin from ${command.email}.`)
   return 0

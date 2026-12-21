@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import type { AdminAccountDetailDto, AdminApi, LapState } from '../../lib/admin/api'
   import { AdminApiError } from '../../lib/admin/api'
-  import { auditTypeLabel, formatDateTime } from '../../lib/admin/format'
+  import { auditTypeLabel, formatDateTime, formatLapTime } from '../../lib/admin/format'
   import ConfirmAction from './ConfirmAction.svelte'
   import PaperBadge from './PaperBadge.svelte'
 
@@ -30,14 +30,6 @@
   let busy = $state(false)
   let actionError = $state('')
   let notice = $state('')
-
-  function formatLapTime(ms: number): string {
-    const total = Math.max(0, Math.round(ms))
-    const minutes = Math.floor(total / 60000)
-    const seconds = Math.floor((total % 60000) / 1000)
-    const millis = total % 1000
-    return `${minutes}:${String(seconds).padStart(2, '0')}.${String(millis).padStart(3, '0')}`
-  }
 
   function errorFor(caught: unknown): string {
     if (caught instanceof AdminApiError) {
@@ -113,6 +105,12 @@
   })
 </script>
 
+{#if notice}
+  <section class="paper-card admin-section">
+    <p class="paper-notice" role="status">{notice}</p>
+  </section>
+{/if}
+
 {#if loading && detail === null}
   <p class="paper-loading" role="status">Loading account...</p>
 {:else if error && detail === null}
@@ -142,9 +140,6 @@
         </button>
       {/if}
     </div>
-    {#if notice}
-      <p class="paper-notice" role="status">{notice}</p>
-    {/if}
   </section>
 
   <section class="paper-card admin-section" aria-labelledby="account-identity-title">

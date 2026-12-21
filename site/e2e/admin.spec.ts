@@ -123,7 +123,7 @@ type LapDetailMock = {
 type AdminMock = {
   signedIn: boolean
   passkeys: boolean
-  overview: 'ok' | 'not-found'
+  overview: 'ok' | 'not-found' | 'suspended'
   audit: 'ok' | 'empty' | 'error'
   laps: 'ok' | 'empty' | 'error'
   mutation: MutationMode
@@ -134,6 +134,7 @@ type AdminMock = {
   requests: RecordedRequest[]
   overviewCalls: number
   signOutCalls: number
+  signOutFails: boolean
 }
 
 const user = {
@@ -463,7 +464,7 @@ function record(state: AdminMock, route: Route): void {
 async function mockAdminApi(
   page: Page,
   options: Partial<
-    Pick<AdminMock, 'signedIn' | 'passkeys' | 'overview' | 'audit' | 'laps' | 'mutation'>
+    Pick<AdminMock, 'signedIn' | 'passkeys' | 'overview' | 'audit' | 'laps' | 'mutation' | 'signOutFails'>
   > & { lapState?: LapState } = {}
 ): Promise<AdminMock> {
   const state: AdminMock = {
@@ -480,6 +481,7 @@ async function mockAdminApi(
     requests: [],
     overviewCalls: 0,
     signOutCalls: 0,
+    signOutFails: options.signOutFails ?? false,
   }
 
   await page.route('**/api/auth/**', async (route) => {
@@ -497,6 +499,7 @@ async function mockAdminApi(
       return fulfillJson(route, { token: session.token, user })
     }
     if (pathname === '/api/auth/sign-out') {
+      if (state.signOutFails) return fulfillJson(route, { code: 'internal' }, 500)
       state.signedIn = false
       state.signOutCalls += 1
       return fulfillJson(route, { success: true })
@@ -516,6 +519,7 @@ async function mockAdminApi(
     if (pathname === '/v1/admin/overview') {
       state.overviewCalls += 1
       if (state.overview === 'not-found') return fulfillJson(route, { code: 'not_found' }, 404)
+      if (state.overview === 'suspended') return fulfillJson(route, { code: 'account_suspended' }, 403)
       return fulfillJson(route, overview)
     }
     if (pathname === '/v1/admin/audit') {
@@ -914,6 +918,8 @@ test('lap search sends filters, renders badges and loads the next page with the 
   const state = await mockAdminApi(page, { signedIn: true })
   await page.goto('/admin#/laps')
   await expect(page.getByRole('heading', { name: 'Laps' })).toBeVisible()
+  await expect(page.getByText('Search and review laps across every state.')).toBeVisible()
+  await expect(page.getByPlaceholder('Lap id, owner email, driver PSN or track id')).toBeVisible()
 
   const table = page.getByRole('table')
   const publishedRow = table.locator('tbody tr').filter({ hasText: 'lap-1' })
@@ -1366,6 +1372,151 @@ test('revoke shows the last admin refusal and refreshes the list', async ({ page
       has: page.locator('td[data-label="Email"]', { hasText: /^admin@example.com$/ }),
     })
   ).toHaveCount(1)
+})
+
+test('suspended overview shows the suspended state and signs out', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true, overview: 'suspended' })
+  await page.goto('/admin')
+  const region = page.getByRole('region', { name: 'Account suspended' })
+  await expect(region.getByText('This account is suspended.')).toBeVisible()
+  await expect(region.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await region.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  expect(state.signOutCalls).toBe(1)
+})
+
+test('sign out failure keeps the session and surfaces the error', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true, signOutFails: true })
+  await page.goto('/admin')
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Could not sign out. Try again.')
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+  expect(state.signOutCalls).toBe(0)
+
+  state.signOutFails = false
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(state.signOutCalls).toBe(1)
+})
+
+test('restore and unsuspend submit empty objects when notes are blank', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true, lapState: 'taken_down' })
+  await page.goto('/admin#/laps/lap-1')
+  await page.getByRole('region', { name: 'Lap detail' }).getByRole('button', { name: 'Restore' }).click()
+  const restoreDialog = page.getByRole('dialog')
+  await restoreDialog.getByRole('button', { name: 'Restore' }).click()
+  await expect(restoreDialog).toHaveCount(0)
+  const restorePost = state.requests.find(
+    (request) => request.pathname === '/v1/admin/laps/lap-1/restore'
+  )
+  expect(restorePost?.body).toEqual({})
+
+  await page.evaluate(() => {
+    window.location.hash = '#/accounts/acct-owner'
+  })
+  await expect(page.getByRole('heading', { name: 'Account detail', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Unsuspend' }).click()
+  const unsuspendDialog = page.getByRole('dialog')
+  await unsuspendDialog.getByRole('button', { name: 'Unsuspend' }).click()
+  await expect(unsuspendDialog).toHaveCount(0)
+  const unsuspendPost = state.requests.find(
+    (request) => request.pathname === '/v1/admin/accounts/acct-owner/unsuspend'
+  )
+  expect(unsuspendPost?.body).toEqual({})
+})
+
+test('account detail keeps the success notice when the refresh fails', async ({ page }) => {
+  await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/accounts/acct-owner')
+  await expect(page.getByRole('heading', { name: 'Account detail', exact: true })).toBeVisible()
+  let failRefresh = true
+  await page.route('**/v1/admin/accounts/acct-owner', async (route) => {
+    if (route.request().method() === 'GET' && failRefresh) {
+      failRefresh = false
+      return fulfillJson(route, { code: 'internal' }, 500)
+    }
+    await route.fallback()
+  })
+  await page.getByRole('button', { name: 'Unsuspend' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Unsuspend' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Could not load the account. Try again.')
+  await expect(page.getByRole('status').filter({ hasText: 'Account unsuspended.' })).toBeVisible()
+})
+
+test('confirm dialogs manage focus within the dialog and restore it on close', async ({ page }) => {
+  await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/laps')
+  await page.getByRole('link', { name: 'lap-1' }).click()
+  const summary = page.getByRole('region', { name: 'Lap detail' })
+  const trigger = summary.getByRole('button', { name: 'Take down' })
+  await trigger.click()
+  const dialog = page.getByRole('dialog')
+  const reason = dialog.getByLabel(/Reason/)
+  await expect(reason).toBeFocused()
+  await reason.fill('focus check')
+  const cancel = dialog.getByRole('button', { name: 'Cancel' })
+  const submit = dialog.getByRole('button', { name: 'Take down' })
+  await page.keyboard.press('Tab')
+  await expect(cancel).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(submit).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(reason).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(submit).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+})
+
+test('a stale load-more response is ignored after a new search', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  let releaseLoadMore: () => void = () => {}
+  const loadMoreGate = new Promise<void>((resolve) => {
+    releaseLoadMore = resolve
+  })
+  let heldLoadMore = false
+  await page.route('**/v1/admin/laps*', async (route) => {
+    const url = new URL(route.request().url())
+    if (!heldLoadMore && url.searchParams.get('cursor') === 'cursor-laps') {
+      heldLoadMore = true
+      await loadMoreGate
+    }
+    await route.fallback()
+  })
+
+  await page.goto('/admin#/laps')
+  const table = page.getByRole('table')
+  await expect(table.locator('tbody tr')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Load more' }).click()
+  await expect.poll(() => heldLoadMore).toBe(true)
+
+  await page.getByLabel('Search').fill('suzuka')
+  await page.getByRole('button', { name: 'Search' }).click()
+  await expect.poll(() => state.requests.filter((request) => request.pathname === '/v1/admin/laps').length).toBe(2)
+  const newest = state.requests
+    .filter((request) => request.pathname === '/v1/admin/laps')
+    .at(-1)
+  expect(new URLSearchParams(newest?.search ?? '').get('q')).toBe('suzuka')
+  await expect(table.locator('tbody tr')).toHaveCount(2)
+
+  releaseLoadMore()
+  await expect(table.getByText('lap-2')).toHaveCount(0)
+  await expect(table.locator('tbody tr')).toHaveCount(2)
+  await expect(page.getByRole('button', { name: 'Load more' })).toBeVisible()
+})
+
+test('accounts empty copy is neutral without a search and specific with one', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  state.accounts = []
+  await page.goto('/admin#/accounts')
+  await expect(page.getByText('No accounts yet.')).toBeVisible()
+  await page.getByLabel('Search').fill('missing')
+  await page.getByRole('button', { name: 'Search' }).click()
+  await expect(page.getByText('No accounts match this search.')).toBeVisible()
 })
 
 test('accounts and admins views have no horizontal overflow on mobile', async ({ page }) => {

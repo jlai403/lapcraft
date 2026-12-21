@@ -224,7 +224,7 @@ export function attachClip(lap: Lap, clip: { key: string; bytes: number }, nowIs
 }
 
 export function tombstone(lap: Lap, nowIso: string): Lap {
-  return { ...lap, telemetry: null, driver: null, driverCountry: null, updatedAt: nowIso }
+  return { ...lap, telemetry: null, clip: null, driver: null, driverCountry: null, updatedAt: nowIso }
 }
 
 function toDraftInput(lap: Lap): DraftInput {

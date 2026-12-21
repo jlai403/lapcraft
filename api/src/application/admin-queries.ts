@@ -37,6 +37,7 @@ const AUDIT_TYPES: readonly AuditType[] = [
   'admin_revoked',
 ]
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/
 
 export type AdminLapListInput = {
   q?: string
@@ -104,6 +105,13 @@ function parseAuditType(raw: string | undefined): Result<AuditType | null, Refus
   return ok(raw as AuditType)
 }
 
+function isIsoTimestamp(value: string): boolean {
+  if (!ISO_TIMESTAMP.test(value)) return false
+  const parsed = Date.parse(value)
+  if (Number.isNaN(parsed)) return false
+  return new Date(parsed).toISOString().slice(0, 19) === value.slice(0, 19)
+}
+
 function parseCursor(
   raw: string | undefined,
   validId: (value: string) => boolean,
@@ -115,9 +123,7 @@ function parseCursor(
   if (
     at === undefined ||
     id === undefined ||
-    at.length === 0 ||
-    at.length > 64 ||
-    Number.isNaN(Date.parse(at)) ||
+    !isIsoTimestamp(at) ||
     !validId(id)
   ) {
     return err(invalid('cursor'))

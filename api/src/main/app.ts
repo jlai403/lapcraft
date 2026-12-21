@@ -20,9 +20,15 @@ export type AppOptions = {
 export function createApp(options: AppOptions = {}) {
   const app = new Hono<AppEnv>()
 
+  let corsKey: string | undefined
+  let corsMiddleware: MiddlewareHandler<AppEnv> | null = null
   const trustedCors: MiddlewareHandler<AppEnv> = (c, next) => {
-    if (c.req.header('Origin') === undefined && c.req.method !== 'OPTIONS') return next()
-    return cors(parseTrustedOrigins(c.env.AUTH_TRUSTED_ORIGINS))(c, next)
+    const key = c.env?.AUTH_TRUSTED_ORIGINS
+    if (corsMiddleware === null || corsKey !== key) {
+      corsKey = key
+      corsMiddleware = key === undefined ? cors([]) : cors(parseTrustedOrigins(key))
+    }
+    return corsMiddleware(c, next)
   }
   app.use('/v1/*', trustedCors)
   app.use('/api/auth/*', trustedCors)
