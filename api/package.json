@@ -9,6 +9,7 @@
     "db:migrate": "wrangler d1 migrations apply lapcraft-prod --local",
     "env:check": "varlock load",
     "auth:schema": "bunx auth@latest generate --config auth.schema.ts",
+    "admin": "bun tools/admin.ts",
     "smoke": "bun tools/smoke.ts",
     "typecheck": "tsc --noEmit",
     "lint:boundaries": "bun tools/check-boundaries.ts",
