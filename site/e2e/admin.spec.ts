@@ -8,7 +8,73 @@ type RecordedRequest = {
 }
 
 type LapState = 'draft' | 'stored' | 'published' | 'taken_down' | 'deleted'
-type MutationMode = 'ok' | 'conflict' | 'not_found' | 'invalid_request'
+type MutationMode =
+  | 'ok'
+  | 'conflict'
+  | 'not_found'
+  | 'invalid_request'
+  | 'cannot_suspend_self'
+  | 'last_admin'
+
+type LapSummaryMock = {
+  id: string
+  state: LapState
+  lapTimeMs: number
+  trackId: string
+  trackLabel: string
+  carName: string
+  driverPsnId: string | null
+  ownerId: string
+  ownerEmail: string | null
+  checked: 'ok' | 'flagged' | 'pending'
+  hasClip: boolean
+  publishedAt: string | null
+  createdAt: string
+}
+
+type AccountAuditEntry = {
+  id: string
+  type: string
+  at: string
+  lapId: string | null
+  accountId: string | null
+  actorAccountId: string | null
+  actorEmail: string | null
+  accountEmail: string | null
+  detail: { reason?: string; note?: string } | null
+}
+
+type AccountSummaryMock = {
+  id: string
+  email: string | null
+  psn: string | null
+  isAdmin: boolean
+  suspended: boolean
+  createdAt: string
+  lastLoginAt: string | null
+  uploads: number
+  fetches: number
+}
+
+type AccountDetailMock = AccountSummaryMock & {
+  suspension: {
+    reason: string
+    suspendedAt: string
+    suspendedById: string | null
+    suspendedByEmail: string | null
+  } | null
+  laps: LapSummaryMock[]
+  audit: AccountAuditEntry[]
+}
+
+type AdminRowMock = {
+  accountId: string
+  email: string | null
+  grantedAt: string
+  grantedById: string | null
+  grantedByEmail: string | null
+  suspended: boolean
+}
 
 type LapAuditEntry = {
   id: string
@@ -62,6 +128,9 @@ type AdminMock = {
   laps: 'ok' | 'empty' | 'error'
   mutation: MutationMode
   lapDetail: LapDetailMock
+  accounts: AccountSummaryMock[]
+  accountDetails: Record<string, AccountDetailMock>
+  admins: AdminRowMock[]
   requests: RecordedRequest[]
   overviewCalls: number
   signOutCalls: number
@@ -222,6 +291,78 @@ const publishedAudit: LapAuditEntry = {
   detail: null,
 }
 
+const accountAuditEntry: AccountAuditEntry = {
+  id: 'audit-account-1',
+  type: 'suspended',
+  at: '2026-12-20T12:00:00.000Z',
+  lapId: null,
+  accountId: 'acct-owner',
+  actorAccountId: 'acct-1',
+  actorEmail: 'admin@example.com',
+  accountEmail: 'owner@example.com',
+  detail: { reason: 'payment fraud' },
+}
+
+const accountOwnerSummary: AccountSummaryMock = {
+  id: 'acct-owner',
+  email: 'owner@example.com',
+  psn: 'Speedy_One',
+  isAdmin: false,
+  suspended: true,
+  createdAt: '2026-12-01T09:00:00.000Z',
+  lastLoginAt: '2026-12-19T12:15:00.000Z',
+  uploads: 7,
+  fetches: 3,
+}
+
+const accountSecondSummary: AccountSummaryMock = {
+  id: 'acct-second',
+  email: 'second@example.com',
+  psn: 'Second_Racer',
+  isAdmin: true,
+  suspended: false,
+  createdAt: '2026-12-05T10:00:00.000Z',
+  lastLoginAt: null,
+  uploads: 2,
+  fetches: 1,
+}
+
+function makeAccountDetail(suspended: boolean): AccountDetailMock {
+  return {
+    ...accountOwnerSummary,
+    suspended,
+    suspension: suspended
+      ? {
+          reason: 'payment fraud',
+          suspendedAt: '2026-12-20T12:00:00.000Z',
+          suspendedById: 'acct-1',
+          suspendedByEmail: 'admin@example.com',
+        }
+      : null,
+    laps: [lapSummaryPublished],
+    audit: suspended ? [accountAuditEntry] : [],
+  }
+}
+
+const adminRows: AdminRowMock[] = [
+  {
+    accountId: 'acct-1',
+    email: 'admin@example.com',
+    grantedAt: '2026-12-01T08:00:00.000Z',
+    grantedById: null,
+    grantedByEmail: null,
+    suspended: false,
+  },
+  {
+    accountId: 'acct-second-admin',
+    email: 'second-admin@example.com',
+    grantedAt: '2026-12-10T08:30:00.000Z',
+    grantedById: 'acct-1',
+    grantedByEmail: 'admin@example.com',
+    suspended: true,
+  },
+]
+
 function makeLapDetail(state: LapState): LapDetailMock {
   const deleted = state === 'deleted'
   return {
@@ -333,6 +474,9 @@ async function mockAdminApi(
     laps: options.laps ?? 'ok',
     mutation: options.mutation ?? 'ok',
     lapDetail: makeLapDetail(options.lapState ?? 'published'),
+    accounts: [accountOwnerSummary, accountSecondSummary],
+    accountDetails: { 'acct-owner': makeAccountDetail(true) },
+    admins: adminRows.map((row) => ({ ...row })),
     requests: [],
     overviewCalls: 0,
     signOutCalls: 0,
@@ -462,6 +606,99 @@ async function mockAdminApi(
       }
       return fulfillJson(route, { ok: true })
     }
+    if (pathname === '/v1/admin/accounts') {
+      const params = new URL(route.request().url()).searchParams
+      const q = (params.get('q') ?? '').trim().toLowerCase()
+      const accounts =
+        q.length === 0
+          ? state.accounts
+          : state.accounts.filter((account) =>
+              [account.id, account.email ?? '', account.psn ?? ''].some((value) =>
+                value.toLowerCase().includes(q)
+              )
+            )
+      return fulfillJson(route, { accounts, next: null })
+    }
+    const suspendMatch = pathname.match(/^\/v1\/admin\/accounts\/([^/]+)\/(suspend|unsuspend)$/)
+    if (suspendMatch) {
+      const targetId = decodeURIComponent(suspendMatch[1] ?? '')
+      const action = suspendMatch[2]
+      if (action === 'suspend' && state.mutation === 'cannot_suspend_self') {
+        return fulfillJson(route, { code: 'cannot_suspend_self' }, 409)
+      }
+      if (state.mutation === 'conflict') return fulfillJson(route, { code: 'conflict' }, 409)
+      if (state.mutation === 'not_found') return fulfillJson(route, { code: 'not_found' }, 404)
+      if (state.mutation === 'invalid_request') {
+        return fulfillJson(route, { code: 'invalid_request' }, 400)
+      }
+      const detail = state.accountDetails[targetId]
+      if (!detail) return fulfillJson(route, { code: 'not_found' }, 404)
+      const body = (state.requests.at(-1)?.body ?? {}) as { reason?: string; note?: string }
+      const updated: AccountDetailMock =
+        action === 'suspend'
+          ? {
+              ...detail,
+              suspended: true,
+              suspension: {
+                reason: body.reason ?? '',
+                suspendedAt: '2026-12-21T02:00:00.000Z',
+                suspendedById: 'acct-1',
+                suspendedByEmail: 'admin@example.com',
+              },
+            }
+          : { ...detail, suspended: false, suspension: null }
+      state.accountDetails[targetId] = updated
+      state.accounts = state.accounts.map((account) =>
+        account.id === targetId ? { ...account, suspended: updated.suspended } : account
+      )
+      return fulfillJson(route, { ok: true })
+    }
+    const accountMatch = pathname.match(/^\/v1\/admin\/accounts\/([^/]+)$/)
+    if (accountMatch) {
+      const targetId = decodeURIComponent(accountMatch[1] ?? '')
+      const detail = state.accountDetails[targetId]
+      if (!detail) return fulfillJson(route, { code: 'not_found' }, 404)
+      return fulfillJson(route, detail)
+    }
+    if (pathname === '/v1/admin/admins') {
+      const method = route.request().method()
+      if (method === 'GET') return fulfillJson(route, { admins: state.admins })
+      if (method === 'POST') {
+        if (state.mutation === 'not_found') return fulfillJson(route, { code: 'not_found' }, 404)
+        if (state.mutation === 'invalid_request') {
+          return fulfillJson(route, { code: 'invalid_request' }, 400)
+        }
+        if (state.mutation === 'conflict') return fulfillJson(route, { code: 'conflict' }, 409)
+        const body = (state.requests.at(-1)?.body ?? {}) as { email?: string }
+        const email = (body.email ?? '').trim().toLowerCase()
+        const accountId = `acct-${email.split('@')[0] ?? 'new'}`
+        state.admins = [
+          ...state.admins,
+          {
+            accountId,
+            email,
+            grantedAt: '2026-12-21T03:00:00.000Z',
+            grantedById: 'acct-1',
+            grantedByEmail: 'admin@example.com',
+            suspended: false,
+          },
+        ]
+        return fulfillJson(route, { ok: true })
+      }
+    }
+    const revokeMatch = pathname.match(/^\/v1\/admin\/admins\/([^/]+)$/)
+    if (revokeMatch) {
+      if (state.mutation === 'last_admin') return fulfillJson(route, { code: 'last_admin' }, 409)
+      if (state.mutation === 'not_found') return fulfillJson(route, { code: 'not_found' }, 404)
+      if (state.mutation === 'invalid_request') {
+        return fulfillJson(route, { code: 'invalid_request' }, 400)
+      }
+      const targetId = decodeURIComponent(revokeMatch[1] ?? '')
+      const exists = state.admins.some((admin) => admin.accountId === targetId)
+      if (!exists) return fulfillJson(route, { code: 'not_found' }, 404)
+      state.admins = state.admins.filter((admin) => admin.accountId !== targetId)
+      return fulfillJson(route, { ok: true })
+    }
     return fulfillJson(route, { code: 'not_found' }, 404)
   })
 
@@ -470,6 +707,10 @@ async function mockAdminApi(
 
 async function hasOverflow(page: Page): Promise<boolean> {
   return page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
+}
+
+function formattedDateTime(iso: string): string {
+  return new Date(iso).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 test('signed out admin shows the sign in form without site chrome', async ({ page }) => {
@@ -827,4 +1068,302 @@ test('deleted tombstone hides bytes actions and the clip player', async ({ page 
   await expect(page.locator('video')).toHaveCount(0)
   await expect(summary.getByRole('button', { name: 'Take down' })).toHaveCount(0)
   await expect(summary.getByRole('button', { name: 'Restore' })).toHaveCount(0)
+})
+
+test('account search sends the query and renders identities, counts and links', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/accounts')
+  await expect(page.getByRole('heading', { name: 'Accounts' })).toBeVisible()
+
+  const table = page.getByRole('table')
+  const ownerRow = table.locator('tbody tr').filter({ hasText: 'acct-owner' })
+  await expect(ownerRow.getByRole('link', { name: 'acct-owner' })).toHaveAttribute(
+    'href',
+    '#/accounts/acct-owner'
+  )
+  await expect(ownerRow.locator('td[data-label="Email"]')).toHaveText('owner@example.com')
+  await expect(ownerRow.locator('td[data-label="PSN"]')).toHaveText('Speedy_One')
+  await expect(ownerRow.locator('td[data-label="Uploads"]')).toHaveText('7')
+  await expect(ownerRow.locator('td[data-label="Fetches"]')).toHaveText('3')
+  await expect(ownerRow.locator('td[data-label="Last login"]')).toHaveText(
+    formattedDateTime('2026-12-19T12:15:00.000Z')
+  )
+  await expect(ownerRow.getByText('Suspended', { exact: true })).toBeVisible()
+
+  const secondRow = table.locator('tbody tr').filter({ hasText: 'acct-second' })
+  await expect(secondRow.locator('td[data-label="Last login"]')).toHaveText('Never')
+  await expect(secondRow.getByText('Admin', { exact: true })).toBeVisible()
+
+  await page.getByLabel('Search').fill('speedy')
+  await page.getByRole('button', { name: 'Search' }).click()
+  const accountRequests = () =>
+    state.requests.filter((request) => request.pathname === '/v1/admin/accounts')
+  await expect.poll(() => accountRequests().length).toBe(2)
+  const filtered = new URLSearchParams(accountRequests().at(-1)?.search ?? '')
+  expect(filtered.get('q')).toBe('speedy')
+  expect(filtered.get('cursor')).toBeNull()
+  await expect(table.locator('tbody tr')).toHaveCount(1)
+  await expect(table.getByRole('link', { name: 'acct-owner' })).toBeVisible()
+})
+
+test('account detail shows identity, suspension, laps and audit', async ({ page }) => {
+  await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/accounts/acct-owner')
+  await expect(page.getByRole('heading', { name: 'Account detail', exact: true })).toBeVisible()
+
+  const identity = page.getByRole('region', { name: 'Account details' })
+  const fact = (label: string) =>
+    identity.locator('div').filter({ has: page.locator('dt', { hasText: new RegExp(`^${label}$`) }) }).locator('dd')
+  await expect(fact('Account id')).toHaveText('acct-owner')
+  await expect(fact('Email')).toHaveText('owner@example.com')
+  await expect(fact('PSN')).toHaveText('Speedy_One')
+  await expect(fact('Uploads')).toHaveText('7')
+  await expect(fact('Fetches')).toHaveText('3')
+  await expect(fact('Last login')).toHaveText(formattedDateTime('2026-12-19T12:15:00.000Z'))
+  await expect(fact('Created')).toHaveText(formattedDateTime('2026-12-01T09:00:00.000Z'))
+  await expect(identity.getByText('Suspended', { exact: true })).toBeVisible()
+
+  const suspension = page.getByRole('region', { name: 'Suspension' })
+  await expect(suspension.getByText('payment fraud')).toBeVisible()
+  await expect(suspension.getByText(formattedDateTime('2026-12-20T12:00:00.000Z'))).toBeVisible()
+  await expect(suspension.getByRole('link', { name: 'admin@example.com' })).toHaveAttribute(
+    'href',
+    '#/accounts/acct-1'
+  )
+
+  const laps = page.getByRole('region', { name: 'Laps' })
+  await expect(laps.getByRole('link', { name: 'lap-1' })).toHaveAttribute('href', '#/laps/lap-1')
+  await expect(laps.getByText('Suzuka Circuit')).toBeVisible()
+
+  const audit = page.getByRole('region', { name: 'Audit history' })
+  await expect(audit.getByText('Suspended', { exact: true })).toBeVisible()
+  await expect(audit.getByText('Reason: payment fraud')).toBeVisible()
+  await expect(audit.getByText('admin@example.com')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Unsuspend' })).toBeVisible()
+})
+
+test('suspend requires a reason, posts it and refreshes the detail', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  state.accountDetails['acct-owner'] = makeAccountDetail(false)
+  await page.goto('/admin#/accounts/acct-owner')
+  await expect(
+    page.getByRole('region', { name: 'Suspension' }).getByText('No active suspension.')
+  ).toBeVisible()
+
+  await page.getByRole('button', { name: 'Suspend' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  const submit = dialog.getByRole('button', { name: 'Suspend' })
+  await expect(submit).toBeDisabled()
+  await dialog.getByLabel(/Reason/).fill('Repeated spam')
+  await expect(submit).toBeEnabled()
+  await submit.click()
+
+  await expect(dialog).toHaveCount(0)
+  const post = state.requests.find(
+    (request) => request.pathname === '/v1/admin/accounts/acct-owner/suspend'
+  )
+  expect(post?.method).toBe('POST')
+  expect(post?.body).toEqual({ reason: 'Repeated spam' })
+  await expect
+    .poll(
+      () =>
+        state.requests.filter(
+          (request) =>
+            request.pathname === '/v1/admin/accounts/acct-owner' && request.method === 'GET'
+        ).length
+    )
+    .toBe(2)
+  await expect(
+    page.getByRole('region', { name: 'Account details' }).getByText('Suspended', { exact: true })
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Unsuspend' })).toBeVisible()
+  const suspension = page.getByRole('region', { name: 'Suspension' })
+  await expect(suspension.getByText('Repeated spam')).toBeVisible()
+  await expect(suspension.getByRole('link', { name: 'admin@example.com' })).toBeVisible()
+})
+
+test('unsuspend accepts an optional note and refreshes the detail', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/accounts/acct-owner')
+  await page.getByRole('button', { name: 'Unsuspend' }).click()
+  const dialog = page.getByRole('dialog')
+  const submit = dialog.getByRole('button', { name: 'Unsuspend' })
+  await expect(submit).toBeEnabled()
+  await dialog.getByLabel('Note').fill('appeal reviewed')
+  await submit.click()
+
+  await expect(dialog).toHaveCount(0)
+  const post = state.requests.find(
+    (request) => request.pathname === '/v1/admin/accounts/acct-owner/unsuspend'
+  )
+  expect(post?.method).toBe('POST')
+  expect(post?.body).toEqual({ note: 'appeal reviewed' })
+  await expect
+    .poll(
+      () =>
+        state.requests.filter(
+          (request) =>
+            request.pathname === '/v1/admin/accounts/acct-owner' && request.method === 'GET'
+        ).length
+    )
+    .toBe(2)
+  await expect(
+    page.getByRole('region', { name: 'Account details' }).getByText('Suspended', { exact: true })
+  ).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Suspend' })).toBeVisible()
+  await expect(
+    page.getByRole('region', { name: 'Suspension' }).getByText('No active suspension.')
+  ).toBeVisible()
+})
+
+test('suspend shows the self suspension refusal', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  state.accountDetails['acct-owner'] = makeAccountDetail(false)
+  await page.goto('/admin#/accounts/acct-owner')
+  await page.getByRole('button', { name: 'Suspend' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel(/Reason/).fill('no reason')
+  state.mutation = 'cannot_suspend_self'
+  await dialog.getByRole('button', { name: 'Suspend' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('You cannot suspend your own account.')
+  await expect(dialog).toBeVisible()
+  await expect
+    .poll(
+      () =>
+        state.requests.filter(
+          (request) =>
+            request.pathname === '/v1/admin/accounts/acct-owner' && request.method === 'GET'
+        ).length
+    )
+    .toBe(1)
+})
+
+test('admins view lists grant metadata and grant by email confirms then refreshes', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/admins')
+  await expect(page.getByRole('heading', { name: 'Admins' })).toBeVisible()
+
+  const table = page.getByRole('table')
+  const firstRow = table.locator('tbody tr').filter({
+    has: page.locator('td[data-label="Email"]', { hasText: /^admin@example.com$/ }),
+  })
+  await expect(firstRow.getByRole('link', { name: 'acct-1' })).toHaveAttribute(
+    'href',
+    '#/accounts/acct-1'
+  )
+  await expect(firstRow.locator('td[data-label="Email"]')).toHaveText('admin@example.com')
+  await expect(firstRow.locator('td[data-label="Granted"]')).toContainText(
+    formattedDateTime('2026-12-01T08:00:00.000Z')
+  )
+  await expect(firstRow.locator('td[data-label="Granted by"]')).toHaveText('System')
+
+  const secondRow = table.locator('tbody tr').filter({
+    has: page.locator('td[data-label="Email"]', { hasText: /^second-admin@example.com$/ }),
+  })
+  await expect(secondRow.getByRole('link', { name: 'acct-second-admin' })).toHaveAttribute(
+    'href',
+    '#/accounts/acct-second-admin'
+  )
+  await expect(
+    secondRow.locator('td[data-label="Granted by"]').getByRole('link', { name: 'admin@example.com' })
+  ).toHaveAttribute('href', '#/accounts/acct-1')
+  await expect(secondRow.getByText('Suspended', { exact: true })).toBeVisible()
+
+  await page.getByLabel('Email').fill('new-admin@example.com')
+  await page.getByRole('button', { name: 'Grant admin' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Grant admin' }).click()
+  await expect(dialog).toHaveCount(0)
+  const post = state.requests.find(
+    (request) => request.pathname === '/v1/admin/admins' && request.method === 'POST'
+  )
+  expect(post?.body).toEqual({ email: 'new-admin@example.com' })
+  await expect
+    .poll(
+      () =>
+        state.requests.filter(
+          (request) => request.pathname === '/v1/admin/admins' && request.method === 'GET'
+        ).length
+    )
+    .toBe(2)
+  const newRow = table.locator('tbody tr').filter({ hasText: 'new-admin@example.com' })
+  await expect(newRow.getByRole('link', { name: 'acct-new-admin' })).toHaveAttribute(
+    'href',
+    '#/accounts/acct-new-admin'
+  )
+  await expect(page.getByRole('status').filter({ hasText: 'Admin access granted.' })).toBeVisible()
+})
+
+test('revoke admin confirms, deletes and refreshes the list', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/admins')
+  const row = page.getByRole('table').locator('tbody tr').filter({
+    has: page.locator('td[data-label="Email"]', { hasText: /^second-admin@example.com$/ }),
+  })
+  await row.getByRole('button', { name: 'Revoke' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: 'Revoke admin access' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Revoke' }).click()
+
+  await expect(dialog).toHaveCount(0)
+  const del = state.requests.find(
+    (request) => request.pathname === '/v1/admin/admins/acct-second-admin'
+  )
+  expect(del?.method).toBe('DELETE')
+  await expect
+    .poll(
+      () =>
+        state.requests.filter(
+          (request) => request.pathname === '/v1/admin/admins' && request.method === 'GET'
+        ).length
+    )
+    .toBe(2)
+  await expect(
+    page.getByRole('table').locator('tbody tr').filter({ hasText: 'acct-second-admin' })
+  ).toHaveCount(0)
+  await expect(page.getByRole('status').filter({ hasText: 'Admin access revoked.' })).toBeVisible()
+})
+
+test('revoke shows the last admin refusal and refreshes the list', async ({ page }) => {
+  const state = await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/admins')
+  const row = page.getByRole('table').locator('tbody tr').filter({
+    has: page.locator('td[data-label="Email"]', { hasText: /^admin@example.com$/ }),
+  })
+  await row.getByRole('button', { name: 'Revoke' }).click()
+  const dialog = page.getByRole('dialog')
+  state.mutation = 'last_admin'
+  await dialog.getByRole('button', { name: 'Revoke' }).click()
+
+  await expect(dialog.getByRole('alert')).toHaveText('The last active admin cannot be removed.')
+  await expect(dialog).toBeVisible()
+  await expect
+    .poll(
+      () =>
+        state.requests.filter(
+          (request) => request.pathname === '/v1/admin/admins' && request.method === 'GET'
+        ).length
+    )
+    .toBe(2)
+  await expect(
+    page.getByRole('table').locator('tbody tr').filter({
+      has: page.locator('td[data-label="Email"]', { hasText: /^admin@example.com$/ }),
+    })
+  ).toHaveCount(1)
+})
+
+test('accounts and admins views have no horizontal overflow on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/accounts')
+  await expect(page.getByRole('heading', { name: 'Accounts' })).toBeVisible()
+  await expect(page.getByRole('table').getByRole('link', { name: 'acct-owner' })).toBeVisible()
+  expect(await hasOverflow(page)).toBe(false)
+
+  await page.goto('/admin#/admins')
+  await expect(page.getByRole('heading', { name: 'Admins' })).toBeVisible()
+  await expect(page.getByRole('table').getByRole('link', { name: 'acct-1' }).first()).toBeVisible()
+  expect(await hasOverflow(page)).toBe(false)
 })

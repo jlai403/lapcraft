@@ -2,6 +2,9 @@
   import { onMount } from 'svelte'
   import { authClient } from '../../lib/admin/auth'
   import { AdminApiError, apiBaseUrl, createAdminApi, type AdminApi } from '../../lib/admin/api'
+  import AccountDetail from './AccountDetail.svelte'
+  import AccountsView from './AccountsView.svelte'
+  import AdminsView from './AdminsView.svelte'
   import AuditView from './AuditView.svelte'
   import Dashboard from './Dashboard.svelte'
   import LapDetail from './LapDetail.svelte'
@@ -237,23 +240,13 @@
             <LapDetail {api} lapId={route.id} />
           {/key}
         {:else if route.name === 'accounts'}
-          <section class="paper-card admin-section">
-            <p class="admin-kicker">Community</p>
-            <h2 class="admin-section-title">Accounts</h2>
-            <p class="admin-section-lede">Search accounts and review access.</p>
-          </section>
+          <AccountsView {api} />
         {:else if route.name === 'account'}
-          <section class="paper-card admin-section">
-            <p class="admin-kicker">Community</p>
-            <h2 class="admin-section-title">Account detail</h2>
-            <p class="paper-mono">{route.id}</p>
-          </section>
+          {#key route.id}
+            <AccountDetail {api} accountId={route.id} />
+          {/key}
         {:else if route.name === 'admins'}
-          <section class="paper-card admin-section">
-            <p class="admin-kicker">Access</p>
-            <h2 class="admin-section-title">Admins</h2>
-            <p class="admin-section-lede">Grant and revoke admin access.</p>
-          </section>
+          <AdminsView {api} />
         {:else if route.name === 'audit'}
           <AuditView {api} />
         {:else}
