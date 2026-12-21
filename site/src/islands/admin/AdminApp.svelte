@@ -4,6 +4,8 @@
   import { AdminApiError, apiBaseUrl, createAdminApi, type AdminApi } from '../../lib/admin/api'
   import AuditView from './AuditView.svelte'
   import Dashboard from './Dashboard.svelte'
+  import LapDetail from './LapDetail.svelte'
+  import LapsView from './LapsView.svelte'
   import PaperBadge from './PaperBadge.svelte'
   import SignIn from './SignIn.svelte'
 
@@ -229,17 +231,11 @@
         {#if route.name === 'overview'}
           <Dashboard {api} />
         {:else if route.name === 'laps'}
-          <section class="paper-card admin-section">
-            <p class="admin-kicker">Moderation</p>
-            <h2 class="admin-section-title">Laps</h2>
-            <p class="admin-section-lede">Search and review published laps.</p>
-          </section>
+          <LapsView {api} />
         {:else if route.name === 'lap'}
-          <section class="paper-card admin-section">
-            <p class="admin-kicker">Moderation</p>
-            <h2 class="admin-section-title">Lap detail</h2>
-            <p class="paper-mono">{route.id}</p>
-          </section>
+          {#key route.id}
+            <LapDetail {api} lapId={route.id} />
+          {/key}
         {:else if route.name === 'accounts'}
           <section class="paper-card admin-section">
             <p class="admin-kicker">Community</p>
