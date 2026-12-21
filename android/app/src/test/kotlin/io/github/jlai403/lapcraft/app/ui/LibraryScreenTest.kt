@@ -406,8 +406,9 @@ class LibraryScreenTest {
             compose.onAllNodesWithTag("setup-pick-3").fetchSemanticsNodes().isEmpty()
         }
         compose.waitUntil(TIMEOUT) {
-            compose.onAllNodesWithTag("edit-brake-balance-change").fetchSemanticsNodes().isNotEmpty()
+            LapStore(context.filesDir).load(LapId("session-1"))?.tcs == 3
         }
+        compose.waitForIdle()
 
         compose.onNodeWithTag("edit-brake-balance-change").performScrollTo().performClick()
         compose.onNodeWithTag("setup-pick--2").performClick()

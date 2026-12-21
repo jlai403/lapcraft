@@ -6,7 +6,7 @@ from email.utils import formatdate
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 APK_CONTENT_TYPE = "application/vnd.android.package-archive"
 CHUNK_SIZE = 64 * 1024
@@ -27,9 +27,9 @@ def read_version(apk_path):
     try:
         data = json.loads(metadata_path.read_text())
         element = data["elements"][0]
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return element.get("versionCode"), element.get("versionName")
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None
-    return element.get("versionCode"), element.get("versionName")
 
 
 def etag_for(stat):
@@ -39,6 +39,8 @@ def etag_for(stat):
 def parse_range(header, size):
     if not header:
         return None
+    if size <= 0:
+        return "invalid"
     if not header.startswith("bytes="):
         return "invalid"
     spec = header[len("bytes="):].strip()
@@ -83,24 +85,14 @@ class ApkHandler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.handle_request(head=True)
 
-    def do_POST(self):
-        self.method_not_allowed()
-
-    def do_PUT(self):
-        self.method_not_allowed()
-
-    def do_PATCH(self):
-        self.method_not_allowed()
-
-    def do_DELETE(self):
-        self.method_not_allowed()
-
-    def do_OPTIONS(self):
-        self.method_not_allowed()
+    def __getattr__(self, name):
+        if name.startswith("do_"):
+            return self.method_not_allowed
+        raise AttributeError(name)
 
     def method_not_allowed(self):
-        self.send_plain(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed", allow="GET, HEAD")
-        self.log_result(HTTPStatus.METHOD_NOT_ALLOWED, 0, None)
+        sent = self.send_plain(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed", allow="GET, HEAD")
+        self.log_result(HTTPStatus.METHOD_NOT_ALLOWED, sent, None)
 
     def log_result(self, status, sent, range_header):
         status_code = status.value if isinstance(status, HTTPStatus) else status
@@ -116,14 +108,16 @@ class ApkHandler(BaseHTTPRequestHandler):
         if allow:
             self.send_header("Allow", allow)
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        if self.command == "HEAD":
+            return 0
+        self.wfile.write(body)
+        return len(body)
 
     def handle_request(self, head):
-        path = urlsplit(self.path).path
+        path = unquote(urlsplit(self.path).path)
         if path != f"/{self.server.apk_path.name}":
-            self.send_plain(HTTPStatus.NOT_FOUND, "Not found")
-            self.log_result(HTTPStatus.NOT_FOUND, 0, None)
+            sent = self.send_plain(HTTPStatus.NOT_FOUND, "Not found")
+            self.log_result(HTTPStatus.NOT_FOUND, sent, None)
             return
 
         stat = self.server.apk_path.stat()
@@ -194,9 +188,10 @@ def main(argv=None):
     if version is not None:
         code, name = version
         version_text = f" versionCode={code} versionName={name}"
+    host, port = server.server_address[:2]
     print(
         f"Serving {apk_path} ({apk_path.stat().st_size} bytes){version_text} at "
-        f"http://{args.bind}:{args.port}/{apk_path.name}",
+        f"http://{host}:{port}/{quote(apk_path.name)}",
         flush=True,
     )
     try:

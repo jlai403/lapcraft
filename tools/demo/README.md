@@ -97,7 +97,7 @@ Intermediates are kept in `tools/demo/.build/` for debugging.
 
 ## Which build to run against
 
-`capture.sh` drives the installed app, not a build from this checkout. `debug` shares `applicationId` with `stable`, so a debug build cannot install over a release-signed install. Use the already-installed preview package:
+`capture.sh` drives the installed app, not a build from this checkout. `debug` is its own package `io.github.jlai403.lapcraft.debug` with a `-debug` version suffix, so it installs beside stable and preview. To record against a release package, use the already-installed preview package:
 
 ```sh
 APP_PKG=io.github.jlai403.lapcraft.preview ./tools/demo/capture.sh --beat all
