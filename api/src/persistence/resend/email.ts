@@ -1,4 +1,5 @@
 import type { Env } from '../../config/env'
+import { renderOtpEmail } from './otp-email'
 
 export type OtpMessage = {
   email: string
@@ -39,12 +40,7 @@ export function createOtpSender(delivery: OtpDelivery): (message: OtpMessage) =>
       body: JSON.stringify({
         from: delivery.from,
         to: email,
-        subject: 'Your LapCraft sign in code',
-        text: [
-          `Your LapCraft sign in code is ${otp}.`,
-          'It expires in 5 minutes.',
-          'If you did not ask for it, ignore this email.',
-        ].join('\n'),
+        ...renderOtpEmail(otp),
       }),
     })
 
