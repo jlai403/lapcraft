@@ -161,7 +161,7 @@ main          imports everything
 
 - [x] Ports: `LapRepository`, `ObjectStore`, `Clock`, `IdGen`, `Policy`. `CommunityQueries` and `Entitlements` arrive with the board and the cap.
 - [x] `createLap`, `storeTelemetry` (validate, normalise, store, save), `publishLap`, `unpublishLap` (mark, delete bytes, tombstone), `getLap`, `getLapTelemetry`.
-- [ ] `publishLap` and `unpublishLap` append `lap_audit`.
+- [x] `publishLap` and `unpublishLap` append `audit_log` (was `lap_audit`), implemented by `docs/superpowers/plans/2026-12-21-admin-console.md`.
 - [ ] `setVisibility`, `fetchLap` (idempotent through `fetches`).
 - [ ] In-memory fakes; the sequences are currently covered end to end against local D1 and R2 instead.
 - [x] Verify: `bun run test` (the Worker suite exercises every use case through the routes).
@@ -371,4 +371,4 @@ Blocked on the deferred cap decision. The ledger is not switched on before then.
 - Comparison scope for network references: track plus car instead of track plus event.
 - Clip ceilings and retention.
 - Passkeys on Android: needs `assetlinks.json` and a native WebAuthn origin spike.
-- Admin surface for `lap_audit` and reports. CLI until then.
+- Admin surface for `lap_audit` and reports: moved to `docs/superpowers/plans/2026-12-21-admin-console.md`, where the admin console is implemented and reports stay deferred.

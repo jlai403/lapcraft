@@ -70,6 +70,30 @@ _Avoid_: cloud, backend, network
 The laps on this device, whether captured here or fetched.
 _Avoid_: my laps, local set
 
+**Admin**:
+One account allowed to use the admin console and moderate the community.
+_Avoid_: moderator, staff, superuser
+
+**Admin console**:
+The signed-in admin interface at `/admin` on `app.lapcraft.jlai.ca` for laps, accounts, admins and the audit log. Reports are not part of it yet, and `moderation queue` stays reserved for that deferred feature.
+_Avoid_: dashboard, back office
+
+**Take down**:
+Hiding a published lap from every community and owner read path, keeping its telemetry and clip bytes, until an admin restores it. Owners can still unpublish a taken-down lap.
+_Avoid_: hide, shadowban, delete
+
+**Restore**:
+Returning a taken-down lap to published with its original publication date.
+_Avoid_: relist, re-publish
+
+**Suspend**:
+Blocking an account from all API use, revoking its sessions and hiding its published laps while keeping every row and byte, until an admin lifts it. A suspended account cannot be erased until the suspension is lifted.
+_Avoid_: ban, disable
+
+**Audit log**:
+The append-only record of lap, account and admin changes in the admin console, storing no email or PSN. It replaces `lap_audit`, and the old `relisted` type is now `restored`.
+_Avoid_: history, activity feed
+
 ## Video
 
 **Clip**:

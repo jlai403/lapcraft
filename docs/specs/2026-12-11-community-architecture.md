@@ -21,6 +21,14 @@ A driver can publish a lap to a community of signed-in accounts, and fetch someo
 | Community | The set of published laps belonging to signed-in accounts. | cloud, backend, network |
 | Library | The laps on this device, whether captured here or fetched. | my laps |
 | Backup | The library archive zip. Not a cloud feature. | cloud backup |
+| Admin | An account allowed to use the admin console and moderate the community. | moderator, staff, superuser |
+| Admin console | The signed-in admin interface at `/admin` for laps, accounts, admins and the audit log. | dashboard, back office |
+| Take down | Hiding a published lap from community and owner reads while keeping its bytes, until an admin restores it. | hide, shadowban, delete |
+| Restore | Returning a taken-down lap to published with its original publication date. | relist, re-publish |
+| Suspend | Blocking all API use, revoking sessions and hiding the account's published laps while keeping rows and bytes, until lifted. | ban, disable |
+| Audit log | The append-only record of lap, account and admin changes, holding no email or PSN. | history, activity feed |
+
+`Moderation queue` is reserved for the deferred reports feature.
 
 `Sync` keeps its meaning: aligning a clip to its lap. It is never used for this feature.
 
@@ -32,6 +40,7 @@ A driver can publish a lap to a community of signed-in accounts, and fetch someo
 - The community is account-gated: no public lap pages, no anonymous read, no indexing.
 - Publishing is free, listing is free, comparing is free, and video is free within a cap. The paid lever is a cap that arrives later.
 - Unpublish deletes the lap from the server and retires its id.
+- Takedown is reversible: it hides a published lap and keeps its bytes. Suspension blocks API use and hides the account's laps, and the audit log is append-only with no email or PSN.
 - A fetched lap is a library lap: read-only, never auto published, excluded from export.
 - Comparison scope in v1 is track plus event. Track plus car later.
 - Listed requires a non-empty track id, an assigned driver, and a passing check.
@@ -72,15 +81,22 @@ api/src/
     fetch-lap.ts
     browse-community.ts
     report-lap.ts
+    moderate-lap.ts
+    moderate-account.ts
+    manage-admins.ts
+    admin-queries.ts
     ports.ts
   domain/          pure. imports nothing outside itself
     refusal.ts     the error contract every context shares
     core/          AccountId, Result, Clock, IdGen (shared kernel)
     community/     lap aggregate, validate, mp4, align, groups, policy
+    moderation/    admin roles, suspension, audit types and query ports
     billing/       entitlement, subscription, cap policy
   persistence/     outbound adapter
     d1/lap-repository.ts
     d1/community-queries.ts
+    d1/admin-repository.ts
+    d1/admin-queries.ts
     d1/row.ts
     r2/object-store.ts
     d1/migrations/
@@ -106,7 +122,8 @@ LapRow  --row.ts-->  Lap  --dto.ts-->  LapDto
 ### Contexts
 
 - `core` is a shared kernel: `AccountId`, `Result`, `Clock`, `IdGen`. Nothing else belongs there. `Refusal` sits beside it at `domain/refusal.ts` because it names `LapState`, and the kernel must not depend on a context.
-- `community` owns the lap aggregate, publishing, fetching, the board and reports.
+- `community` owns the lap aggregate, publishing, fetching, takedown and restore transitions, and the board. Reports stay deferred.
+- `moderation` owns admin roles, account suspension and the audit log.
 - `billing` owns entitlement. Community asks it one question through a port (`canHoldAnotherClip`); it never reads billing tables.
 
 ### Aggregate
@@ -121,7 +138,7 @@ LapSpan      >= lapTime, from tick deltas
 TrackRef     id + label, id required when listed
 DriverName   raw + normalised key, non-empty
 EventRef     id or manual label, optional
-LapState     Draft | Stored | Published | Deleted
+LapState     Draft | Stored | Published | TakenDown | Deleted
 TelemetryRef key, sha256, bytes, sampleCount, spanMs
 CheckVerdict Ok | Flagged(code, detail)
 ```
@@ -132,7 +149,8 @@ Invariants:
 2. `Published` requires a stored telemetry reference.
 3. A published lap's telemetry is immutable. Metadata stays editable.
 4. Publishing is listed. There is no hidden state on the server: a lap that fails the gate is refused and stays local with its stored telemetry.
-5. `Deleted` is terminal. A later publish mints a new identity.
+5. `TakenDown` is reachable only from `Published`, keeps the lap's telemetry and clip bytes, and is not terminal.
+6. `Deleted` is terminal. A later publish mints a new identity.
 
 Transitions return `Result<Lap, Refusal>`:
 
@@ -140,9 +158,14 @@ Transitions return `Result<Lap, Refusal>`:
 Draft       --store-->          Stored
 Stored      --publish-->        Published (refused without track, driver, checked telemetry)
 Published   --updateFacts-->    Published
+Published   --takeDown-->       TakenDown
+TakenDown   --restore-->        Published (keeps publishedAt)
 Published   --delete-->         Deleted
+TakenDown   --delete-->         Deleted
 Draft/Stored --expire 24h-->    Deleted
 ```
+
+`publish` and `updateFacts` refuse `TakenDown` with `conflict`, and `restore` refuses any state other than `TakenDown`.
 
 ### Validation
 
@@ -235,7 +258,7 @@ Sync is a three-way merge. On the first sync a device adopts the account copy an
 create table laps (
   id               text primary key,           -- client ULID
   owner_id         text not null references user(id) on delete cascade,
-  state            text not null,              -- draft | stored | published | deleted
+  state            text not null,              -- draft | stored | published | taken_down | deleted
   checked          text not null default 'pending',  -- pending | ok | flagged
   check_note       text,
 
@@ -296,26 +319,50 @@ create table reports (
 -- Append-only accountability log. Not an event stream: no consumers, no replay.
 -- billing_events keeps the word "events" because it is a webhook inbox with
 -- idempotency, which is a different thing.
-create table lap_audit (
-  id         text primary key,
-  lap_id     text not null,          -- no FK: must outlive a hard delete
-  account_id text,
-  actor      text not null,          -- owner | system
-  type       text not null,          -- published | unpublished | flagged | relisted | reported | taken_down
-  detail     text,
-  at         text not null
+-- Replaces lap_audit; the old relisted type is recorded as restored.
+-- No foreign keys: rows must outlive a hard-deleted account or lap.
+-- detail is JSON holding only an optional reason and note, never an email or PSN.
+create table audit_log (
+  id               text primary key,
+  lap_id           text,
+  account_id       text,
+  actor_account_id text,             -- acting admin or owner; null for a system action
+  type             text not null,    -- published | unpublished | flagged | taken_down | restored | reported | suspended | unsuspended | admin_granted | admin_revoked
+  detail           text,
+  at               text not null
+);
+
+create index audit_log_lap     on audit_log(lap_id, at desc);
+create index audit_log_account on audit_log(account_id, at desc);
+create index audit_log_recent  on audit_log(at desc, id desc);
+
+create table account_admin (
+  account_id text primary key references "user" ("id") on delete cascade,
+  granted_at text not null,
+  granted_by text
+);
+
+create table account_suspension (
+  account_id   text primary key references "user" ("id") on delete cascade,
+  reason       text not null,
+  suspended_at text not null,
+  suspended_by text
 );
 ```
+
+`account_admin` stores roles and never introduces a second login system. `account_suspension` stores an active suspension with its reason, timestamp and acting admin, and suspending also revokes that account's sessions. Both cascade when the account is erased. `audit_log` rows do not cascade: reads keep plain account ids and join for an email, which is null after erasure. The moderation migration copies any `lap_audit` rows into `audit_log` and drops `lap_audit`, mapping `relisted` to `restored`.
 
 ### Soft delete
 
 Unpublish is a three-step sequence, ordered so the invisible failure is the recoverable one:
 
 ```sql
-update laps set state = 'deleted', deleted_at = ? where id = ? and owner_id = ? and state = 'published';
+update laps set state = 'deleted', deleted_at = ? where id = ? and owner_id = ? and state in ('published', 'taken_down');
 -- delete objects 'accounts/{accountId}/laps/{id}/telemetry.gt7lap'
 update laps set telemetry_key = null, driver_psn = '', driver_psn_key = '' where id = ?;  -- tombstone
 ```
+
+The owner can unpublish a `taken_down` lap as well as a `published` one. A takedown hides the lap and keeps its bytes; owner unpublish still deletes the bytes and tombstones the row.
 
 The soft-deleted row is the work item. The sweep is `state = 'deleted' and telemetry_key is not null`. Once cleared, the row is a tombstone under 200 bytes with no personal data.
 
@@ -357,6 +404,23 @@ A clip is uploaded after the lap is published, in 8 MiB parts through the Worker
 | GET | `/v1/community/laps` | the board: listed published laps, filtered and paged |
 | POST | `/v1/laps/{id}/report` | report a lap or a handle |
 | DELETE | `/v1/me` | erasure |
+| GET | `/v1/admin/overview` | counts, byte totals, verdict buckets and recent audit |
+| GET | `/v1/admin/laps` | search and page laps by query and state |
+| GET | `/v1/admin/laps/{id}` | lap detail with owner, check, telemetry, clip metadata and audit |
+| GET | `/v1/admin/laps/{id}/telemetry` | telemetry bytes for an admin, including a taken-down lap |
+| GET | `/v1/admin/laps/{id}/clip` | clip bytes for an admin, including a taken-down lap |
+| POST | `/v1/admin/laps/{id}/take-down` | hide a published lap, keeping its bytes |
+| POST | `/v1/admin/laps/{id}/restore` | return a taken-down lap to published |
+| GET | `/v1/admin/accounts` | search and page accounts |
+| GET | `/v1/admin/accounts/{id}` | account detail with suspension, laps and audit |
+| POST | `/v1/admin/accounts/{id}/suspend` | block API use, revoke sessions and hide laps |
+| POST | `/v1/admin/accounts/{id}/unsuspend` | lift a suspension |
+| GET | `/v1/admin/admins` | list admins with grant metadata |
+| POST | `/v1/admin/admins` | grant admin to an account by email |
+| DELETE | `/v1/admin/admins/{accountId}` | revoke an admin, refusing the last active admin |
+| GET | `/v1/admin/audit` | filter and page the audit log |
+
+Admin routes are guarded by a server-side admin check. A signed-out caller gets `unauthorized` (401); a signed-in non-admin gets `not_found` (404) so the routes are not disclosed. A suspended account calling any `/v1/*` route other than `/v1/health` gets `account_suspended` (403). Admin responses use `Cache-Control: no-store`, and malformed filters, states, cursors or limits return `invalid_request`.
 
 Two calls to publish: metadata as JSON, then raw telemetry bytes. Telemetry goes in one `PUT`, because a lap is under 5 MB. Clips are larger and use a multipart upload through the Worker's R2 binding, so a failed part retries on its own and no request approaches the zone's 100 MB body limit.
 
@@ -414,6 +478,9 @@ type Refusal =
   | { code: 'driver_required_for_listing' }
   | { code: 'not_checked' }
   | { code: 'conflict'; current: LapState }
+  | { code: 'account_suspended' }
+  | { code: 'last_admin' }
+  | { code: 'cannot_suspend_self' }
   | { code: 'not_entitled'; action: 'clip_upload' | 'clip_fetch' }
   | { code: 'rate_limited'; retryAfterSec: number }
 ```
@@ -422,9 +489,11 @@ type Refusal =
 |---|---|
 | `unauthorized` | 401 |
 | `not_found` | 404 |
+| `account_suspended` | 403 |
 | `invalid_request` | 400 |
 | `bad_telemetry`, `track_required_for_listing`, `driver_required_for_listing` | 422 |
 | `not_checked`, `conflict` | 409 |
+| `last_admin`, `cannot_suspend_self` | 409 |
 | `bad_clip` | 422 |
 | `quota_exceeded` | 409 |
 | `not_entitled` | 402 |
@@ -504,4 +573,4 @@ Phases 1 to 4 earn nothing, because the paid lever is the cap in phase 5.
 - Comparison scope for network references: track plus car instead of track plus event.
 - Clip ceilings and retention.
 - Passkeys on Android, which needs `assetlinks.json` and a native WebAuthn origin spike.
-- Admin surface for `lap_audit` and reports. CLI until then.
+- Reports and the reports queue wait; the admin console for laps, accounts, admins and the audit log is implemented by `docs/superpowers/plans/2026-12-21-admin-console.md`.
