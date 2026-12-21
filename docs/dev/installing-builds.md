@@ -25,9 +25,17 @@ Debug has its own package id `io.github.jlai403.lapcraft.debug`, so it does not 
 
 Preview is not built on PRs: the `android-preview` job is `skipping` there. Only pushes to `main` publish `preview-latest`.
 
+## Serving a local debug build
+
+```sh
+python3 tools/apk-server.py
+```
+
+The server prints the file, versionCode, versionName and URL (default `http://0.0.0.0:8080/app-debug.apk`) and serves `android/app/build/outputs/apk/debug/app-debug.apk` with `application/vnd.android.package-archive`, `Cache-Control: no-store, must-revalidate`, an `ETag` and byte-range support. Obtainium refetches instead of reusing a cached APK. Pass `--apk PATH`, `--port N` or `--bind ADDR` to override the defaults.
+
 ## "I do not see the change I expected"
 
 1. Confirm the installed `versionCode` moved. If it did not, you are looking at a stale install.
 2. Uninstall and reinstall. Export the library first, since uninstalling clears `filesDir`.
-3. Check that you installed the package you think you did. The preview label and icon differ from stable; both can be installed side by side.
+3. Check that you installed the package you think you did. The stable, preview and debug packages install side by side and have different labels and icons.
 4. Obtainium configs pinned to a per-build tag keep resolving after promotion, but only the `releases/latest/download/LapCraft.apk` link tracks the stable release.

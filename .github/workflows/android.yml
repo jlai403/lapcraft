@@ -49,7 +49,7 @@ jobs:
           done
           find tools -name '*.sh' -type f -print0 | xargs -0 shellcheck --exclude=SC1087,SC2086
       - name: Check Python scripts
-        run: python3 -m py_compile tools/demo/demo.py
+        run: find tools -name '*.py' -type f -print0 | xargs -0 -n1 python3 -m py_compile
 
   test:
     name: android-test
