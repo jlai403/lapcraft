@@ -46,6 +46,18 @@ export const settingsSchema = z.object({
   settings: z.record(z.string(), z.string()),
 })
 
+export const takeDownSchema = z.object({
+  reason: z.string(),
+})
+
+export const noteSchema = z.object({
+  note: z.string().optional(),
+})
+
+export const grantAdminSchema = z.object({
+  email: z.string(),
+})
+
 export function fieldIssues(error: z.ZodError): FieldIssue[] {
   return error.issues.map((issue) => ({
     field: issue.path.map((part) => String(part)).join('.') || 'body',

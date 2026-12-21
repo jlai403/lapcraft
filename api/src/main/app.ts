@@ -5,6 +5,7 @@ import { problem } from '../http/problem'
 import { lapRoutes } from '../http/routes/laps'
 import { communityRoutes } from '../http/routes/community'
 import { meRoutes } from '../http/routes/me'
+import { adminRoutes, requireAdmin } from '../http/routes/admin'
 import type { OtpMessage } from '../persistence/resend/email'
 import { createAuth } from './auth'
 import { createRequestServices } from './services'
@@ -33,6 +34,8 @@ export function createApp(options: AppOptions = {}) {
   app.route('/v1/me', meRoutes())
   app.route('/v1/laps', lapRoutes())
   app.route('/v1/community', communityRoutes())
+  app.use('/v1/admin/*', (c, next) => requireAdmin(c.get('services').adminRepository)(c, next))
+  app.route('/v1/admin', adminRoutes())
 
   app.use('/api/auth/*', async (c, next) => {
     c.set('auth', createAuth(c.env, options.sendOtp))

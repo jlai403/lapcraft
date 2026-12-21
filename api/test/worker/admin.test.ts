@@ -1,5 +1,5 @@
 import { applyD1Migrations, env } from 'cloudflare:test'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { Env } from '../../src/config/env'
 import { createApp } from '../../src/main/app'
 
@@ -48,6 +48,12 @@ async function post(path: string, body: unknown, token?: string): Promise<Respon
   return call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, token)
 }
 
+async function expectOk(response: Response): Promise<void> {
+  expect(response.status).toBe(200)
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(await response.json()).toEqual({ ok: true })
+}
+
 type Account = {
   token: string
   id: string
@@ -68,6 +74,20 @@ async function signIn(email: string): Promise<Account> {
   const me = await call('/v1/me', {}, token)
   expect(me.status).toBe(200)
   const { id } = (await me.json()) as { id: string }
+  return { token, id, email }
+}
+
+async function createAccount(email: string): Promise<Account> {
+  const id = `account-${crypto.randomUUID()}`
+  const token = `token-${crypto.randomUUID()}`
+  await bindings.DB.batch([
+    bindings.DB.prepare(
+      'insert into user (id, name, email, emailVerified, createdAt, updatedAt) values (?, ?, ?, 1, ?, ?)',
+    ).bind(id, email, email, NOW, NOW),
+    bindings.DB.prepare(
+      'insert into session (id, expiresAt, token, createdAt, updatedAt, userId) values (?, ?, ?, ?, ?, ?)',
+    ).bind(`session-${crypto.randomUUID()}`, '2030-01-01T00:00:00.000Z', token, NOW, NOW, id),
+  ])
   return { token, id, email }
 }
 
@@ -178,8 +198,39 @@ async function auditRow(lapId: string, type: string): Promise<AuditRow | null> {
     .first<AuditRow>()
 }
 
+async function auditRowsForAccount(accountId: string, type: string): Promise<AuditRow[]> {
+  const { results } = await bindings.DB.prepare(
+    'select * from audit_log where account_id = ? and type = ? order by at, id',
+  )
+    .bind(accountId, type)
+    .all<AuditRow>()
+  return results ?? []
+}
+
+async function lapState(id: string): Promise<string | null> {
+  const row = await bindings.DB.prepare('select state from laps where id = ?')
+    .bind(id)
+    .first<{ state: string }>()
+  return row?.state ?? null
+}
+
+async function isAdmin(accountId: string): Promise<boolean> {
+  const row = await bindings.DB.prepare('select 1 as found from account_admin where account_id = ?')
+    .bind(accountId)
+    .first<{ found: number }>()
+  return row !== null
+}
+
+async function sessionCount(accountId: string): Promise<number> {
+  const row = await bindings.DB.prepare('select count(*) as total from session where userId = ?')
+    .bind(accountId)
+    .first<{ total: number }>()
+  return row?.total ?? 0
+}
+
 let owner: Account
 let viewer: Account
+let admin: Account
 let visibleLapId = ''
 
 describe('moderation enforcement and audit emission', () => {
@@ -187,6 +238,12 @@ describe('moderation enforcement and audit emission', () => {
     await applyD1Migrations(bindings.DB, bindings.TEST_MIGRATIONS)
     owner = await signIn('admin-owner@example.com')
     viewer = await signIn('admin-viewer@example.com')
+    admin = await createAccount('admin-actor@example.com')
+    await bindings.DB.prepare(
+      'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, null)',
+    )
+      .bind(admin.id, NOW)
+      .run()
     visibleLapId = await publishedLap(owner.token, {}, true)
   })
 
@@ -301,5 +358,419 @@ describe('moderation enforcement and audit emission', () => {
       type: 'flagged',
     })
     expect(JSON.parse(flaggedRow?.detail ?? 'null')).toEqual({ reason: 'timer_mismatch' })
+  })
+
+  describe('admin moderation mutations', () => {
+    beforeEach(async () => {
+      await bindings.DB.prepare('delete from account_admin').run()
+      await bindings.DB.prepare(
+        'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, null)',
+      )
+        .bind(admin.id, NOW)
+        .run()
+      await bindings.DB.prepare('delete from account_suspension').run()
+    })
+
+    it('hides admin mutations from non-admins and signed-out callers', async () => {
+      const nonAdmin = await post(
+        `/v1/admin/laps/${visibleLapId}/take-down`,
+        { reason: 'probe' },
+        viewer.token,
+      )
+      expect(nonAdmin.status).toBe(404)
+      expect(((await nonAdmin.json()) as { code: string }).code).toBe('not_found')
+
+      const signedOut = await post(`/v1/admin/laps/${visibleLapId}/take-down`, { reason: 'probe' })
+      expect(signedOut.status).toBe(401)
+      expect(((await signedOut.json()) as { code: string }).code).toBe('unauthorized')
+      expect(await lapState(visibleLapId)).toBe('published')
+    })
+
+    it('takes down and restores a published lap, hiding it and keeping bytes', async () => {
+      const id = await publishedLap(owner.token, {}, true)
+      const before = (await (await call('/v1/community/laps', {}, viewer.token)).json()) as {
+        laps: Array<{ id: string }>
+      }
+      expect(before.laps.map((lap) => lap.id)).toContain(id)
+
+      await expectOk(
+        await post(`/v1/admin/laps/${id}/take-down`, { reason: '  timer mismatch  ' }, admin.token),
+      )
+      expect(await lapState(id)).toBe('taken_down')
+
+      const hiddenBoard = (await (await call('/v1/community/laps', {}, viewer.token)).json()) as {
+        laps: Array<{ id: string }>
+      }
+      expect(hiddenBoard.laps.map((lap) => lap.id)).not.toContain(id)
+
+      for (const token of [viewer.token, owner.token]) {
+        for (const path of [`/v1/laps/${id}`, `/v1/laps/${id}/telemetry`, `/v1/laps/${id}/clip`]) {
+          const response = await call(path, {}, token)
+          expect(response.status).toBe(404)
+          expect(((await response.json()) as { code: string }).code).toBe('not_found')
+        }
+      }
+
+      const publish = await post(`/v1/laps/${id}/publish`, {}, owner.token)
+      expect(publish.status).toBe(409)
+      expect(await publish.json()).toMatchObject({ code: 'conflict', current: 'taken_down' })
+
+      const clip = await post(`/v1/laps/${id}/clip`, { bytes: clipBytes().byteLength }, owner.token)
+      expect(clip.status).toBe(409)
+      expect(await clip.json()).toMatchObject({ code: 'conflict', current: 'taken_down' })
+
+      const takenDownRow = await auditRow(id, 'taken_down')
+      expect(takenDownRow).toMatchObject({
+        lap_id: id,
+        account_id: owner.id,
+        actor_account_id: admin.id,
+        type: 'taken_down',
+      })
+      expect(JSON.parse(takenDownRow?.detail ?? 'null')).toEqual({ reason: 'timer mismatch' })
+
+      await expectOk(await post(`/v1/admin/laps/${id}/restore`, { note: '  reviewed  ' }, admin.token))
+      expect(await lapState(id)).toBe('published')
+      expect((await call(`/v1/laps/${id}`, {}, owner.token)).status).toBe(200)
+      expect((await call(`/v1/laps/${id}`, {}, viewer.token)).status).toBe(200)
+      expect((await call(`/v1/laps/${id}/telemetry`, {}, viewer.token)).status).toBe(200)
+      expect((await call(`/v1/laps/${id}/clip`, {}, viewer.token)).status).toBe(200)
+
+      const restoredRow = await auditRow(id, 'restored')
+      expect(restoredRow).toMatchObject({
+        lap_id: id,
+        account_id: owner.id,
+        actor_account_id: admin.id,
+        type: 'restored',
+      })
+      expect(JSON.parse(restoredRow?.detail ?? 'null')).toEqual({ note: 'reviewed' })
+    })
+
+    it('lets an owner unpublish a taken-down lap', async () => {
+      const id = await publishedLap(owner.token, {}, true)
+      await expectOk(await post(`/v1/admin/laps/${id}/take-down`, { reason: 'hide' }, admin.token))
+
+      const deleted = await call(`/v1/laps/${id}`, { method: 'DELETE' }, owner.token)
+      expect(deleted.status).toBe(204)
+      expect(await lapState(id)).toBe('deleted')
+
+      const unpublishedRow = await auditRow(id, 'unpublished')
+      expect(unpublishedRow).toMatchObject({
+        lap_id: id,
+        account_id: owner.id,
+        actor_account_id: owner.id,
+        type: 'unpublished',
+        detail: null,
+      })
+    })
+
+    it('refuses takedown for missing or non-published laps', async () => {
+      const missing = await post('/v1/admin/laps/lap-missing/take-down', { reason: 'missing' }, admin.token)
+      expect(missing.status).toBe(404)
+      expect(((await missing.json()) as { code: string }).code).toBe('not_found')
+
+      const missingRestore = await post('/v1/admin/laps/lap-missing/restore', {}, admin.token)
+      expect(missingRestore.status).toBe(404)
+      expect(((await missingRestore.json()) as { code: string }).code).toBe('not_found')
+
+      const draftId = await createLap(owner.token)
+      const draft = await post(`/v1/admin/laps/${draftId}/take-down`, { reason: 'draft' }, admin.token)
+      expect(draft.status).toBe(409)
+      expect(await draft.json()).toMatchObject({ code: 'conflict', current: 'draft' })
+
+      const storedId = await createLap(owner.token)
+      expect((await uploadTelemetry(storedId, owner.token)).status).toBe(200)
+      const stored = await post(`/v1/admin/laps/${storedId}/take-down`, { reason: 'stored' }, admin.token)
+      expect(stored.status).toBe(409)
+      expect(await stored.json()).toMatchObject({ code: 'conflict', current: 'stored' })
+
+      const publishedId = await publishedLap(owner.token)
+      await expectOk(await post(`/v1/admin/laps/${publishedId}/take-down`, { reason: 'first' }, admin.token))
+      const second = await post(`/v1/admin/laps/${publishedId}/take-down`, { reason: 'second' }, admin.token)
+      expect(second.status).toBe(409)
+      expect(await second.json()).toMatchObject({ code: 'conflict', current: 'taken_down' })
+
+      const deletedId = await publishedLap(owner.token)
+      expect((await call(`/v1/laps/${deletedId}`, { method: 'DELETE' }, owner.token)).status).toBe(204)
+      const deleted = await post(`/v1/admin/laps/${deletedId}/take-down`, { reason: 'deleted' }, admin.token)
+      expect(deleted.status).toBe(409)
+      expect(await deleted.json()).toMatchObject({ code: 'conflict', current: 'deleted' })
+    })
+
+    it('validates moderation reasons and notes', async () => {
+      const blank = await post(`/v1/admin/laps/${visibleLapId}/take-down`, { reason: '   ' }, admin.token)
+      expect(blank.status).toBe(400)
+      const blankBody = (await blank.json()) as { code: string; fields: Array<{ field: string; code: string }> }
+      expect(blankBody.code).toBe('invalid_request')
+      expect(blankBody.fields).toContainEqual({ field: 'reason', code: 'required' })
+
+      const missing = await post(`/v1/admin/laps/${visibleLapId}/take-down`, {}, admin.token)
+      expect(missing.status).toBe(400)
+      const missingBody = (await missing.json()) as { code: string; fields: Array<{ field: string }> }
+      expect(missingBody.code).toBe('invalid_request')
+      expect(missingBody.fields.some((issue) => issue.field === 'reason')).toBe(true)
+
+      const long = await post(
+        `/v1/admin/laps/${visibleLapId}/take-down`,
+        { reason: 'x'.repeat(501) },
+        admin.token,
+      )
+      expect(long.status).toBe(400)
+      const longBody = (await long.json()) as { code: string; fields: Array<{ field: string; code: string }> }
+      expect(longBody.code).toBe('invalid_request')
+      expect(longBody.fields).toContainEqual({ field: 'reason', code: 'too_long' })
+
+      const id = await publishedLap(owner.token)
+      await expectOk(
+        await post(`/v1/admin/laps/${id}/take-down`, { reason: ` ${'x'.repeat(500)} ` }, admin.token),
+      )
+
+      const longNote = await post(
+        `/v1/admin/laps/${id}/restore`,
+        { note: 'n'.repeat(501) },
+        admin.token,
+      )
+      expect(longNote.status).toBe(400)
+      const longNoteBody = (await longNote.json()) as {
+        code: string
+        fields: Array<{ field: string; code: string }>
+      }
+      expect(longNoteBody.code).toBe('invalid_request')
+      expect(longNoteBody.fields).toContainEqual({ field: 'note', code: 'too_long' })
+
+      const blankSuspend = await post(
+        `/v1/admin/accounts/${viewer.id}/suspend`,
+        { reason: ' ' },
+        admin.token,
+      )
+      expect(blankSuspend.status).toBe(400)
+      const blankSuspendBody = (await blankSuspend.json()) as { code: string }
+      expect(blankSuspendBody.code).toBe('invalid_request')
+
+      const longSuspend = await post(
+        `/v1/admin/accounts/${viewer.id}/suspend`,
+        { reason: 'r'.repeat(501) },
+        admin.token,
+      )
+      expect(longSuspend.status).toBe(400)
+
+      const longUnsuspend = await post(
+        `/v1/admin/accounts/${viewer.id}/unsuspend`,
+        { note: 'n'.repeat(501) },
+        admin.token,
+      )
+      expect(longUnsuspend.status).toBe(400)
+    })
+
+    it('suspends an account, revoking its sessions and hiding its laps until unsuspended', async () => {
+      const target = await createAccount('suspend-target@example.com')
+      const id = await publishedLap(target.token, {}, true)
+      const beforeBoard = (await (await call('/v1/community/laps', {}, viewer.token)).json()) as {
+        laps: Array<{ id: string }>
+      }
+      expect(beforeBoard.laps.map((lap) => lap.id)).toContain(id)
+      expect(await sessionCount(target.id)).toBeGreaterThan(0)
+
+      await expectOk(
+        await post(
+          `/v1/admin/accounts/${target.id}/suspend`,
+          { reason: '  pace cheating  ' },
+          admin.token,
+        ),
+      )
+
+      const suspension = await bindings.DB.prepare(
+        'select reason, suspended_by, suspended_at from account_suspension where account_id = ?',
+      )
+        .bind(target.id)
+        .first<{ reason: string; suspended_by: string | null; suspended_at: string }>()
+      expect(suspension).toMatchObject({ reason: 'pace cheating', suspended_by: admin.id })
+      expect(suspension?.suspended_at).toEqual(expect.any(String))
+      expect(await sessionCount(target.id)).toBe(0)
+
+      const targetMe = await call('/v1/me', {}, target.token)
+      expect([401, 403]).toContain(targetMe.status)
+      const targetMeBody = (await targetMe.json()) as { code: string }
+      expect(targetMeBody.code).toBe(targetMe.status === 403 ? 'account_suspended' : 'unauthorized')
+
+      const hiddenBoard = (await (await call('/v1/community/laps', {}, viewer.token)).json()) as {
+        laps: Array<{ id: string }>
+      }
+      expect(hiddenBoard.laps.map((lap) => lap.id)).not.toContain(id)
+      for (const path of [`/v1/laps/${id}`, `/v1/laps/${id}/telemetry`, `/v1/laps/${id}/clip`]) {
+        const response = await call(path, {}, viewer.token)
+        expect(response.status).toBe(404)
+        expect(((await response.json()) as { code: string }).code).toBe('not_found')
+      }
+
+      await expectOk(
+        await post(`/v1/admin/accounts/${target.id}/unsuspend`, { note: '  appeal ok  ' }, admin.token),
+      )
+      expect(
+        await bindings.DB.prepare('select 1 as found from account_suspension where account_id = ?')
+          .bind(target.id)
+          .first(),
+      ).toBeNull()
+
+      const restoredBoard = (await (await call('/v1/community/laps', {}, viewer.token)).json()) as {
+        laps: Array<{ id: string }>
+      }
+      expect(restoredBoard.laps.map((lap) => lap.id)).toContain(id)
+      expect((await call(`/v1/laps/${id}`, {}, viewer.token)).status).toBe(200)
+
+      const oldToken = await call('/v1/me', {}, target.token)
+      expect([401, 403]).toContain(oldToken.status)
+      await oldToken.json()
+
+      const suspendedRows = await auditRowsForAccount(target.id, 'suspended')
+      expect(suspendedRows).toHaveLength(1)
+      expect(suspendedRows[0]).toMatchObject({
+        lap_id: null,
+        account_id: target.id,
+        actor_account_id: admin.id,
+        type: 'suspended',
+      })
+      expect(JSON.parse(suspendedRows[0]?.detail ?? 'null')).toEqual({ reason: 'pace cheating' })
+
+      const unsuspendedRows = await auditRowsForAccount(target.id, 'unsuspended')
+      expect(unsuspendedRows).toHaveLength(1)
+      expect(unsuspendedRows[0]).toMatchObject({
+        lap_id: null,
+        account_id: target.id,
+        actor_account_id: admin.id,
+        type: 'unsuspended',
+      })
+      expect(JSON.parse(unsuspendedRows[0]?.detail ?? 'null')).toEqual({ note: 'appeal ok' })
+    })
+
+    it('treats repeated suspend and unsuspend as idempotent without duplicate audit rows', async () => {
+      const target = await createAccount('idempotent-target@example.com')
+      await expectOk(
+        await post(`/v1/admin/accounts/${target.id}/suspend`, { reason: 'first' }, admin.token),
+      )
+      await expectOk(
+        await post(`/v1/admin/accounts/${target.id}/suspend`, { reason: 'second' }, admin.token),
+      )
+      expect(await auditRowsForAccount(target.id, 'suspended')).toHaveLength(1)
+      const suspension = await bindings.DB.prepare(
+        'select reason from account_suspension where account_id = ?',
+      )
+        .bind(target.id)
+        .first<{ reason: string }>()
+      expect(suspension?.reason).toBe('first')
+
+      await expectOk(await post(`/v1/admin/accounts/${target.id}/unsuspend`, { note: '' }, admin.token))
+      await expectOk(
+        await post(`/v1/admin/accounts/${target.id}/unsuspend`, { note: 'again' }, admin.token),
+      )
+      const unsuspendedRows = await auditRowsForAccount(target.id, 'unsuspended')
+      expect(unsuspendedRows).toHaveLength(1)
+      expect(JSON.parse(unsuspendedRows[0]?.detail ?? 'null')).toBeNull()
+
+      const neverSuspended = await createAccount('never-suspended@example.com')
+      await expectOk(await post(`/v1/admin/accounts/${neverSuspended.id}/unsuspend`, {}, admin.token))
+      expect(await auditRowsForAccount(neverSuspended.id, 'unsuspended')).toHaveLength(0)
+    })
+
+    it('refuses self suspension and unknown accounts', async () => {
+      const self = await post(`/v1/admin/accounts/${admin.id}/suspend`, { reason: 'no' }, admin.token)
+      expect(self.status).toBe(409)
+      expect(((await self.json()) as { code: string }).code).toBe('cannot_suspend_self')
+      expect(
+        await bindings.DB.prepare('select 1 as found from account_suspension where account_id = ?')
+          .bind(admin.id)
+          .first(),
+      ).toBeNull()
+      expect(await auditRowsForAccount(admin.id, 'suspended')).toHaveLength(0)
+
+      const missing = await post('/v1/admin/accounts/account-missing/suspend', { reason: 'missing' }, admin.token)
+      expect(missing.status).toBe(404)
+      expect(((await missing.json()) as { code: string }).code).toBe('not_found')
+
+      const missingUnsuspend = await post('/v1/admin/accounts/account-missing/unsuspend', {}, admin.token)
+      expect(missingUnsuspend.status).toBe(404)
+      expect(((await missingUnsuspend.json()) as { code: string }).code).toBe('not_found')
+    })
+
+    it('grants admin by normalized email once and audits only new grants', async () => {
+      const grantee = await createAccount('grant-target@example.com')
+      await expectOk(
+        await post('/v1/admin/admins', { email: '  GRANT-TARGET@example.com ' }, admin.token),
+      )
+      expect(await isAdmin(grantee.id)).toBe(true)
+      const firstRows = await auditRowsForAccount(grantee.id, 'admin_granted')
+      expect(firstRows).toHaveLength(1)
+      expect(firstRows[0]).toMatchObject({
+        lap_id: null,
+        account_id: grantee.id,
+        actor_account_id: admin.id,
+        type: 'admin_granted',
+        detail: null,
+      })
+
+      await expectOk(await post('/v1/admin/admins', { email: 'grant-target@example.com' }, admin.token))
+      expect(await auditRowsForAccount(grantee.id, 'admin_granted')).toHaveLength(1)
+
+      const missing = await post('/v1/admin/admins', { email: 'nobody@example.com' }, admin.token)
+      expect(missing.status).toBe(404)
+      expect(((await missing.json()) as { code: string }).code).toBe('not_found')
+
+      const suspended = await createAccount('grant-suspended@example.com')
+      await suspendAccount(suspended.id, 'test suspension')
+      await expectOk(await post('/v1/admin/admins', { email: suspended.email.toUpperCase() }, admin.token))
+      expect(await isAdmin(suspended.id)).toBe(true)
+    })
+
+    it('refuses revoking the last active admin or a non-admin', async () => {
+      const last = await call(`/v1/admin/admins/${admin.id}`, { method: 'DELETE' }, admin.token)
+      expect(last.status).toBe(409)
+      expect(((await last.json()) as { code: string }).code).toBe('last_admin')
+      expect(await isAdmin(admin.id)).toBe(true)
+
+      const nonAdmin = await call(`/v1/admin/admins/${viewer.id}`, { method: 'DELETE' }, admin.token)
+      expect(nonAdmin.status).toBe(404)
+      expect(((await nonAdmin.json()) as { code: string }).code).toBe('not_found')
+
+      const unknown = await call('/v1/admin/admins/account-missing', { method: 'DELETE' }, admin.token)
+      expect(unknown.status).toBe(404)
+      expect(((await unknown.json()) as { code: string }).code).toBe('not_found')
+      expect(await auditRowsForAccount(admin.id, 'admin_revoked')).toHaveLength(0)
+    })
+
+    it('revokes an admin when another active admin remains and treats suspended admins as inactive', async () => {
+      const second = await createAccount('second-admin@example.com')
+      await expectOk(await post('/v1/admin/admins', { email: second.email }, admin.token))
+      const suspendedAdmin = await createAccount('suspended-admin@example.com')
+      await expectOk(await post('/v1/admin/admins', { email: suspendedAdmin.email }, admin.token))
+      await expectOk(
+        await post(
+          `/v1/admin/accounts/${suspendedAdmin.id}/suspend`,
+          { reason: 'inactive' },
+          admin.token,
+        ),
+      )
+
+      const revoked = await call(`/v1/admin/admins/${admin.id}`, { method: 'DELETE' }, admin.token)
+      expect(revoked.status).toBe(204)
+      expect(revoked.headers.get('cache-control')).toBe('no-store')
+      expect(await revoked.text()).toBe('')
+      expect(await isAdmin(admin.id)).toBe(false)
+      const revokedRows = await auditRowsForAccount(admin.id, 'admin_revoked')
+      expect(revokedRows).toHaveLength(1)
+      expect(revokedRows[0]).toMatchObject({
+        lap_id: null,
+        account_id: admin.id,
+        actor_account_id: admin.id,
+        type: 'admin_revoked',
+        detail: null,
+      })
+
+      const probed = await call(`/v1/admin/admins/${second.id}`, { method: 'DELETE' }, admin.token)
+      expect(probed.status).toBe(404)
+      expect(((await probed.json()) as { code: string }).code).toBe('not_found')
+
+      const last = await call(`/v1/admin/admins/${second.id}`, { method: 'DELETE' }, second.token)
+      expect(last.status).toBe(409)
+      expect(((await last.json()) as { code: string }).code).toBe('last_admin')
+    })
   })
 })
