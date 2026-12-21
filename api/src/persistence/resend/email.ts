@@ -38,7 +38,7 @@ export function createOtpSender(delivery: OtpDelivery): (message: OtpMessage) =>
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        from: delivery.from,
+        from: `LapCraft <${delivery.from}>`,
         to: email,
         ...renderOtpEmail(otp),
       }),
