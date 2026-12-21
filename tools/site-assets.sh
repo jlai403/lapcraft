@@ -49,19 +49,18 @@ if [ "$CHECK" -eq 0 ]; then
   HOWTO="$ASSETS/how-to"
   mkdir -p "$HOWTO"
 
-  for name in sync-result; do
-    out="$HOWTO/$name.png"
-    if [ "$FORCE" -eq 1 ] || [ ! -f "$out" ] || [ "$STILLS/$name.png" -nt "$out" ]; then
-      if [ -f "$STILLS/$name.png" ]; then
-        echo "how-to/$name.png"
-        # policy_control no longer hides the status bar on Android 17; crop the 120 px bar out of the asset.
-        ffmpeg -y -hide_banner -loglevel error -i "$STILLS/$name.png" -frames:v 1 \
-          -vf "crop=iw:ih-120:0:120,scale=864:-2" "$out"
-      else
-        echo "missing $STILLS/$name.png (run tools/demo/capture.sh --stills sync --lap '<time>')" >&2
-      fi
+  name=sync-result
+  out="$HOWTO/$name.png"
+  if [ "$FORCE" -eq 1 ] || [ ! -f "$out" ] || [ "$STILLS/$name.png" -nt "$out" ]; then
+    if [ -f "$STILLS/$name.png" ]; then
+      echo "how-to/$name.png"
+      # policy_control no longer hides the status bar on Android 17; crop the 120 px bar out of the asset.
+      ffmpeg -y -hide_banner -loglevel error -i "$STILLS/$name.png" -frames:v 1 \
+        -vf "crop=iw:ih-120:0:120,scale=864:-2" "$out"
+    else
+      echo "missing $STILLS/$name.png (run tools/demo/capture.sh --stills sync --lap '<time>')" >&2
     fi
-  done
+  fi
 
   anim="$MEDIA/sync.gif"
   if [ -f "$SYNC_TAKE" ]; then
@@ -143,9 +142,7 @@ fi
 if [ "$CHECK" -eq 1 ]; then
   echo "Checking asset budgets..."
   fail=0
-  for f in scrub-portrait.mp4; do
-    s=$(sz "$MEDIA/$f"); echo "  $f: $s bytes (max 3145728)"; [ "$s" -le 3145728 ] || fail=1
-  done
+  s=$(sz "$MEDIA/scrub-portrait.mp4"); echo "  scrub-portrait.mp4: $s bytes (max 3145728)"; [ "$s" -le 3145728 ] || fail=1
   for f in "$ASSETS"/*.png; do
     s=$(sz "$f"); echo "  $(basename "$f"): $s bytes (max 800000)"; [ "$s" -le 800000 ] || fail=1
   done

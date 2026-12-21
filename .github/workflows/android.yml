@@ -47,7 +47,7 @@ jobs:
           for f in $(find tools -name '*.sh' -type f); do
             bash -n "$f"
           done
-          shellcheck --exclude=SC1087,SC2086 tools/**/*.sh
+          find tools -name '*.sh' -type f -print0 | xargs -0 shellcheck --exclude=SC1087,SC2086
       - name: Check Python scripts
         run: python3 -m py_compile tools/demo/demo.py
 
@@ -85,7 +85,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
 
       - name: Unit and Compose UI tests
-        run: ./gradlew :core:test :app:testDebugUnitTest --stacktrace
+        run: ./gradlew :core:test :community:test :app:testDebugUnitTest --stacktrace
 
       - name: Upload test reports
         if: failure()
