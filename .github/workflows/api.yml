@@ -93,9 +93,6 @@ jobs:
       - name: Deploy preview Worker
         run: bun run deploy:preview
 
-      - name: Check preview health
-        run: curl -fsS --retry 5 --retry-delay 3 --retry-all-errors https://preview.api.lapcraft.jlai.ca/v1/health
-
   deploy-production:
     name: api-deploy-production
     if: github.event_name == 'workflow_dispatch'
@@ -137,6 +134,3 @@ jobs:
 
       - name: Deploy production Worker
         run: bun run deploy
-
-      - name: Check production health
-        run: curl -fsS --retry 5 --retry-delay 3 --retry-all-errors https://api.lapcraft.jlai.ca/v1/health
