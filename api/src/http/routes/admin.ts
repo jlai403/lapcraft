@@ -1,9 +1,31 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono'
+import {
+  getAdminAccount,
+  getAdminLap,
+  getAdminLapClip,
+  getAdminLapTelemetry,
+  getAdminOverview,
+  listAdminRows,
+  searchAdminAccounts,
+  searchAdminAudit,
+  searchAdminLaps,
+} from '../../application/admin-queries'
 import { grantAdmin, revokeAdmin } from '../../application/manage-admins'
 import { suspendAccount, unsuspendAccount } from '../../application/moderate-account'
 import { restoreLap, takeDownLap } from '../../application/moderate-lap'
+import { isLapId } from '../../domain/community/values'
 import { accountId, type AccountId } from '../../domain/core/account'
 import type { AdminRepository } from '../../domain/moderation/ports'
+import {
+  adminAccountDetailDto,
+  adminAccountSummaryDto,
+  adminCursorDto,
+  adminLapDetailDto,
+  adminLapSummaryDto,
+  adminOverviewDto,
+  adminRowDto,
+  auditEntryDto,
+} from '../admin-dto'
 import type { AppEnv } from '../context'
 import { problem } from '../problem'
 import { fieldIssues, grantAdminSchema, noteSchema, takeDownSchema } from '../schemas'
@@ -47,6 +69,110 @@ function noContent(c: Context<AppEnv>) {
 
 export function adminRoutes(): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
+
+  app.get('/overview', async (c) => {
+    const overview = await getAdminOverview(c.get('services'))
+    c.header('Cache-Control', 'no-store')
+    return c.json(adminOverviewDto(overview))
+  })
+
+  app.get('/laps', async (c) => {
+    const result = await searchAdminLaps(c.get('services'), {
+      q: c.req.query('q'),
+      state: c.req.query('state'),
+      cursor: c.req.query('cursor'),
+      limit: c.req.query('limit'),
+    })
+    if (!result.ok) return problem(result.error)
+    c.header('Cache-Control', 'no-store')
+    return c.json({
+      laps: result.value.laps.map(adminLapSummaryDto),
+      next: adminCursorDto(result.value.next),
+    })
+  })
+
+  app.get('/laps/:id/telemetry', async (c) => {
+    const id = c.req.param('id')
+    if (!isLapId(id)) return problem({ code: 'not_found' })
+    const result = await getAdminLapTelemetry(c.get('services'), id)
+    if (!result.ok) return problem(result.error)
+    return new Response(result.value.bytes, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        ETag: `"${result.value.sha256}"`,
+      },
+    })
+  })
+
+  app.get('/laps/:id/clip', async (c) => {
+    const id = c.req.param('id')
+    if (!isLapId(id)) return problem({ code: 'not_found' })
+    const result = await getAdminLapClip(c.get('services'), id)
+    if (!result.ok) return problem(result.error)
+    return new Response(result.value.body, {
+      headers: {
+        'Content-Type': 'video/mp4',
+        'Content-Length': String(result.value.bytes),
+        'Cache-Control': 'no-store',
+      },
+    })
+  })
+
+  app.get('/laps/:id', async (c) => {
+    const id = c.req.param('id')
+    if (!isLapId(id)) return problem({ code: 'not_found' })
+    const result = await getAdminLap(c.get('services'), id)
+    if (!result.ok) return problem(result.error)
+    c.header('Cache-Control', 'no-store')
+    return c.json(adminLapDetailDto(result.value))
+  })
+
+  app.get('/accounts', async (c) => {
+    const result = await searchAdminAccounts(c.get('services'), {
+      q: c.req.query('q'),
+      cursor: c.req.query('cursor'),
+      limit: c.req.query('limit'),
+    })
+    if (!result.ok) return problem(result.error)
+    c.header('Cache-Control', 'no-store')
+    return c.json({
+      accounts: result.value.accounts.map(adminAccountSummaryDto),
+      next: adminCursorDto(result.value.next),
+    })
+  })
+
+  app.get('/accounts/:id', async (c) => {
+    const id = accountId(c.req.param('id'))
+    if (id === null) return problem({ code: 'not_found' })
+    const result = await getAdminAccount(c.get('services'), id)
+    if (!result.ok) return problem(result.error)
+    c.header('Cache-Control', 'no-store')
+    return c.json(adminAccountDetailDto(result.value))
+  })
+
+  app.get('/admins', async (c) => {
+    const rows = await listAdminRows(c.get('services'))
+    c.header('Cache-Control', 'no-store')
+    return c.json({ admins: rows.map(adminRowDto) })
+  })
+
+  app.get('/audit', async (c) => {
+    const result = await searchAdminAudit(c.get('services'), {
+      type: c.req.query('type'),
+      actor: c.req.query('actor'),
+      account: c.req.query('account'),
+      lap: c.req.query('lap'),
+      cursor: c.req.query('cursor'),
+      limit: c.req.query('limit'),
+    })
+    if (!result.ok) return problem(result.error)
+    c.header('Cache-Control', 'no-store')
+    return c.json({
+      entries: result.value.entries.map(auditEntryDto),
+      next: adminCursorDto(result.value.next),
+    })
+  })
 
   app.post('/laps/:id/take-down', async (c) => {
     const adminId = accountOf(c)

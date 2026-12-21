@@ -2,6 +2,7 @@ import type { RequestServices } from '../application/ports'
 import { DEFAULT_POLICY } from '../config/limits'
 import type { Env } from '../config/env'
 import { d1AccountRepository } from '../persistence/d1/account-repository'
+import { d1AdminQueries } from '../persistence/d1/admin-queries'
 import { d1AdminRepository, d1AuditLog } from '../persistence/d1/admin-repository'
 import { d1CommunityQuery } from '../persistence/d1/community-query'
 import { d1LapRepository } from '../persistence/d1/lap-repository'
@@ -16,6 +17,7 @@ export function createRequestServices(bindings: Env['Bindings']): RequestService
     objectStore: r2ObjectStore(bindings.OBJECTS),
     clipStore: r2ClipStore(bindings.OBJECTS),
     adminRepository: d1AdminRepository(bindings.DB),
+    adminQueries: d1AdminQueries(bindings.DB),
     auditLog: d1AuditLog(bindings.DB),
     clock: { nowMs: () => Date.now() },
     idGenerator: { newId: () => crypto.randomUUID() },

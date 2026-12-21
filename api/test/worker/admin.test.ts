@@ -774,3 +774,1052 @@ describe('moderation enforcement and audit emission', () => {
     })
   })
 })
+
+describe('admin read queries and endpoints', () => {
+  const fixtureBytes = lapBytes()
+  const fixtureClip = clipBytes()
+
+  let ownerAccount: Account
+  let otherAccount: Account
+  let adminAccount: Account
+  let secondAdminAccount: Account
+  let lapPublished = ''
+  let lapTakenDown = ''
+  let lapDeleted = ''
+  let lapFlagged = ''
+  let lapOther = ''
+  let lapDraft = ''
+  let flaggedCheckDetail = ''
+  let storedTelemetryBytes = 0
+
+  type SeededAudit = {
+    id: string
+    type: string
+    at: string
+    lapId: string | null
+    accountId: string | null
+    actorAccountId: string | null
+    detail: string | null
+  }
+
+  let auditFixtures: SeededAudit[] = []
+
+  async function seedAccount(input: {
+    id: string
+    email: string
+    psn: string
+    createdAt: string
+    sessions: string[]
+  }): Promise<Account> {
+    const token = `token-${crypto.randomUUID()}`
+    const statements = [
+      bindings.DB.prepare(
+        'insert into user (id, name, email, emailVerified, createdAt, updatedAt) values (?, ?, ?, 1, ?, ?)',
+      ).bind(input.id, input.id, input.email, input.createdAt, input.createdAt),
+      ...input.sessions.map((createdAt, index) =>
+        bindings.DB.prepare(
+          'insert into session (id, expiresAt, token, createdAt, updatedAt, userId) values (?, ?, ?, ?, ?, ?)',
+        ).bind(
+          `${input.id}-session-${index}`,
+          '2030-01-01T00:00:00.000Z',
+          index === 0 ? token : `${token}-${index}`,
+          createdAt,
+          createdAt,
+          input.id,
+        ),
+      ),
+      bindings.DB.prepare(
+        'insert into account_profile (user_id, psn, psn_key, updated_at) values (?, ?, ?, ?)',
+      ).bind(input.id, input.psn, input.psn.toLowerCase(), input.createdAt),
+    ]
+    await bindings.DB.batch(statements)
+    return { id: input.id, email: input.email, token }
+  }
+
+  async function adminGet(path: string): Promise<Response> {
+    return call(path, {}, adminAccount.token)
+  }
+
+  async function adminJson<T>(path: string): Promise<T> {
+    const response = await adminGet(path)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    return (await response.json()) as T
+  }
+
+  async function sha256Hex(bytes: Uint8Array): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  }
+
+  function sortedAuditFor(filter: (row: SeededAudit) => boolean = () => true): SeededAudit[] {
+    return auditFixtures
+      .filter(filter)
+      .sort((left, right) => right.at.localeCompare(left.at) || right.id.localeCompare(left.id))
+  }
+
+  function sortedLapIds(rows: Array<{ id: string; createdAt: string }>): string[] {
+    return rows
+      .slice()
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id))
+      .map((row) => row.id)
+  }
+
+  beforeAll(async () => {
+    await bindings.DB.batch([
+      bindings.DB.prepare('delete from audit_log'),
+      bindings.DB.prepare('delete from fetches'),
+      bindings.DB.prepare('delete from account_suspension'),
+      bindings.DB.prepare('delete from account_admin'),
+      bindings.DB.prepare('delete from account_profile'),
+      bindings.DB.prepare('delete from account_setting'),
+      bindings.DB.prepare('delete from session'),
+      bindings.DB.prepare('delete from laps'),
+      bindings.DB.prepare('delete from user'),
+    ])
+
+    ownerAccount = await seedAccount({
+      id: 'account-owner',
+      email: 'Owner@Example.com',
+      psn: 'Speedy_One',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      sessions: ['2026-12-01T00:00:00.000Z', '2026-12-20T10:00:00.000Z'],
+    })
+    otherAccount = await seedAccount({
+      id: 'account-other',
+      email: 'Other@Example.com',
+      psn: 'Other_Racer',
+      createdAt: '2026-12-02T00:00:00.000Z',
+      sessions: ['2026-12-02T00:00:00.000Z'],
+    })
+    adminAccount = await seedAccount({
+      id: 'account-admin',
+      email: 'admin-read@example.com',
+      psn: 'Admin_PSN',
+      createdAt: '2026-12-03T00:00:00.000Z',
+      sessions: ['2026-12-03T00:00:00.000Z'],
+    })
+    secondAdminAccount = await seedAccount({
+      id: 'account-second-admin',
+      email: 'second-admin@example.com',
+      psn: 'Second_Admin_PSN',
+      createdAt: '2026-12-04T00:00:00.000Z',
+      sessions: ['2026-12-04T00:00:00.000Z'],
+    })
+
+    await bindings.DB.batch([
+      bindings.DB.prepare(
+        'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, ?)',
+      ).bind(adminAccount.id, '2026-12-05T00:00:00.000Z', null),
+      bindings.DB.prepare(
+        'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, ?)',
+      ).bind(secondAdminAccount.id, '2026-12-06T00:00:00.000Z', adminAccount.id),
+    ])
+
+    lapPublished = await publishedLap(
+      ownerAccount.token,
+      {
+        driverPsnId: 'Grid_Racer',
+        trackId: 'suzuka',
+        trackLabel: 'Suzuka Circuit',
+        carName: 'Dallara SF23',
+      },
+      true,
+    )
+    lapTakenDown = await publishedLap(
+      ownerAccount.token,
+      {
+        driverPsnId: 'GridXRacer',
+        trackId: 'suzuka',
+        trackLabel: 'Suzuka Circuit',
+        carName: 'Dallara SF23',
+      },
+      true,
+    )
+    await expectOk(
+      await post(`/v1/admin/laps/${lapTakenDown}/take-down`, { reason: 'timer mismatch' }, adminAccount.token),
+    )
+    lapDeleted = await publishedLap(ownerAccount.token, {
+      driverPsnId: 'Deleted_Racer',
+      trackId: 'suzuka',
+      trackLabel: 'Suzuka Circuit',
+      carName: 'Dallara SF23',
+    })
+    expect((await call(`/v1/laps/${lapDeleted}`, { method: 'DELETE' }, ownerAccount.token)).status).toBe(204)
+
+    lapFlagged = await createLap(ownerAccount.token, {
+      driverPsnId: 'Flag_Racer',
+      trackId: 'suzuka',
+      trackLabel: 'Suzuka Circuit',
+      carName: 'Dallara SF23',
+      lapTimeMs: 120_000,
+    })
+    const flaggedUpload = await uploadTelemetry(lapFlagged, ownerAccount.token)
+    expect(flaggedUpload.status).toBe(200)
+    const flaggedBody = (await flaggedUpload.json()) as {
+      check: { status: string; reason?: string; detail?: string }
+    }
+    flaggedCheckDetail = flaggedBody.check.detail ?? ''
+
+    lapOther = await publishedLap(otherAccount.token, {
+      driverPsnId: 'Other_Driver',
+      trackId: 'monza',
+      trackLabel: 'Monza',
+      carName: 'Ferrari 296',
+    })
+    lapDraft = await createLap(ownerAccount.token, {
+      driverPsnId: 'literal_driver',
+      trackId: 'track%one',
+      trackLabel: 'Percent Track',
+      carName: 'Test Car',
+    })
+
+    const telemetryRow = await bindings.DB.prepare('select telemetry_bytes from laps where id = ?')
+      .bind(lapPublished)
+      .first<{ telemetry_bytes: number }>()
+    storedTelemetryBytes = telemetryRow?.telemetry_bytes ?? 0
+
+    const lapTimes: Array<[string, string]> = [
+      [lapPublished, '2026-12-11T00:00:00.000Z'],
+      [lapTakenDown, '2026-12-12T00:00:00.000Z'],
+      [lapDeleted, '2026-12-13T00:00:00.000Z'],
+      [lapOther, '2026-12-14T00:00:00.000Z'],
+      [lapFlagged, '2026-12-15T00:00:00.000Z'],
+      [lapDraft, '2026-12-15T00:00:00.000Z'],
+    ]
+    await bindings.DB.batch(
+      lapTimes.map(([id, createdAt]) =>
+        bindings.DB.prepare('update laps set created_at = ? where id = ?').bind(createdAt, id),
+      ),
+    )
+
+    await bindings.DB.batch([
+      bindings.DB.prepare(
+        `insert into account_suspension (account_id, reason, suspended_at, suspended_by)
+         values (?, ?, ?, ?)`,
+      ).bind(otherAccount.id, 'pace cheating', '2026-12-10T00:00:00.000Z', adminAccount.id),
+      bindings.DB.prepare(
+        `insert into account_suspension (account_id, reason, suspended_at, suspended_by)
+         values (?, ?, ?, ?)`,
+      ).bind(secondAdminAccount.id, 'admin break', '2026-12-11T00:00:00.000Z', adminAccount.id),
+    ])
+
+    await bindings.DB.batch([
+      bindings.DB.prepare(
+        'insert into fetches (account_id, lap_id, fetched_at) values (?, ?, ?)',
+      ).bind(ownerAccount.id, lapOther, '2026-12-16T00:00:00.000Z'),
+      bindings.DB.prepare(
+        'insert into fetches (account_id, lap_id, fetched_at) values (?, ?, ?)',
+      ).bind(otherAccount.id, lapPublished, '2026-12-16T00:00:00.000Z'),
+      bindings.DB.prepare(
+        'insert into fetches (account_id, lap_id, fetched_at) values (?, ?, ?)',
+      ).bind(otherAccount.id, lapTakenDown, '2026-12-16T00:00:00.000Z'),
+    ])
+
+    await bindings.DB.prepare('delete from audit_log').run()
+
+    auditFixtures = [
+      {
+        id: 'audit-01',
+        type: 'published',
+        at: '2026-12-20T00:01:00.000Z',
+        lapId: lapPublished,
+        accountId: ownerAccount.id,
+        actorAccountId: ownerAccount.id,
+        detail: null,
+      },
+      {
+        id: 'audit-02',
+        type: 'restored',
+        at: '2026-12-20T00:02:00.000Z',
+        lapId: lapTakenDown,
+        accountId: ownerAccount.id,
+        actorAccountId: adminAccount.id,
+        detail: '{"note":"reviewed"}',
+      },
+      {
+        id: 'audit-03',
+        type: 'unpublished',
+        at: '2026-12-20T00:03:00.000Z',
+        lapId: lapDeleted,
+        accountId: ownerAccount.id,
+        actorAccountId: ownerAccount.id,
+        detail: null,
+      },
+      {
+        id: 'audit-04',
+        type: 'flagged',
+        at: '2026-12-20T00:04:00.000Z',
+        lapId: lapFlagged,
+        accountId: ownerAccount.id,
+        actorAccountId: null,
+        detail: '{"reason":"timer_mismatch"}',
+      },
+      {
+        id: 'audit-05',
+        type: 'published',
+        at: '2026-12-20T00:05:00.000Z',
+        lapId: lapOther,
+        accountId: otherAccount.id,
+        actorAccountId: otherAccount.id,
+        detail: null,
+      },
+      {
+        id: 'audit-06',
+        type: 'suspended',
+        at: '2026-12-20T00:06:00.000Z',
+        lapId: null,
+        accountId: otherAccount.id,
+        actorAccountId: adminAccount.id,
+        detail: '{"reason":"pace cheating"}',
+      },
+      {
+        id: 'audit-07',
+        type: 'unsuspended',
+        at: '2026-12-20T00:07:00.000Z',
+        lapId: null,
+        accountId: ownerAccount.id,
+        actorAccountId: adminAccount.id,
+        detail: '{"note":"appeal ok"}',
+      },
+      {
+        id: 'audit-08',
+        type: 'admin_granted',
+        at: '2026-12-20T00:08:00.000Z',
+        lapId: null,
+        accountId: secondAdminAccount.id,
+        actorAccountId: adminAccount.id,
+        detail: null,
+      },
+      {
+        id: 'audit-09',
+        type: 'admin_revoked',
+        at: '2026-12-20T00:09:00.000Z',
+        lapId: null,
+        accountId: ownerAccount.id,
+        actorAccountId: adminAccount.id,
+        detail: null,
+      },
+      {
+        id: 'audit-10',
+        type: 'taken_down',
+        at: '2026-12-20T00:10:00.000Z',
+        lapId: lapTakenDown,
+        accountId: ownerAccount.id,
+        actorAccountId: adminAccount.id,
+        detail: '{"reason":"timer mismatch"}',
+      },
+      {
+        id: 'audit-11',
+        type: 'suspended',
+        at: '2026-12-20T00:11:00.000Z',
+        lapId: null,
+        accountId: secondAdminAccount.id,
+        actorAccountId: adminAccount.id,
+        detail: '{"reason":"admin break"}',
+      },
+      {
+        id: 'audit-12',
+        type: 'reported',
+        at: '2026-12-20T00:12:00.000Z',
+        lapId: lapOther,
+        accountId: otherAccount.id,
+        actorAccountId: null,
+        detail: '{"reason":"spam"}',
+      },
+    ]
+
+    await bindings.DB.batch(
+      auditFixtures.map((row) =>
+        bindings.DB.prepare(
+          `insert into audit_log (id, lap_id, account_id, actor_account_id, type, detail, at)
+           values (?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(row.id, row.lapId, row.accountId, row.actorAccountId, row.type, row.detail, row.at),
+      ),
+    )
+  })
+
+  it('returns overview counts, byte totals, verdict buckets and the newest ten audit rows', async () => {
+    const overview = await adminJson<{
+      publishedLaps: number
+      takenDownLaps: number
+      accounts: number
+      suspendedAccounts: number
+      admins: number
+      telemetryBytes: number
+      clipBytes: number
+      checks: { ok: number; flagged: number; pending: number }
+      recentAudit: Array<{ id: string; detail: unknown }>
+    }>('/v1/admin/overview')
+
+    expect(overview).toMatchObject({
+      publishedLaps: 2,
+      takenDownLaps: 1,
+      accounts: 4,
+      suspendedAccounts: 2,
+      admins: 2,
+      telemetryBytes: storedTelemetryBytes * 4,
+      clipBytes: fixtureClip.byteLength * 2,
+      checks: { ok: 4, flagged: 1, pending: 1 },
+    })
+    expect(overview.recentAudit.map((entry) => entry.id)).toEqual(
+      sortedAuditFor().slice(0, 10).map((entry) => entry.id),
+    )
+    expect(overview.recentAudit).toHaveLength(10)
+    expect(overview.recentAudit[0]).toMatchObject({
+      id: 'audit-12',
+      detail: { reason: 'spam' },
+    })
+  })
+
+  it('searches laps by id, owner email, driver PSN and track id and filters by state', async () => {
+    const byId = await adminJson<{ laps: Array<{ id: string }> }>(
+      `/v1/admin/laps?q=${encodeURIComponent(lapPublished.toUpperCase())}`,
+    )
+    expect(byId.laps.map((lap) => lap.id)).toEqual([lapPublished])
+
+    const byEmail = await adminJson<{ laps: Array<{ id: string; ownerEmail: string }> }>(
+      '/v1/admin/laps?q=OWNER%40EXAMPLE.COM',
+    )
+    expect(byEmail.laps.map((lap) => lap.id).sort()).toEqual(
+      [lapPublished, lapTakenDown, lapDeleted, lapFlagged, lapDraft].sort(),
+    )
+    expect(byEmail.laps.every((lap) => lap.ownerEmail === 'Owner@Example.com')).toBe(true)
+
+    const byPsn = await adminJson<{ laps: Array<{ id: string }> }>(
+      '/v1/admin/laps?q=other_driver',
+    )
+    expect(byPsn.laps.map((lap) => lap.id)).toEqual([lapOther])
+
+    const byTrack = await adminJson<{ laps: Array<{ id: string }> }>('/v1/admin/laps?q=SUZUKA')
+    expect(byTrack.laps.map((lap) => lap.id).sort()).toEqual(
+      [lapPublished, lapTakenDown, lapDeleted, lapFlagged].sort(),
+    )
+
+    const published = await adminJson<{ laps: Array<{ id: string }> }>(
+      '/v1/admin/laps?state=published',
+    )
+    expect(published.laps.map((lap) => lap.id).sort()).toEqual([lapPublished, lapOther].sort())
+
+    const takenDown = await adminJson<{ laps: Array<{ id: string }> }>(
+      '/v1/admin/laps?state=taken_down',
+    )
+    expect(takenDown.laps.map((lap) => lap.id)).toEqual([lapTakenDown])
+
+    const deleted = await adminJson<{ laps: Array<{ id: string }> }>('/v1/admin/laps?state=deleted')
+    expect(deleted.laps.map((lap) => lap.id)).toEqual([lapDeleted])
+
+    const draft = await adminJson<{ laps: Array<{ id: string }> }>('/v1/admin/laps?state=draft')
+    expect(draft.laps.map((lap) => lap.id)).toEqual([lapDraft])
+
+    const stored = await adminJson<{ laps: Array<{ id: string }> }>('/v1/admin/laps?state=stored')
+    expect(stored.laps.map((lap) => lap.id)).toEqual([lapFlagged])
+
+    const all = await adminJson<{ laps: Array<{ id: string }> }>('/v1/admin/laps?limit=50')
+    expect(all.laps).toHaveLength(6)
+
+    const percent = await adminJson<{ laps: Array<{ id: string }> }>('/v1/admin/laps?q=%25')
+    expect(percent.laps.map((lap) => lap.id)).toEqual([lapDraft])
+
+    const underscore = await adminJson<{ laps: Array<{ id: string }> }>('/v1/admin/laps?q=Grid_R')
+    expect(underscore.laps.map((lap) => lap.id)).toEqual([lapPublished])
+  })
+
+  it('paginates laps under created_at and id without overlap', async () => {
+    const all = await adminJson<{ laps: Array<{ id: string; createdAt: string }> }>(
+      '/v1/admin/laps?limit=50',
+    )
+    const expected = sortedLapIds(all.laps)
+
+    const seen: string[] = []
+    let cursor: string | null = null
+    let pages = 0
+    do {
+      const path: string = `/v1/admin/laps?limit=2${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`
+      const page: { laps: Array<{ id: string }>; next: string | null } =
+        await adminJson<{ laps: Array<{ id: string }>; next: string | null }>(path)
+      expect(page.laps.length).toBeLessThanOrEqual(2)
+      seen.push(...page.laps.map((lap: { id: string }) => lap.id))
+      cursor = page.next
+      pages += 1
+    } while (cursor !== null && pages < 10)
+
+    expect(pages).toBe(3)
+    expect(new Set(seen).size).toBe(seen.length)
+    expect(seen).toEqual(expected)
+  })
+
+  it('rejects malformed admin list filters with invalid_request', async () => {
+    for (const path of [
+      '/v1/admin/laps?state=bogus',
+      '/v1/admin/laps?limit=0',
+      '/v1/admin/laps?limit=51',
+      '/v1/admin/laps?limit=abc',
+      '/v1/admin/laps?cursor=not-a-cursor',
+      '/v1/admin/laps?cursor=2026-12-11T00%3A00%3A00.000Z~bad%20id',
+      '/v1/admin/accounts?limit=0',
+      '/v1/admin/accounts?cursor=bad',
+      '/v1/admin/audit?type=bogus',
+      '/v1/admin/audit?actor=bad%20id',
+      '/v1/admin/audit?account=bad%20id',
+      '/v1/admin/audit?lap=..%2Fbad',
+      '/v1/admin/audit?cursor=bad',
+      '/v1/admin/audit?limit=51',
+    ]) {
+      const response = await adminGet(path)
+      expect(response.status).toBe(400)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(((await response.json()) as { code: string }).code).toBe('invalid_request')
+    }
+  })
+
+  it('returns lap detail with owner, check, telemetry, clip, audit and admin bytes', async () => {
+    const detail = await adminJson<{
+      id: string
+      state: string
+      lapTimeMs: number
+      trackId: string
+      trackLabel: string
+      carName: string
+      driverPsnId: string | null
+      ownerId: string
+      ownerEmail: string | null
+      checked: string
+      hasClip: boolean
+      publishedAt: string | null
+      createdAt: string
+      spanMs: number
+      sampleRateHz: number
+      carCode: number
+      driverCountry: string | null
+      capturedAt: string
+      tyre: string | null
+      tcs: number | null
+      brakeBalance: number | null
+      event: unknown
+      check: { status: string; reason: string | null; detail: string | null }
+      telemetry: { sha256: string; bytes: number; sampleCount: number } | null
+      clip: { bytes: number } | null
+      updatedAt: string
+      deletedAt: string | null
+      owner: { id: string; email: string | null; psn: string | null; suspended: boolean }
+      audit: Array<{
+        id: string
+        type: string
+        at: string
+        lapId: string | null
+        accountId: string | null
+        actorAccountId: string | null
+        actorEmail: string | null
+        accountEmail: string | null
+        detail: unknown
+      }>
+    }>(`/v1/admin/laps/${lapPublished}`)
+
+    expect(detail).toMatchObject({
+      id: lapPublished,
+      state: 'published',
+      lapTimeMs: LAP_TIME,
+      trackId: 'suzuka',
+      trackLabel: 'Suzuka Circuit',
+      carName: 'Dallara SF23',
+      driverPsnId: 'Grid_Racer',
+      ownerId: ownerAccount.id,
+      ownerEmail: 'Owner@Example.com',
+      checked: 'ok',
+      hasClip: true,
+      createdAt: '2026-12-11T00:00:00.000Z',
+      spanMs: Math.round((END_TICK - START_TICK) / 1e6),
+      sampleRateHz: 60,
+      carCode: 3529,
+      driverCountry: null,
+      capturedAt: '2026-12-11T20:00:00.000Z',
+      tyre: 'RS',
+      tcs: 0,
+      brakeBalance: 0,
+      event: null,
+      check: { status: 'ok', reason: null, detail: null },
+      deletedAt: null,
+      owner: {
+        id: ownerAccount.id,
+        email: 'Owner@Example.com',
+        psn: 'Speedy_One',
+        suspended: false,
+      },
+    })
+    expect(detail.publishedAt).toEqual(expect.any(String))
+    expect(detail.updatedAt).toEqual(expect.any(String))
+    expect(detail.telemetry).not.toBeNull()
+    expect(detail.telemetry?.sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(detail.telemetry?.bytes).toBe(storedTelemetryBytes)
+    expect(detail.telemetry?.sampleCount).toBeGreaterThan(0)
+    expect(detail.clip).toEqual({ bytes: fixtureClip.byteLength })
+    expect(detail.audit).toEqual([
+      {
+        id: 'audit-01',
+        type: 'published',
+        at: '2026-12-20T00:01:00.000Z',
+        lapId: lapPublished,
+        accountId: ownerAccount.id,
+        actorAccountId: ownerAccount.id,
+        actorEmail: 'Owner@Example.com',
+        accountEmail: 'Owner@Example.com',
+        detail: null,
+      },
+    ])
+
+    const flaggedDetail = await adminJson<{
+      state: string
+      checked: string
+      hasClip: boolean
+      check: { status: string; reason: string | null; detail: string | null }
+      clip: unknown
+    }>(`/v1/admin/laps/${lapFlagged}`)
+    expect(flaggedDetail).toMatchObject({
+      state: 'stored',
+      checked: 'flagged',
+      hasClip: false,
+      clip: null,
+      check: { status: 'flagged', reason: 'timer_mismatch', detail: flaggedCheckDetail },
+    })
+
+    const takenDownDetail = await adminJson<{
+      audit: Array<{ id: string; type: string; detail: unknown }>
+    }>(`/v1/admin/laps/${lapTakenDown}`)
+    expect(takenDownDetail.audit.map((entry) => entry.id)).toEqual(['audit-10', 'audit-02'])
+    expect(takenDownDetail.audit[0]).toMatchObject({
+      type: 'taken_down',
+      detail: { reason: 'timer mismatch' },
+    })
+    expect(takenDownDetail.audit[1]).toMatchObject({
+      type: 'restored',
+      detail: { note: 'reviewed' },
+    })
+
+    const publicTelemetry = await call(`/v1/laps/${lapPublished}/telemetry`, {}, ownerAccount.token)
+    expect(publicTelemetry.status).toBe(200)
+    const storedFixtureBytes = new Uint8Array(await publicTelemetry.arrayBuffer())
+    expect(storedFixtureBytes.byteLength).toBe(storedTelemetryBytes)
+    expect(storedFixtureBytes.subarray(0, 4)).toEqual(fixtureBytes.subarray(0, 4))
+
+    for (const lapId of [lapPublished, lapTakenDown, lapOther]) {
+      const telemetry = await adminGet(`/v1/admin/laps/${lapId}/telemetry`)
+      expect(telemetry.status).toBe(200)
+      expect(telemetry.headers.get('content-type')).toBe('application/octet-stream')
+      expect(telemetry.headers.get('cache-control')).toBe('no-store')
+      const bytes = new Uint8Array(await telemetry.arrayBuffer())
+      expect(bytes).toEqual(storedFixtureBytes)
+      expect(await sha256Hex(bytes)).toBe(detail.telemetry?.sha256)
+    }
+
+    const publishedTelemetry = await adminGet(`/v1/admin/laps/${lapPublished}/telemetry`)
+    expect(publishedTelemetry.headers.get('etag')).toBe(`"${detail.telemetry?.sha256}"`)
+
+    for (const lapId of [lapPublished, lapTakenDown]) {
+      const clip = await adminGet(`/v1/admin/laps/${lapId}/clip`)
+      expect(clip.status).toBe(200)
+      expect(clip.headers.get('content-type')).toBe('video/mp4')
+      expect(clip.headers.get('cache-control')).toBe('no-store')
+      const bytes = new Uint8Array(await clip.arrayBuffer())
+      expect(bytes).toEqual(fixtureClip)
+    }
+  })
+
+  it('loads deleted tombstone detail with null bytes metadata and 404s missing bytes or laps', async () => {
+    const deleted = await adminJson<{
+      state: string
+      deletedAt: string | null
+      driverPsnId: string | null
+      telemetry: unknown
+      clip: unknown
+      audit: Array<{ id: string }>
+    }>(`/v1/admin/laps/${lapDeleted}`)
+    expect(deleted).toMatchObject({
+      state: 'deleted',
+      deletedAt: expect.any(String),
+      driverPsnId: null,
+      telemetry: null,
+      clip: null,
+    })
+    expect(deleted.deletedAt).not.toBeNull()
+    expect(deleted.audit.map((entry) => entry.id)).toEqual(['audit-03'])
+
+    for (const path of [
+      `/v1/admin/laps/${lapDeleted}/telemetry`,
+      `/v1/admin/laps/${lapDeleted}/clip`,
+      `/v1/admin/laps/${lapOther}/clip`,
+      '/v1/admin/laps/lap-missing',
+      '/v1/admin/laps/lap-missing/telemetry',
+      '/v1/admin/laps/lap-missing/clip',
+      '/v1/admin/laps/bad..id',
+    ]) {
+      const response = await adminGet(path)
+      expect(response.status).toBe(404)
+      expect(((await response.json()) as { code: string }).code).toBe('not_found')
+    }
+  })
+
+  it('searches accounts by email, PSN and id and paginates them', async () => {
+    const byEmail = await adminJson<{ accounts: Array<{ id: string }> }>(
+      '/v1/admin/accounts?q=OWNER%40EXAMPLE.COM',
+    )
+    expect(byEmail.accounts.map((account) => account.id)).toEqual([ownerAccount.id])
+
+    const byPsn = await adminJson<{ accounts: Array<{ id: string }> }>(
+      '/v1/admin/accounts?q=other_racer',
+    )
+    expect(byPsn.accounts.map((account) => account.id)).toEqual([otherAccount.id])
+
+    const byId = await adminJson<{ accounts: Array<{ id: string }> }>(
+      '/v1/admin/accounts?q=account-second-admin',
+    )
+    expect(byId.accounts.map((account) => account.id)).toEqual([secondAdminAccount.id])
+
+    const percent = await adminJson<{ accounts: Array<{ id: string }> }>('/v1/admin/accounts?q=%25')
+    expect(percent.accounts).toEqual([])
+
+    const firstPage = await adminJson<{ accounts: Array<{ id: string }>; next: string | null }>(
+      '/v1/admin/accounts?limit=2',
+    )
+    expect(firstPage.accounts.map((account) => account.id)).toEqual([
+      secondAdminAccount.id,
+      adminAccount.id,
+    ])
+    expect(firstPage.next).not.toBeNull()
+    const secondPage = await adminJson<{ accounts: Array<{ id: string }>; next: string | null }>(
+      `/v1/admin/accounts?limit=2&cursor=${encodeURIComponent(firstPage.next ?? '')}`,
+    )
+    expect(secondPage.accounts.map((account) => account.id)).toEqual([otherAccount.id, ownerAccount.id])
+    expect(secondPage.next).toBeNull()
+  })
+
+  it('returns account detail with latest session, counts, suspension, laps and audit', async () => {
+    const ownerDetail = await adminJson<{
+      id: string
+      email: string | null
+      psn: string | null
+      isAdmin: boolean
+      suspended: boolean
+      createdAt: string
+      lastLoginAt: string | null
+      uploads: number
+      fetches: number
+      suspension: unknown
+      laps: Array<{ id: string; createdAt: string; ownerEmail: string | null }>
+      audit: Array<{ id: string }>
+    }>(`/v1/admin/accounts/${ownerAccount.id}`)
+
+    expect(ownerDetail).toMatchObject({
+      id: ownerAccount.id,
+      email: 'Owner@Example.com',
+      psn: 'Speedy_One',
+      isAdmin: false,
+      suspended: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      lastLoginAt: '2026-12-20T10:00:00.000Z',
+      uploads: 4,
+      fetches: 1,
+      suspension: null,
+    })
+    expect(sortedLapIds(ownerDetail.laps)).toEqual(
+      sortedLapIds([
+        { id: lapPublished, createdAt: '2026-12-11T00:00:00.000Z' },
+        { id: lapTakenDown, createdAt: '2026-12-12T00:00:00.000Z' },
+        { id: lapDeleted, createdAt: '2026-12-13T00:00:00.000Z' },
+        { id: lapFlagged, createdAt: '2026-12-15T00:00:00.000Z' },
+        { id: lapDraft, createdAt: '2026-12-15T00:00:00.000Z' },
+      ]),
+    )
+    expect(ownerDetail.laps.map((lap) => lap.id).sort()).toEqual(
+      [lapPublished, lapTakenDown, lapDeleted, lapFlagged, lapDraft].sort(),
+    )
+    expect(ownerDetail.laps.every((lap) => lap.ownerEmail === 'Owner@Example.com')).toBe(true)
+    expect(ownerDetail.audit.map((entry) => entry.id)).toEqual([
+      'audit-10',
+      'audit-09',
+      'audit-07',
+      'audit-04',
+      'audit-03',
+      'audit-02',
+      'audit-01',
+    ])
+
+    const otherDetail = await adminJson<{
+      id: string
+      suspended: boolean
+      lastLoginAt: string | null
+      uploads: number
+      fetches: number
+      suspension: {
+        reason: string
+        suspendedAt: string
+        suspendedById: string | null
+        suspendedByEmail: string | null
+      } | null
+      laps: Array<{ id: string }>
+      audit: Array<{ id: string; type: string; detail: unknown }>
+    }>(`/v1/admin/accounts/${otherAccount.id}`)
+
+    expect(otherDetail).toMatchObject({
+      id: otherAccount.id,
+      suspended: true,
+      lastLoginAt: '2026-12-02T00:00:00.000Z',
+      uploads: 1,
+      fetches: 2,
+      suspension: {
+        reason: 'pace cheating',
+        suspendedAt: '2026-12-10T00:00:00.000Z',
+        suspendedById: adminAccount.id,
+        suspendedByEmail: adminAccount.email,
+      },
+    })
+    expect(otherDetail.laps.map((lap) => lap.id)).toEqual([lapOther])
+    expect(otherDetail.audit.map((entry) => entry.id)).toEqual(['audit-12', 'audit-06', 'audit-05'])
+    expect(otherDetail.audit[1]).toMatchObject({
+      type: 'suspended',
+      detail: { reason: 'pace cheating' },
+    })
+
+    const missing = await adminGet('/v1/admin/accounts/account-missing')
+    expect(missing.status).toBe(404)
+    expect(((await missing.json()) as { code: string }).code).toBe('not_found')
+  })
+
+  it('lists admins with grant metadata and suspended flags', async () => {
+    const body = await adminJson<{
+      admins: Array<{
+        accountId: string
+        email: string | null
+        grantedAt: string
+        grantedById: string | null
+        grantedByEmail: string | null
+        suspended: boolean
+      }>
+    }>('/v1/admin/admins')
+
+    expect(body.admins).toEqual([
+      {
+        accountId: secondAdminAccount.id,
+        email: 'second-admin@example.com',
+        grantedAt: '2026-12-06T00:00:00.000Z',
+        grantedById: adminAccount.id,
+        grantedByEmail: 'admin-read@example.com',
+        suspended: true,
+      },
+      {
+        accountId: adminAccount.id,
+        email: 'admin-read@example.com',
+        grantedAt: '2026-12-05T00:00:00.000Z',
+        grantedById: null,
+        grantedByEmail: null,
+        suspended: false,
+      },
+    ])
+  })
+
+  it('filters and paginates the audit log and parses detail defensively', async () => {
+    const all = await adminJson<{ entries: Array<{ id: string; actorEmail: string | null; accountEmail: string | null }>; next: string | null }>(
+      '/v1/admin/audit?limit=50',
+    )
+    expect(all.entries.map((entry) => entry.id)).toEqual(sortedAuditFor().map((entry) => entry.id))
+    expect(all.next).toBeNull()
+    expect(all.entries.find((entry) => entry.id === 'audit-10')).toMatchObject({
+      actorEmail: 'admin-read@example.com',
+      accountEmail: 'Owner@Example.com',
+    })
+    expect(all.entries.find((entry) => entry.id === 'audit-06')).toMatchObject({
+      actorEmail: 'admin-read@example.com',
+      accountEmail: 'Other@Example.com',
+    })
+
+    const byType = await adminJson<{ entries: Array<{ id: string }> }>(
+      '/v1/admin/audit?type=published',
+    )
+    expect(byType.entries.map((entry) => entry.id)).toEqual(['audit-05', 'audit-01'])
+
+    const byActor = await adminJson<{ entries: Array<{ id: string }> }>(
+      `/v1/admin/audit?actor=${adminAccount.id}`,
+    )
+    expect(byActor.entries.map((entry) => entry.id)).toEqual([
+      'audit-11',
+      'audit-10',
+      'audit-09',
+      'audit-08',
+      'audit-07',
+      'audit-06',
+      'audit-02',
+    ])
+
+    const byAccount = await adminJson<{ entries: Array<{ id: string }> }>(
+      `/v1/admin/audit?account=${otherAccount.id}`,
+    )
+    expect(byAccount.entries.map((entry) => entry.id)).toEqual(['audit-12', 'audit-06', 'audit-05'])
+
+    const byLap = await adminJson<{ entries: Array<{ id: string }> }>(
+      `/v1/admin/audit?lap=${lapTakenDown}`,
+    )
+    expect(byLap.entries.map((entry) => entry.id)).toEqual(['audit-10', 'audit-02'])
+
+    const seen: string[] = []
+    let cursor: string | null = null
+    let pages = 0
+    do {
+      const path: string = `/v1/admin/audit?limit=5${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`
+      const page: { entries: Array<{ id: string }>; next: string | null } =
+        await adminJson<{ entries: Array<{ id: string }>; next: string | null }>(path)
+      expect(page.entries.length).toBeLessThanOrEqual(5)
+      seen.push(...page.entries.map((entry: { id: string }) => entry.id))
+      cursor = page.next
+      pages += 1
+    } while (cursor !== null && pages < 10)
+    expect(pages).toBe(3)
+    expect(seen).toEqual(sortedAuditFor().map((entry) => entry.id))
+
+    await bindings.DB.batch([
+      bindings.DB.prepare(
+        `insert into audit_log (id, lap_id, account_id, actor_account_id, type, detail, at)
+         values (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        'audit-corrupt',
+        lapPublished,
+        ownerAccount.id,
+        null,
+        'reported',
+        '{not-json',
+        '2026-12-21T00:00:00.000Z',
+      ),
+      bindings.DB.prepare(
+        `insert into audit_log (id, lap_id, account_id, actor_account_id, type, detail, at)
+         values (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        'audit-extra',
+        lapPublished,
+        ownerAccount.id,
+        null,
+        'reported',
+        '{"reason":"kept","note":"noted","email":"leak@example.com","psn":"Leak_PSN"}',
+        '2026-12-20T23:59:00.000Z',
+      ),
+    ])
+
+    try {
+      const detailResponse = await adminGet(`/v1/admin/audit?lap=${lapPublished}`)
+      expect(detailResponse.status).toBe(200)
+      const raw = await detailResponse.text()
+      expect(raw).not.toContain('leak@example.com')
+      expect(raw).not.toContain('Leak_PSN')
+      const detailBody = JSON.parse(raw) as {
+        entries: Array<{ id: string; detail: unknown }>
+      }
+      expect(detailBody.entries.map((entry) => entry.id)).toEqual([
+        'audit-corrupt',
+        'audit-extra',
+        'audit-01',
+      ])
+      expect(detailBody.entries[0]?.detail).toBeNull()
+      expect(detailBody.entries[1]?.detail).toEqual({ reason: 'kept', note: 'noted' })
+    } finally {
+      await bindings.DB.batch([
+        bindings.DB.prepare('delete from audit_log where id = ?').bind('audit-corrupt'),
+        bindings.DB.prepare('delete from audit_log where id = ?').bind('audit-extra'),
+      ])
+    }
+  })
+
+  it('keeps audit rows with null emails after account erasure', async () => {
+    const erased = await seedAccount({
+      id: 'account-erased-read',
+      email: 'erased-read@example.com',
+      psn: 'Erased_PSN',
+      createdAt: '2026-12-09T00:00:00.000Z',
+      sessions: ['2026-12-09T00:00:00.000Z'],
+    })
+
+    await bindings.DB.batch([
+      bindings.DB.prepare(
+        `insert into audit_log (id, lap_id, account_id, actor_account_id, type, detail, at)
+         values (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        'audit-erased-target',
+        null,
+        erased.id,
+        adminAccount.id,
+        'suspended',
+        '{"reason":"no leaks"}',
+        '2026-12-20T00:14:00.000Z',
+      ),
+      bindings.DB.prepare(
+        `insert into audit_log (id, lap_id, account_id, actor_account_id, type, detail, at)
+         values (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        'audit-erased-actor',
+        lapPublished,
+        ownerAccount.id,
+        erased.id,
+        'taken_down',
+        '{"reason":"actor erased"}',
+        '2026-12-20T00:13:00.000Z',
+      ),
+      bindings.DB.prepare('delete from user where id = ?').bind(erased.id),
+    ])
+
+    try {
+      const targetResponse = await adminGet(`/v1/admin/audit?account=${erased.id}`)
+      expect(targetResponse.status).toBe(200)
+      const targetRaw = await targetResponse.text()
+      expect(targetRaw).not.toContain('erased-read@example.com')
+      expect(targetRaw).not.toContain('Erased_PSN')
+      const targetBody = JSON.parse(targetRaw) as {
+        entries: Array<{
+          id: string
+          accountId: string | null
+          accountEmail: string | null
+          actorEmail: string | null
+          detail: unknown
+        }>
+      }
+      expect(targetBody.entries).toEqual([
+        {
+          id: 'audit-erased-target',
+          type: 'suspended',
+          at: '2026-12-20T00:14:00.000Z',
+          lapId: null,
+          accountId: erased.id,
+          actorAccountId: adminAccount.id,
+          actorEmail: 'admin-read@example.com',
+          accountEmail: null,
+          detail: { reason: 'no leaks' },
+        },
+      ])
+
+      const actorBody = await adminJson<{
+        entries: Array<{ id: string; actorAccountId: string | null; actorEmail: string | null }>
+      }>(`/v1/admin/audit?actor=${erased.id}`)
+      expect(actorBody.entries).toHaveLength(1)
+      expect(actorBody.entries[0]).toMatchObject({
+        id: 'audit-erased-actor',
+        actorAccountId: erased.id,
+        actorEmail: null,
+        accountEmail: 'Owner@Example.com',
+      })
+
+      const lapResponse = await adminGet(`/v1/admin/laps/${lapPublished}`)
+      expect(lapResponse.status).toBe(200)
+      const lapBody = (await lapResponse.json()) as {
+        audit: Array<{ id: string; actorAccountId: string | null; actorEmail: string | null }>
+      }
+      const erasedActorEntry = lapBody.audit.find((entry) => entry.id === 'audit-erased-actor')
+      expect(erasedActorEntry).toMatchObject({
+        actorAccountId: erased.id,
+        actorEmail: null,
+      })
+    } finally {
+      await bindings.DB.batch([
+        bindings.DB.prepare('delete from audit_log where id = ?').bind('audit-erased-target'),
+        bindings.DB.prepare('delete from audit_log where id = ?').bind('audit-erased-actor'),
+        bindings.DB.prepare('delete from account_profile where user_id = ?').bind(erased.id),
+        bindings.DB.prepare('delete from session where userId = ?').bind(erased.id),
+      ])
+    }
+  })
+})

@@ -11,6 +11,7 @@ describe('createRequestServices', () => {
 
     expect(Object.keys(services).sort()).toEqual([
       'accountRepository',
+      'adminQueries',
       'adminRepository',
       'auditLog',
       'clipStore',
