@@ -19,6 +19,9 @@ describe('problem', () => {
       [{ code: 'conflict', current: 'stored' }, 409],
       [{ code: 'not_entitled', action: 'clip_upload' }, 402],
       [{ code: 'rate_limited', retryAfterSec: 5 }, 429],
+      [{ code: 'account_suspended' }, 403],
+      [{ code: 'last_admin' }, 409],
+      [{ code: 'cannot_suspend_self' }, 409],
       [{ code: 'internal' }, 500],
     ]
 
@@ -57,5 +60,11 @@ describe('problem', () => {
     const { json } = await body({ code: 'not_found' })
     expect(json.type).toBe('https://lapcraft.jlai.ca/problems/not_found')
     expect(json.title).toBe('Not found')
+  })
+
+  it('titles the admin refusal codes', async () => {
+    expect((await body({ code: 'account_suspended' })).json.title).toBe('Account suspended')
+    expect((await body({ code: 'last_admin' })).json.title).toBe('Last admin')
+    expect((await body({ code: 'cannot_suspend_self' })).json.title).toBe('Cannot suspend yourself')
   })
 })

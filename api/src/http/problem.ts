@@ -15,6 +15,9 @@ const STATUS: Record<Problem['code'], number> = {
   conflict: 409,
   not_entitled: 402,
   rate_limited: 429,
+  account_suspended: 403,
+  last_admin: 409,
+  cannot_suspend_self: 409,
   internal: 500,
 }
 
@@ -31,6 +34,9 @@ const TITLE: Record<Problem['code'], string> = {
   conflict: 'Lap state changed',
   not_entitled: 'Not entitled',
   rate_limited: 'Too many requests',
+  account_suspended: 'Account suspended',
+  last_admin: 'Last admin',
+  cannot_suspend_self: 'Cannot suspend yourself',
   internal: 'Internal error',
 }
 

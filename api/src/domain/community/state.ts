@@ -1,1 +1,1 @@
-export type LapState = 'draft' | 'stored' | 'published' | 'deleted'
+export type LapState = 'draft' | 'stored' | 'published' | 'taken_down' | 'deleted'

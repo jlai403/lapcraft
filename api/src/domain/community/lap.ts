@@ -168,7 +168,7 @@ export function storeTelemetry(
 }
 
 export function publish(lap: Lap, nowIso: string): Result<Lap, Refusal> {
-  if (lap.state === 'published' || lap.state === 'deleted') {
+  if (lap.state === 'published' || lap.state === 'taken_down' || lap.state === 'deleted') {
     return err({ code: 'conflict', current: lap.state })
   }
   if (lap.state === 'draft' || lap.telemetry === null) return err({ code: 'not_checked' })
@@ -179,8 +179,20 @@ export function publish(lap: Lap, nowIso: string): Result<Lap, Refusal> {
   return ok({ ...lap, state: 'published', publishedAt: nowIso, updatedAt: nowIso })
 }
 
+export function takeDown(lap: Lap, nowIso: string): Result<Lap, Refusal> {
+  if (lap.state !== 'published') return err({ code: 'conflict', current: lap.state })
+  return ok({ ...lap, state: 'taken_down', updatedAt: nowIso })
+}
+
+export function restore(lap: Lap, nowIso: string): Result<Lap, Refusal> {
+  if (lap.state !== 'taken_down') return err({ code: 'conflict', current: lap.state })
+  return ok({ ...lap, state: 'published', updatedAt: nowIso })
+}
+
 export function updateFacts(lap: Lap, facts: LapFacts, nowIso: string, policy: Policy): Result<Lap, Refusal> {
-  if (lap.state === 'deleted') return err({ code: 'conflict', current: lap.state })
+  if (lap.state === 'deleted' || lap.state === 'taken_down') {
+    return err({ code: 'conflict', current: lap.state })
+  }
 
   const issues = inputIssues({ ...toDraftInput(lap), ...facts }, policy)
   if (issues.length > 0) return err({ code: 'invalid_request', fields: issues })
