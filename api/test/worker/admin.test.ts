@@ -260,7 +260,15 @@ describe('moderation enforcement and audit emission', () => {
   it('refuses an existing token for a suspended account except on health', async () => {
     await suspendAccount(owner.id, 'test suspension')
     try {
-      for (const path of ['/v1/me', `/v1/laps/${visibleLapId}`]) {
+      for (const path of [
+        '/v1/me',
+        '/v1/me/settings',
+        '/v1/community/laps',
+        '/v1/admin/overview',
+        `/v1/laps/${visibleLapId}`,
+        `/v1/laps/${visibleLapId}/telemetry`,
+        `/v1/laps/${visibleLapId}/clip`,
+      ]) {
         const response = await call(path, {}, owner.token)
         expect(response.status).toBe(403)
         expect(((await response.json()) as { code: string }).code).toBe('account_suspended')
@@ -559,6 +567,31 @@ describe('moderation enforcement and audit emission', () => {
         admin.token,
       )
       expect(longUnsuspend.status).toBe(400)
+
+      const malformed = await call(
+        `/v1/admin/laps/${visibleLapId}/take-down`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' },
+        admin.token,
+      )
+      expect(malformed.status).toBe(400)
+      const malformedBody = (await malformed.json()) as {
+        code: string
+        fields: Array<{ field: string; code: string }>
+      }
+      expect(malformedBody.code).toBe('invalid_request')
+      expect(malformedBody.fields).toContainEqual({ field: 'body', code: 'invalid_json' })
+
+      const nonObject = await call(
+        `/v1/admin/laps/${visibleLapId}/take-down`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[]' },
+        admin.token,
+      )
+      expect(nonObject.status).toBe(400)
+      expect(((await nonObject.json()) as { code: string }).code).toBe('invalid_request')
+
+      const blankGrant = await post('/v1/admin/admins', { email: '   ' }, admin.token)
+      expect(blankGrant.status).toBe(400)
+      expect(((await blankGrant.json()) as { code: string }).code).toBe('invalid_request')
     })
 
     it('suspends an account, revoking its sessions and hiding its laps until unsuspended', async () => {
@@ -588,9 +621,8 @@ describe('moderation enforcement and audit emission', () => {
       expect(await sessionCount(target.id)).toBe(0)
 
       const targetMe = await call('/v1/me', {}, target.token)
-      expect([401, 403]).toContain(targetMe.status)
-      const targetMeBody = (await targetMe.json()) as { code: string }
-      expect(targetMeBody.code).toBe(targetMe.status === 403 ? 'account_suspended' : 'unauthorized')
+      expect(targetMe.status).toBe(401)
+      expect(((await targetMe.json()) as { code: string }).code).toBe('unauthorized')
 
       const hiddenBoard = (await (await call('/v1/community/laps', {}, viewer.token)).json()) as {
         laps: Array<{ id: string }>
@@ -618,8 +650,8 @@ describe('moderation enforcement and audit emission', () => {
       expect((await call(`/v1/laps/${id}`, {}, viewer.token)).status).toBe(200)
 
       const oldToken = await call('/v1/me', {}, target.token)
-      expect([401, 403]).toContain(oldToken.status)
-      await oldToken.json()
+      expect(oldToken.status).toBe(401)
+      expect(((await oldToken.json()) as { code: string }).code).toBe('unauthorized')
 
       const suspendedRows = await auditRowsForAccount(target.id, 'suspended')
       expect(suspendedRows).toHaveLength(1)
@@ -734,6 +766,95 @@ describe('moderation enforcement and audit emission', () => {
       expect(unknown.status).toBe(404)
       expect(((await unknown.json()) as { code: string }).code).toBe('not_found')
       expect(await auditRowsForAccount(admin.id, 'admin_revoked')).toHaveLength(0)
+    })
+
+    it('does not count a suspended admin toward the last-admin guard', async () => {
+      const suspendedAdmin = await createAccount('suspended-guard@example.com')
+      await expectOk(await post('/v1/admin/admins', { email: suspendedAdmin.email }, admin.token))
+      await expectOk(
+        await post(`/v1/admin/accounts/${suspendedAdmin.id}/suspend`, { reason: 'inactive' }, admin.token),
+      )
+      const beforeRevoked = await auditRowsForAccount(admin.id, 'admin_revoked')
+
+      const refused = await call(`/v1/admin/admins/${admin.id}`, { method: 'DELETE' }, admin.token)
+      expect(refused.status).toBe(409)
+      expect(((await refused.json()) as { code: string }).code).toBe('last_admin')
+      expect(await isAdmin(admin.id)).toBe(true)
+      expect(await auditRowsForAccount(admin.id, 'admin_revoked')).toHaveLength(beforeRevoked.length)
+    })
+
+    it('returns not_found to non-admin probes across every admin route shape', async () => {
+      const probes: Array<{ method: string; path: string; body?: unknown }> = [
+        { method: 'GET', path: '/v1/admin/overview' },
+        { method: 'GET', path: '/v1/admin/laps' },
+        { method: 'GET', path: `/v1/admin/laps/${visibleLapId}` },
+        { method: 'GET', path: `/v1/admin/laps/${visibleLapId}/telemetry` },
+        { method: 'GET', path: `/v1/admin/laps/${visibleLapId}/clip` },
+        { method: 'GET', path: '/v1/admin/accounts' },
+        { method: 'GET', path: `/v1/admin/accounts/${viewer.id}` },
+        { method: 'GET', path: '/v1/admin/admins' },
+        { method: 'GET', path: '/v1/admin/audit' },
+        { method: 'POST', path: `/v1/admin/laps/${visibleLapId}/take-down`, body: { reason: 'probe' } },
+        { method: 'POST', path: `/v1/admin/laps/${visibleLapId}/restore`, body: {} },
+        { method: 'POST', path: `/v1/admin/accounts/${viewer.id}/suspend`, body: { reason: 'probe' } },
+        { method: 'POST', path: `/v1/admin/accounts/${viewer.id}/unsuspend`, body: {} },
+        { method: 'POST', path: '/v1/admin/admins', body: { email: viewer.email } },
+        { method: 'DELETE', path: `/v1/admin/admins/${admin.id}` },
+      ]
+
+      for (const probe of probes) {
+        const init: RequestInit = {
+          method: probe.method,
+          ...(probe.body === undefined
+            ? {}
+            : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(probe.body) }),
+        }
+        const nonAdmin = await call(probe.path, init, viewer.token)
+        expect(nonAdmin.status).toBe(404)
+        expect(((await nonAdmin.json()) as { code: string }).code).toBe('not_found')
+
+        const signedOut = await call(probe.path, init)
+        expect(signedOut.status).toBe(401)
+        expect(((await signedOut.json()) as { code: string }).code).toBe('unauthorized')
+      }
+
+      expect(await lapState(visibleLapId)).toBe('published')
+      expect(await isAdmin(admin.id)).toBe(true)
+      expect(await auditRowsForAccount(viewer.id, 'suspended')).toHaveLength(0)
+    })
+
+    it('still serves admin lap metadata, telemetry and clip for a suspended owner', async () => {
+      const target = await createAccount('suspended-owner@example.com')
+      const id = await publishedLap(target.token, {}, true)
+      await expectOk(
+        await post(`/v1/admin/accounts/${target.id}/suspend`, { reason: 'hide laps' }, admin.token),
+      )
+
+      const board = (await (await call('/v1/community/laps', {}, viewer.token)).json()) as {
+        laps: Array<{ id: string }>
+      }
+      expect(board.laps.map((lap) => lap.id)).not.toContain(id)
+      for (const path of [`/v1/laps/${id}`, `/v1/laps/${id}/telemetry`, `/v1/laps/${id}/clip`]) {
+        const response = await call(path, {}, viewer.token)
+        expect(response.status).toBe(404)
+        expect(((await response.json()) as { code: string }).code).toBe('not_found')
+      }
+
+      const detail = await call(`/v1/admin/laps/${id}`, {}, admin.token)
+      expect(detail.status).toBe(200)
+      expect(await detail.json()).toMatchObject({
+        id,
+        ownerEmail: 'suspended-owner@example.com',
+        owner: { id: target.id, suspended: true },
+      })
+
+      const telemetry = await call(`/v1/admin/laps/${id}/telemetry`, {}, admin.token)
+      expect(telemetry.status).toBe(200)
+      expect(telemetry.headers.get('content-type')).toBe('application/octet-stream')
+
+      const clip = await call(`/v1/admin/laps/${id}/clip`, {}, admin.token)
+      expect(clip.status).toBe(200)
+      expect(clip.headers.get('content-type')).toBe('video/mp4')
     })
 
     it('revokes an admin when another active admin remains and treats suspended admins as inactive', async () => {
@@ -1478,6 +1599,21 @@ describe('admin read queries and endpoints', () => {
     const percent = await adminJson<{ accounts: Array<{ id: string }> }>('/v1/admin/accounts?q=%25')
     expect(percent.accounts).toEqual([])
 
+    const percentLiteral = await adminJson<{ accounts: Array<{ id: string }> }>(
+      '/v1/admin/accounts?q=Owner%25Example.com',
+    )
+    expect(percentLiteral.accounts).toEqual([])
+
+    const underscore = await adminJson<{ accounts: Array<{ id: string }> }>(
+      '/v1/admin/accounts?q=Speedy_One',
+    )
+    expect(underscore.accounts.map((account) => account.id)).toEqual([ownerAccount.id])
+
+    const underscoreWildcard = await adminJson<{ accounts: Array<{ id: string }> }>(
+      '/v1/admin/accounts?q=SpeedyXOne',
+    )
+    expect(underscoreWildcard.accounts).toEqual([])
+
     const firstPage = await adminJson<{ accounts: Array<{ id: string }>; next: string | null }>(
       '/v1/admin/accounts?limit=2',
     )
@@ -1792,9 +1928,14 @@ describe('admin read queries and endpoints', () => {
         },
       ])
 
-      const actorBody = await adminJson<{
+      const actorResponse = await adminGet(`/v1/admin/audit?actor=${erased.id}`)
+      expect(actorResponse.status).toBe(200)
+      const actorRaw = await actorResponse.text()
+      expect(actorRaw).not.toContain('erased-read@example.com')
+      expect(actorRaw).not.toContain('Erased_PSN')
+      const actorBody = JSON.parse(actorRaw) as {
         entries: Array<{ id: string; actorAccountId: string | null; actorEmail: string | null }>
-      }>(`/v1/admin/audit?actor=${erased.id}`)
+      }
       expect(actorBody.entries).toHaveLength(1)
       expect(actorBody.entries[0]).toMatchObject({
         id: 'audit-erased-actor',
@@ -1805,12 +1946,30 @@ describe('admin read queries and endpoints', () => {
 
       const lapResponse = await adminGet(`/v1/admin/laps/${lapPublished}`)
       expect(lapResponse.status).toBe(200)
-      const lapBody = (await lapResponse.json()) as {
+      const lapRaw = await lapResponse.text()
+      expect(lapRaw).not.toContain('erased-read@example.com')
+      expect(lapRaw).not.toContain('Erased_PSN')
+      const lapBody = JSON.parse(lapRaw) as {
         audit: Array<{ id: string; actorAccountId: string | null; actorEmail: string | null }>
       }
       const erasedActorEntry = lapBody.audit.find((entry) => entry.id === 'audit-erased-actor')
       expect(erasedActorEntry).toMatchObject({
         actorAccountId: erased.id,
+        actorEmail: null,
+      })
+
+      const overviewResponse = await adminGet('/v1/admin/overview')
+      expect(overviewResponse.status).toBe(200)
+      const overviewRaw = await overviewResponse.text()
+      expect(overviewRaw).not.toContain('erased-read@example.com')
+      expect(overviewRaw).not.toContain('Erased_PSN')
+      const overview = JSON.parse(overviewRaw) as {
+        recentAudit: Array<{ id: string; accountEmail: string | null; actorEmail: string | null }>
+      }
+      expect(overview.recentAudit.find((entry) => entry.id === 'audit-erased-target')).toMatchObject({
+        accountEmail: null,
+      })
+      expect(overview.recentAudit.find((entry) => entry.id === 'audit-erased-actor')).toMatchObject({
         actorEmail: null,
       })
     } finally {

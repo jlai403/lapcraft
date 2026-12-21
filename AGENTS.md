@@ -42,6 +42,8 @@ bun run db:migrate       # apply migrations to local D1
 bun run dev              # varlock-wrangler dev: validated env, local D1 and R2
 bun run smoke            # publish and fetch the Suzuka fixture against the local API
 ../tools/community/seed-local.sh --yes  # publish the two seed laps, with replays, as two accounts
+bun run admin -- grant <email> [--local | --env preview | --env production]  # bootstrap an admin in D1
+bun run admin -- revoke <email> [--local | --env preview | --env production]
 bun run typecheck
 bun run lint:boundaries  # import-direction rules
 bun run test             # unit tests, then the Worker tests on local D1 and R2

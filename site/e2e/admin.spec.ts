@@ -802,6 +802,20 @@ test('mobile viewport has no horizontal overflow', async ({ page }) => {
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
   expect(await hasOverflow(page)).toBe(false)
+
+  const routes: Array<{ hash: string; heading: string }> = [
+    { hash: '#/audit', heading: 'Audit log' },
+    { hash: '#/laps', heading: 'Laps' },
+    { hash: '#/laps/lap-1', heading: 'Lap detail' },
+    { hash: '#/accounts', heading: 'Accounts' },
+    { hash: '#/accounts/acct-owner', heading: 'Account detail' },
+    { hash: '#/admins', heading: 'Admins' },
+  ]
+  for (const route of routes) {
+    await page.goto(`/admin${route.hash}`)
+    await expect(page.getByRole('heading', { name: route.heading, exact: true })).toBeVisible()
+    expect(await hasOverflow(page)).toBe(false)
+  }
 })
 
 test('dashboard renders counts, storage totals, verdict buckets and recent audit', async ({ page }) => {
