@@ -8,7 +8,8 @@
     "preview": "astro preview",
     "check": "tsc --noEmit -p tsconfig.check.json",
     "audit": "bun audit",
-    "verify": "bun run check && bun run build",
+    "verify": "bun run check && bun run build && bun run test:worker",
+    "test:worker": "bun test test/worker.test.ts",
     "test": "bun run build && playwright test",
     "shots": "node tools/shots.mjs"
   },
