@@ -107,6 +107,29 @@ describe('cors', () => {
     expect(response.headers.get('Vary')).toContain('Origin')
   })
 
+  it('does not trust the marketing origin', async () => {
+    const marketingOrigin = 'https://lapcraft.jlai.ca'
+
+    const preflight = await app.request(
+      '/v1/admin/overview',
+      {
+        method: 'OPTIONS',
+        headers: {
+          Origin: marketingOrigin,
+          'Access-Control-Request-Method': 'GET',
+        },
+      },
+      bindings,
+    )
+    expect(preflight.status).toBe(403)
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBeNull()
+
+    const health = await app.request('/v1/health', { headers: { Origin: marketingOrigin } }, bindings)
+    expect(health.status).toBe(200)
+    expect(health.headers.get('Access-Control-Allow-Origin')).toBeNull()
+    expect(health.headers.get('Access-Control-Allow-Credentials')).toBeNull()
+  })
+
   it('leaves health and auth config anonymous', async () => {
     const health = await app.request('/v1/health', {}, bindings)
     expect(health.status).toBe(200)

@@ -53,6 +53,8 @@ async function bodyOf(
 ): Promise<{ ok: true; value: unknown } | { ok: false }> {
   const raw = await c.req.text()
   if (raw.trim().length === 0) return allowEmpty ? { ok: true, value: {} } : { ok: false }
+  const contentType = (c.req.header('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase()
+  if (contentType !== 'application/json') return { ok: false }
   try {
     return { ok: true, value: JSON.parse(raw) }
   } catch {

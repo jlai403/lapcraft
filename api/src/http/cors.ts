@@ -1,8 +1,10 @@
 import type { MiddlewareHandler } from 'hono'
 import type { AppEnv } from './context'
+import { problem } from './problem'
 
 const ALLOW_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
 const ALLOW_HEADERS = 'Content-Type, Authorization'
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 function appendVaryOrigin(headers: Headers): void {
   const vary = headers.get('Vary')
@@ -33,5 +35,23 @@ export function cors(origins: string[]): MiddlewareHandler<AppEnv> {
     if (!trusted) return
     c.res.headers.set('Access-Control-Allow-Origin', origin)
     c.res.headers.set('Access-Control-Allow-Credentials', 'true')
+  }
+}
+
+function hasBearerWithoutCookie(headers: Headers): boolean {
+  const authorization = headers.get('Authorization')
+  if (authorization === null || !authorization.startsWith('Bearer ')) return false
+  return headers.get('Cookie') === null
+}
+
+export function mutationOriginGuard(origins: string[]): MiddlewareHandler<AppEnv> {
+  const allowed = new Set(origins)
+  return async (c, next) => {
+    if (SAFE_METHODS.has(c.req.method)) return next()
+    const origin = c.req.header('Origin')
+    if ((origin !== undefined && allowed.has(origin)) || hasBearerWithoutCookie(c.req.raw.headers)) {
+      return next()
+    }
+    return problem({ code: 'forbidden' })
   }
 }

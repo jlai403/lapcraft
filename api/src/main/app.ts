@@ -1,7 +1,7 @@
 import { Hono, type MiddlewareHandler } from 'hono'
 import { requireAccount } from '../http/auth'
 import type { AppEnv } from '../http/context'
-import { cors } from '../http/cors'
+import { cors, mutationOriginGuard } from '../http/cors'
 import { problem } from '../http/problem'
 import { lapRoutes } from '../http/routes/laps'
 import { communityRoutes } from '../http/routes/community'
@@ -20,18 +20,19 @@ export type AppOptions = {
 export function createApp(options: AppOptions = {}) {
   const app = new Hono<AppEnv>()
 
-  let corsKey: string | undefined
-  let corsMiddleware: MiddlewareHandler<AppEnv> | null = null
-  const trustedCors: MiddlewareHandler<AppEnv> = (c, next) => {
-    const key = c.env?.AUTH_TRUSTED_ORIGINS
-    if (corsMiddleware === null || corsKey !== key) {
-      corsKey = key
-      corsMiddleware = key === undefined ? cors([]) : cors(parseTrustedOrigins(key))
+  type OriginMiddleware = { cors: MiddlewareHandler<AppEnv>; guard: MiddlewareHandler<AppEnv> }
+  let originKey: string | undefined
+  let originMiddleware: OriginMiddleware | null = null
+  function originMiddlewares(key: string | undefined): OriginMiddleware {
+    if (originMiddleware === null || originKey !== key) {
+      originKey = key
+      const origins = key === undefined ? [] : parseTrustedOrigins(key)
+      originMiddleware = { cors: cors(origins), guard: mutationOriginGuard(origins) }
     }
-    return corsMiddleware(c, next)
+    return originMiddleware
   }
-  app.use('/v1/*', trustedCors)
-  app.use('/api/auth/*', trustedCors)
+  app.use('/v1/*', (c, next) => originMiddlewares(c.env?.AUTH_TRUSTED_ORIGINS).cors(c, next))
+  app.use('/api/auth/*', (c, next) => originMiddlewares(c.env?.AUTH_TRUSTED_ORIGINS).cors(c, next))
 
   app.use('/v1/*', (c, next) => {
     if (c.req.path === '/v1/health' || c.req.path === '/v1/auth/config') return next()
@@ -39,6 +40,7 @@ export function createApp(options: AppOptions = {}) {
     c.set('auth', createAuth(c.env, options.sendOtp))
     return requireAccount(c.get('auth'), c.get('services').adminRepository)(c, next)
   })
+  app.use('/v1/*', (c, next) => originMiddlewares(c.env?.AUTH_TRUSTED_ORIGINS).guard(c, next))
 
   app.get('/v1/health', (c) => {
     c.header('Cache-Control', 'no-store')

@@ -1,6 +1,6 @@
 import type { Refusal } from '../domain/refusal'
 
-export type Problem = Refusal | { code: 'internal' }
+export type Problem = Refusal | { code: 'forbidden' } | { code: 'internal' }
 
 const STATUS: Record<Problem['code'], number> = {
   unauthorized: 401,
@@ -16,6 +16,7 @@ const STATUS: Record<Problem['code'], number> = {
   not_entitled: 402,
   rate_limited: 429,
   account_suspended: 403,
+  forbidden: 403,
   last_admin: 409,
   cannot_suspend_self: 409,
   internal: 500,
@@ -35,6 +36,7 @@ const TITLE: Record<Problem['code'], string> = {
   not_entitled: 'Not entitled',
   rate_limited: 'Too many requests',
   account_suspended: 'Account suspended',
+  forbidden: 'Forbidden',
   last_admin: 'Last admin',
   cannot_suspend_self: 'Cannot suspend yourself',
   internal: 'Internal error',
