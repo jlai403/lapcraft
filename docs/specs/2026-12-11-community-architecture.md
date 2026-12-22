@@ -55,12 +55,12 @@ Android app ──┐
               ├── https://api.lapcraft.jlai.ca   Worker  lapcraft-api
 Web app ──────┘        │  D1  lapcraft-prod         (rows)
                        │  R2  lapcraft-objects-prod (bytes)
+              └── https://app.lapcraft.jlai.ca   same Worker, web app assets
 
-https://lapcraft.jlai.ca   Worker lapcraft, static assets
-https://app.lapcraft.jlai.ca  same Worker, second custom domain
+https://lapcraft.jlai.ca   Worker lapcraft, marketing static assets
 ```
 
-Three origins, two Workers. The web app ships with the marketing site. The API is separate so a bad API deploy cannot take the site down.
+Three origins, two Workers. The web app ships with the API Worker, so the marketing site is static-only and the web app and API preview together. The admin console is the first web app route.
 
 ## API layering
 
@@ -510,22 +510,23 @@ Rules:
 
 | Thing | Name |
 |---|---|
-| Worker (web) | `lapcraft`, custom domains `lapcraft.jlai.ca` and `app.lapcraft.jlai.ca` |
-| Worker (api) | `lapcraft-api`, custom domain `api.lapcraft.jlai.ca`, `workers_dev: false` |
+| Worker (site) | `lapcraft`, custom domain `lapcraft.jlai.ca` |
+| Worker (api and web) | `lapcraft-api`, custom domains `api.lapcraft.jlai.ca` and `app.lapcraft.jlai.ca`, `workers_dev: false` |
+| Worker (preview api and web) | `lapcraft-api-preview`, custom domains `preview.api.lapcraft.jlai.ca` and `preview.app.lapcraft.jlai.ca` |
 | D1 | `lapcraft-prod`, `lapcraft-preview` |
 | R2 | `lapcraft-objects-prod`, `lapcraft-objects-preview` |
 | Cron | draft expiry and deletion sweep on `lapcraft-api` |
 | Rate limits | Cloudflare rules on the API host |
 
-- GitHub environment `website` for the web Worker; `preview` and `prod` environments with a narrower Cloudflare token for the API. Each API environment holds `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BETTER_AUTH_SECRET`, and `RESEND_API_KEY`.
+- GitHub environment `website` for the site Worker; `preview` and `prod` environments with a narrower Cloudflare token for the API and web Worker. Each API environment holds `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `BETTER_AUTH_SECRET`, and `RESEND_API_KEY`.
 - Environment values are declared once in `api/.env.schema`, with local values in `api/.env.local` (git-ignored). Varlock validates types and required values before the Worker starts, and `varlock-wrangler` injects the same schema into local dev. The committed schema is provider-neutral: `RESEND_API_KEY` is an optional sensitive variable, and an optional git-ignored `api/.env.local.schema`, imported when present, can register local secret providers. Locally it uses the 1Password plugin to resolve `RESEND_API_KEY` from `op://lapcraft/resend api/api_key` through a service account token (`OP_TOKEN`) in `.env.local`, so the key itself is never stored locally; CI overrides the key with a placeholder. Auth values come from the deploy job env or local `.env.local`, not `ENVIRONMENT` checks: `AUTH_TRUSTED_ORIGINS` (no localhost in preview or production), `OTP_DELIVERY` (`resend` there, `log` locally), `PASSKEYS_ENABLED` and `BETTER_AUTH_URL`, resolved by `resolveAuthConfig` in `src/main/auth.ts`. `resend` fails loudly without `RESEND_API_KEY`; `log` prints the code as `[otp] <email> <code>`.
-- Deploy commands are `bun run deploy:preview` (`varlock-wrangler deploy --env preview`) and `bun run deploy` (`varlock-wrangler deploy --env=""`); both upload schema vars and secrets from the job environment.
-- Preview at `preview.api.lapcraft.jlai.ca` with passkeys **off**, because a shared RP ID would mix preview passkeys into production password-manager entries. Merge to `main` runs migrations against `lapcraft-preview` (`--env preview`) and deploys `lapcraft-api-preview`. Production is a manual `workflow_dispatch` of a sha: it applies migrations to `lapcraft-prod` and deploys `lapcraft-api` at `api.lapcraft.jlai.ca`. PRs run tests only and never deploy.
+- Deploy commands are `bun run deploy:preview` (`varlock-wrangler deploy --env preview`) and `bun run deploy` (`varlock-wrangler deploy --env=""`); both upload schema vars, secrets and `api/assets` staged from `web/build` from the job environment.
+- Preview at `preview.api.lapcraft.jlai.ca` and `preview.app.lapcraft.jlai.ca` with passkeys **off**, because a shared RP ID would mix preview passkeys into production password-manager entries. Merge to `main` runs migrations against `lapcraft-preview` (`--env preview`), builds `web/` with the preview API URL and deploys `lapcraft-api-preview`. A `v*` release tag runs migrations against `lapcraft-prod`, builds `web/` with the production API URL and deploys `lapcraft-api`; `workflow_dispatch` with a sha remains as the manual fallback. PRs verify API and web tests only and never deploy.
 - The D1 databases `lapcraft-prod` and `lapcraft-preview` have their ids in `api/wrangler.jsonc`; the R2 buckets are `lapcraft-objects-prod` and `lapcraft-objects-preview`.
-- Worker deployment is the first deploy of a new Worker; Cloudflare's token needs Workers Admin at account scope to create `lapcraft-api-preview`, not just Workers Scripts Edit.
+- Worker deployment is the first deploy of a new Worker; Cloudflare's token needs Workers Admin at account scope to create `lapcraft-api-preview` and DNS/custom-domain permission to attach `app.lapcraft.jlai.ca` and `preview.app.lapcraft.jlai.ca` to the API Workers. Detach `app.lapcraft.jlai.ca` from the `lapcraft` site Worker first.
 - Workers Paid for the API: the free CPU limit is a coin flip for a 550 KB parse plus session handling.
-- Pipeline: PR runs tests only. Merge to main deploys preview. Production is a manual dispatch of a sha. Migrations are forward-only and run before the code deploy. CI rejects destructive SQL unless the migration opts in explicitly.
-- Client tolerates an older API because `/v1` is additive, so app and API deploys are independent.
+- Pipeline: PR runs API and web tests only. Merge to main deploys preview. A `v*` release tag (or manual dispatch of a sha) deploys production. Migrations are forward-only and run before the code deploy. CI rejects destructive SQL unless the migration opts in explicitly.
+- The Android client tolerates an older API because `/v1` is additive, so Android and API deploys are independent; the web app and API deploy together.
 
 ## Android client
 

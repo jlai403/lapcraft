@@ -31,7 +31,6 @@ jobs:
       PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY }}
       PUBLIC_POSTHOG_HOST: ${{ vars.PUBLIC_POSTHOG_HOST }}
       PUBLIC_CF_BEACON_TOKEN: ${{ vars.PUBLIC_CF_BEACON_TOKEN }}
-      PUBLIC_API_URL: ${{ vars.PUBLIC_API_URL || 'https://api.lapcraft.jlai.ca' }}
     defaults:
       run:
         working-directory: site
@@ -61,15 +60,8 @@ jobs:
 
       # Install wrangler globally so the deploy token never reaches repo-resolved code.
       - name: Deploy tool
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: npm install --global wrangler@4.166.0
-
-      - name: Deploy preview
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: wrangler versions upload
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Deploy production
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -1,18 +1,9 @@
----
-import '../styles/admin.css'
-
-interface Props {
-  title?: string
-}
-
-const { title = 'Admin · LapCraft' } = Astro.props
----
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title}</title>
+    <title>Admin · LapCraft</title>
     <meta name="robots" content="noindex, nofollow" />
     <meta name="theme-color" content="#f4efe3" />
     <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
@@ -20,8 +11,9 @@ const { title = 'Admin · LapCraft' } = Astro.props
     <link rel="preload" href="/fonts/GeistSans-Regular.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/GeistSans-Black.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/GeistMono-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    %sveltekit.head%
   </head>
   <body>
-    <slot />
+    <div style="display: contents">%sveltekit.body%</div>
   </body>
 </html>

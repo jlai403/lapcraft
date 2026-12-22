@@ -1,13 +1,10 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "lapcraft",
-  "main": "src/worker.ts",
   "compatibility_date": "2026-11-19",
   "workers_dev": false,
   "assets": {
     "directory": "./dist",
-    "binding": "ASSETS",
-    "not_found_handling": "404-page",
-    "run_worker_first": true
+    "not_found_handling": "404-page"
   }
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { authClient, passkeysEnabled } from '../../lib/admin/auth'
+  import { authClient, passkeysEnabled } from './auth'
 
   interface Props {
     onSignedIn: () => void

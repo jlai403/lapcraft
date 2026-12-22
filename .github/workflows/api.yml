@@ -3,12 +3,15 @@ name: API
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - 'api/**'
+      - 'web/**'
       - '.github/workflows/api.yml'
   pull_request:
     paths:
       - 'api/**'
+      - 'web/**'
       - '.github/workflows/api.yml'
   workflow_dispatch:
     inputs:
@@ -53,12 +56,41 @@ jobs:
       - name: Tests
         run: bun run test
 
+  verify-web:
+    name: web-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Audit
+        run: bun audit
+
+      - name: Verify
+        run: bun run verify
+
+      - name: Install Playwright browsers
+        run: bunx playwright install --with-deps chromium
+
+      - name: E2E tests
+        run: bunx playwright test
+
   deploy-preview:
     name: api-deploy-preview
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: verify
+    needs: [verify, verify-web]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment: preview
     concurrency:
       group: api-deploy-preview
@@ -72,11 +104,12 @@ jobs:
       ENVIRONMENT: preview
       PASSKEYS_ENABLED: 'false'
       BETTER_AUTH_URL: https://preview.api.lapcraft.jlai.ca
-      AUTH_TRUSTED_ORIGINS: https://app.lapcraft.jlai.ca
+      AUTH_TRUSTED_ORIGINS: https://preview.app.lapcraft.jlai.ca
       AUTH_FROM_EMAIL: sign-in@lapcraft.jlai.ca
       OTP_DELIVERY: resend
       BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      PUBLIC_API_URL: https://preview.api.lapcraft.jlai.ca
     steps:
       - uses: actions/checkout@v5
 
@@ -84,8 +117,19 @@ jobs:
         with:
           bun-version: 1.4.5
 
-      - name: Install
+      - name: Install API
         run: bun install --frozen-lockfile
+
+      - name: Install web
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Build web
+        working-directory: web
+        run: bun run build
+
+      - name: Stage web assets
+        run: bun run stage:web
 
       - name: Migrate preview D1
         run: bunx wrangler d1 migrations apply lapcraft-preview --remote --env preview
@@ -95,10 +139,10 @@ jobs:
 
   deploy-production:
     name: api-deploy-production
-    if: github.event_name == 'workflow_dispatch'
-    needs: verify
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    needs: [verify, verify-web]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment: prod
     concurrency:
       group: api-deploy-production
@@ -117,17 +161,29 @@ jobs:
       OTP_DELIVERY: resend
       BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      PUBLIC_API_URL: https://api.lapcraft.jlai.ca
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.ref }}
 
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
 
-      - name: Install
+      - name: Install API
         run: bun install --frozen-lockfile
+
+      - name: Install web
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Build web
+        working-directory: web
+        run: bun run build
+
+      - name: Stage web assets
+        run: bun run stage:web
 
       - name: Migrate production D1
         run: bunx wrangler d1 migrations apply lapcraft-prod --remote

@@ -1,5 +1,3 @@
-@import './tokens.css';
-
 @font-face { font-family: 'Geist Sans'; src: url('/fonts/GeistSans-Regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
 @font-face { font-family: 'Geist Sans'; src: url('/fonts/GeistSans-Medium.woff2') format('woff2'); font-weight: 500; font-display: swap; }
 @font-face { font-family: 'Geist Sans'; src: url('/fonts/GeistSans-SemiBold.woff2') format('woff2'); font-weight: 600; font-display: swap; }
@@ -26,6 +24,8 @@
   --press-green-soft: #dceadf;
   --paper-radius: 2px;
   --paper-shadow: 0 1px 0 rgb(255 255 255 / 0.65), 0 16px 36px -26px rgb(48 32 10 / 0.5);
+  --sans: 'Geist Sans', system-ui, sans-serif;
+  --mono: 'Geist Mono', ui-monospace, monospace;
 }
 
 html {

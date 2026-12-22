@@ -8,17 +8,14 @@
     "preview": "astro preview",
     "check": "tsc --noEmit -p tsconfig.check.json",
     "audit": "bun audit",
-    "verify": "bun run check && bun run build && bun run test:worker",
-    "test:worker": "bun test test/worker.test.ts",
+    "verify": "bun run check && bun run build",
     "test": "bun run build && playwright test",
     "shots": "node tools/shots.mjs"
   },
   "dependencies": {
     "@astrojs/sitemap": "3.7.6",
     "@astrojs/svelte": "9.1.6",
-    "@better-auth/passkey": "^1.7.30",
     "astro": "7.4.13",
-    "better-auth": "^1.7.30",
     "posthog-js": "^1.454.2",
     "svelte": "5.58.0"
   },

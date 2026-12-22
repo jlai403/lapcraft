@@ -13,7 +13,8 @@
     "smoke": "bun tools/smoke.ts",
     "typecheck": "tsc --noEmit",
     "lint:boundaries": "bun tools/check-boundaries.ts",
-    "test": "vitest run && vitest run --config vitest.worker.config.ts"
+    "test": "vitest run && vitest run --config vitest.worker.config.ts",
+    "stage:web": "find assets -mindepth 1 ! -name .gitkeep -delete && cp -R ../web/build/. assets/"
   },
   "dependencies": {
     "@better-auth/passkey": "^1.7.30",

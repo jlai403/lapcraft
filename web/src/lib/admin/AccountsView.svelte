@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { AdminAccountSummaryDto, AdminAccountsQuery, AdminApi } from '../../lib/admin/api'
-  import { AdminApiError } from '../../lib/admin/api'
-  import { formatDateTime } from '../../lib/admin/format'
+  import type { AdminAccountSummaryDto, AdminAccountsQuery, AdminApi } from './api'
+  import { AdminApiError } from './api'
+  import { formatDateTime } from './format'
   import PaperBadge from './PaperBadge.svelte'
 
   interface Props {

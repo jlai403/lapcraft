@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { authClient } from '../../lib/admin/auth'
-  import { AdminApiError, apiBaseUrl, createAdminApi, type AdminApi } from '../../lib/admin/api'
+  import { authClient } from './auth'
+  import { AdminApiError, apiBaseUrl, createAdminApi, type AdminApi } from './api'
   import AccountDetail from './AccountDetail.svelte'
   import AccountsView from './AccountsView.svelte'
   import AdminsView from './AdminsView.svelte'
