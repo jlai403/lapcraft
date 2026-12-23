@@ -25,3 +25,15 @@ site/blob-report/
 
 # Seed lap export (private; contains driver PSN)
 tools/seed/
+
+# web
+web/node_modules/
+web/build/
+web/.svelte-kit/
+web/test-results/
+web/playwright-report/
+web/blob-report/
+
+# api web assets
+api/assets/*
+!api/assets/.gitkeep

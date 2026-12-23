@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_POLICY } from '../../config/limits'
 import { accountId } from '../core/account'
 import {
+  attachClip,
   deleteLap,
   draftLap,
   publish,
+  restore,
   storeTelemetry,
+  takeDown,
   tombstone,
   updateFacts,
   type DraftInput,
@@ -15,6 +18,7 @@ import {
 
 const owner = accountId('acct_1')!
 const now = '2026-12-12T00:00:00.000Z'
+const later = '2026-12-12T01:00:00.000Z'
 
 function input(overrides: Partial<DraftInput> = {}): DraftInput {
   return {
@@ -230,12 +234,136 @@ describe('deleteLap', () => {
 })
 
 describe('tombstone', () => {
-  it('keeps no telemetry reference, driver or country', () => {
-    const deleted = deleteLap(published({ driverCountry: 'GB' }), now)
+  it('keeps no telemetry reference, clip, driver or country', () => {
+    const clipped = attachClip(
+      published({ driverCountry: 'GB' }),
+      { key: 'accounts/acct_1/laps/lap-1/clip.mp4', bytes: 24 },
+      now,
+    )
+    if (!clipped.ok) throw new Error('expected clip')
+    const deleted = deleteLap(clipped.value, now)
     if (!deleted.ok) throw new Error('expected deleted')
     const cleared = tombstone(deleted.value, now)
     expect(cleared.telemetry).toBeNull()
+    expect(cleared.clip).toBeNull()
     expect(cleared.driver).toBeNull()
     expect(cleared.driverCountry).toBeNull()
+  })
+})
+
+const facts = {
+  trackId: '6e378b',
+  trackLabel: 'Suzuka Circuit',
+  carName: 'Dallara SF23',
+  driverPsnId: 'driver_one',
+  tyre: null,
+  tcs: null,
+  brakeBalance: null,
+  event: null,
+}
+
+function takenDown(): Lap {
+  const result = takeDown(published(), later)
+  if (!result.ok) throw new Error(JSON.stringify(result.error))
+  return result.value
+}
+
+describe('takeDown', () => {
+  it('moves a published lap to taken_down and updates updatedAt', () => {
+    const result = takeDown(published(), later)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.state).toBe('taken_down')
+    expect(result.value.updatedAt).toBe(later)
+  })
+
+  it('refuses a draft', () => {
+    expect(takeDown(draft(), later)).toEqual({
+      ok: false,
+      error: { code: 'conflict', current: 'draft' },
+    })
+  })
+
+  it('refuses a stored lap', () => {
+    expect(takeDown(stored(), later)).toEqual({
+      ok: false,
+      error: { code: 'conflict', current: 'stored' },
+    })
+  })
+
+  it('refuses a lap already taken down', () => {
+    expect(takeDown(takenDown(), later)).toEqual({
+      ok: false,
+      error: { code: 'conflict', current: 'taken_down' },
+    })
+  })
+
+  it('refuses a deleted lap', () => {
+    const deleted = deleteLap(published(), now)
+    if (!deleted.ok) throw new Error('expected deleted')
+    expect(takeDown(deleted.value, later)).toEqual({
+      ok: false,
+      error: { code: 'conflict', current: 'deleted' },
+    })
+  })
+})
+
+describe('restore', () => {
+  it('moves a taken down lap back to published and keeps publishedAt', () => {
+    const lap = takenDown()
+    const result = restore(lap, later)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.state).toBe('published')
+    expect(result.value.publishedAt).toBe(lap.publishedAt)
+    expect(result.value.updatedAt).toBe(later)
+  })
+
+  it('refuses every other state', () => {
+    const deleted = deleteLap(published(), now)
+    if (!deleted.ok) throw new Error('expected deleted')
+    const cases: Array<[Lap, 'draft' | 'stored' | 'published' | 'deleted']> = [
+      [draft(), 'draft'],
+      [stored(), 'stored'],
+      [published(), 'published'],
+      [deleted.value, 'deleted'],
+    ]
+    for (const [lap, current] of cases) {
+      expect(restore(lap, later)).toEqual({
+        ok: false,
+        error: { code: 'conflict', current },
+      })
+    }
+  })
+})
+
+describe('taken down lap guards', () => {
+  it('refuses publish with taken_down', () => {
+    expect(publish(takenDown(), later)).toEqual({
+      ok: false,
+      error: { code: 'conflict', current: 'taken_down' },
+    })
+  })
+
+  it('lets deleteLap move taken_down to deleted', () => {
+    const result = deleteLap(takenDown(), later)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.state).toBe('deleted')
+    expect(result.value.deletedAt).toBe(later)
+  })
+
+  it('refuses attachClip on taken_down', () => {
+    expect(attachClip(takenDown(), { key: 'clip.mp4', bytes: 10 }, later)).toEqual({
+      ok: false,
+      error: { code: 'conflict', current: 'taken_down' },
+    })
+  })
+
+  it('refuses updateFacts on taken_down', () => {
+    expect(updateFacts(takenDown(), facts, later, DEFAULT_POLICY)).toEqual({
+      ok: false,
+      error: { code: 'conflict', current: 'taken_down' },
+    })
   })
 })

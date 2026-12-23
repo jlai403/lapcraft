@@ -29,3 +29,6 @@ export type Refusal =
   | { code: 'conflict'; current: LapState }
   | { code: 'not_entitled'; action: 'clip_upload' | 'clip_fetch' }
   | { code: 'rate_limited'; retryAfterSec: number }
+  | { code: 'account_suspended' }
+  | { code: 'last_admin' }
+  | { code: 'cannot_suspend_self' }

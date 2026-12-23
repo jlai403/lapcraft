@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { getAccountProfile } from '../src/application/account'
 import { browseCommunity } from '../src/application/browse-community'
-import { beginClipUpload } from '../src/application/clip'
+import { beginClipUpload, openClip } from '../src/application/clip'
 import { createLap } from '../src/application/create-lap'
 import { getLapTelemetry } from '../src/application/get-lap'
 import { publishLap } from '../src/application/publish-lap'
@@ -95,6 +95,28 @@ function fakeClipStore(
   }
 }
 
+function fakeAdminRepository(
+  overrides: Partial<RequestServices['adminRepository']> = {},
+): RequestServices['adminRepository'] {
+  return {
+    isAdmin: async () => false,
+    isSuspended: async () => false,
+    suspension: async () => null,
+    findAccountByEmail: async () => null,
+    accountExists: async () => false,
+    activeAdminCount: async () => 0,
+    grantAdmin: async () => false,
+    revokeAdmin: async () => 'not_admin',
+    suspend: async () => 'missing',
+    unsuspend: async () => 'missing',
+    revokeSessions: async () => {},
+    ...overrides,
+  }
+}
+
+const auditLog: RequestServices['auditLog'] = { append: async () => {} }
+const idGenerator: RequestServices['idGenerator'] = { newId: () => 'generated-id' }
+
 describe('use case ports', () => {
   it('accepts only the account ports', async () => {
     const services: Pick<RequestServices, 'accountRepository' | 'clock'> = {
@@ -160,13 +182,14 @@ describe('use case ports', () => {
   })
 
   it('accepts only the lap read ports', async () => {
-    const services: Pick<RequestServices, 'lapRepository' | 'objectStore'> = {
+    const services: Pick<RequestServices, 'lapRepository' | 'objectStore' | 'adminRepository'> = {
       lapRepository: fakeLapRepository({
         findById: async () => fakeLap({ state: 'published', check: { status: 'ok' }, telemetry }),
       }),
       objectStore: fakeObjectStore({
         get: async () => ({ bytes: new Uint8Array([1, 2]), sha256: 'abc' }),
       }),
+      adminRepository: fakeAdminRepository(),
     }
 
     await expect(getLapTelemetry(services, { viewerId: accountId, lapId: 'lap-1' })).resolves.toEqual({
@@ -197,13 +220,38 @@ describe('use case ports', () => {
     })
   })
 
+  it('accepts only the visible clip ports', async () => {
+    const body = new ReadableStream()
+    const services: Pick<RequestServices, 'lapRepository' | 'clipStore' | 'adminRepository'> = {
+      lapRepository: fakeLapRepository({
+        findById: async () =>
+          fakeLap({
+            state: 'published',
+            check: { status: 'ok' },
+            clip: { key: 'accounts/account-1/laps/lap-1/clip.mp4', bytes: 24 },
+          }),
+      }),
+      clipStore: fakeClipStore({
+        stream: async () => ({ body, bytes: 24 }),
+      }),
+      adminRepository: fakeAdminRepository(),
+    }
+
+    await expect(openClip(services, { viewerId: accountId, lapId: 'lap-1' })).resolves.toEqual({
+      ok: true,
+      value: { body, bytes: 24 },
+    })
+  })
+
   it('accepts only the publish ports', async () => {
-    const services: Pick<RequestServices, 'lapRepository' | 'clock'> = {
+    const services: Pick<RequestServices, 'lapRepository' | 'clock' | 'auditLog' | 'idGenerator'> = {
       lapRepository: fakeLapRepository({
         findById: async () => fakeLap({ state: 'stored', check: { status: 'ok' }, telemetry }),
         update: async () => true,
       }),
       clock,
+      auditLog,
+      idGenerator,
     }
 
     const result = await publishLap(services, { accountId, lapId: 'lap-1' })
@@ -216,11 +264,16 @@ describe('use case ports', () => {
   })
 
   it('accepts only the telemetry ports', async () => {
-    const services: Pick<RequestServices, 'lapRepository' | 'objectStore' | 'policy' | 'clock'> = {
+    const services: Pick<
+      RequestServices,
+      'lapRepository' | 'objectStore' | 'policy' | 'clock' | 'auditLog' | 'idGenerator'
+    > = {
       lapRepository: fakeLapRepository(),
       objectStore: fakeObjectStore(),
       policy: DEFAULT_POLICY,
       clock,
+      auditLog,
+      idGenerator,
     }
 
     await expect(
@@ -236,7 +289,10 @@ describe('use case ports', () => {
 
   it('accepts only the unpublish ports', async () => {
     let deletedKey = ''
-    const services: Pick<RequestServices, 'lapRepository' | 'objectStore' | 'clipStore' | 'clock'> = {
+    const services: Pick<
+      RequestServices,
+      'lapRepository' | 'objectStore' | 'clipStore' | 'clock' | 'auditLog' | 'idGenerator'
+    > = {
       lapRepository: fakeLapRepository({
         findById: async () => fakeLap({ state: 'published', check: { status: 'ok' }, telemetry }),
         update: async () => true,
@@ -248,6 +304,8 @@ describe('use case ports', () => {
       }),
       clipStore: fakeClipStore(),
       clock,
+      auditLog,
+      idGenerator,
     }
 
     await expect(unpublishLap(services, { accountId, lapId: 'lap-1' })).resolves.toEqual({

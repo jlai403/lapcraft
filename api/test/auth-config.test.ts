@@ -4,7 +4,7 @@ import { resolveAuthConfig } from '../src/main/auth'
 const bindings = {
   BETTER_AUTH_SECRET: 'test-secret-at-least-32-characters-long',
   BETTER_AUTH_URL: 'https://api.lapcraft.jlai.ca',
-  AUTH_TRUSTED_ORIGINS: 'https://lapcraft.jlai.ca, https://app.lapcraft.jlai.ca',
+  AUTH_TRUSTED_ORIGINS: 'https://app.lapcraft.jlai.ca',
   PASSKEYS_ENABLED: 'true' as const,
   OTP_DELIVERY: 'resend' as const,
   RESEND_API_KEY: 're_test_key',
@@ -18,7 +18,7 @@ describe('resolveAuthConfig', () => {
     expect(config.secret).toBe(bindings.BETTER_AUTH_SECRET)
     expect(config.baseURL).toBe('https://api.lapcraft.jlai.ca')
     expect(config.passkeys).toBe(true)
-    expect(config.trustedOrigins).toEqual(['https://lapcraft.jlai.ca', 'https://app.lapcraft.jlai.ca'])
+    expect(config.trustedOrigins).toEqual(['https://app.lapcraft.jlai.ca'])
     expect(config.otp).toEqual({ kind: 'resend', apiKey: 're_test_key', from: 'sign-in@lapcraft.jlai.ca' })
   })
 
@@ -44,8 +44,8 @@ describe('resolveAuthConfig', () => {
     expect(() => resolveAuthConfig({ ...bindings, AUTH_TRUSTED_ORIGINS: ' ' })).toThrow(
       'AUTH_TRUSTED_ORIGINS must list at least one origin',
     )
-    expect(() => resolveAuthConfig({ ...bindings, AUTH_TRUSTED_ORIGINS: 'https://lapcraft.jlai.ca/path' })).toThrow(
-      'AUTH_TRUSTED_ORIGINS contains a non-origin value: https://lapcraft.jlai.ca/path',
+    expect(() => resolveAuthConfig({ ...bindings, AUTH_TRUSTED_ORIGINS: 'https://app.lapcraft.jlai.ca/path' })).toThrow(
+      'AUTH_TRUSTED_ORIGINS contains a non-origin value: https://app.lapcraft.jlai.ca/path',
     )
   })
 })

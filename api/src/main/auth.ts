@@ -1,10 +1,11 @@
-import { betterAuth, type BetterAuthOptions } from 'better-auth'
+import { APIError, betterAuth, type BetterAuthOptions } from 'better-auth'
 import { bearer } from 'better-auth/plugins/bearer'
 import { emailOTP } from 'better-auth/plugins/email-otp'
 import { passkey } from '@better-auth/passkey'
 import type { Env } from '../config/env'
 import { accountId } from '../domain/core/account'
 import type { Auth } from '../http/auth'
+import { d1AdminRepository } from '../persistence/d1/admin-repository'
 import {
   createOtpSender,
   resolveOtpDelivery,
@@ -72,9 +73,11 @@ type Options = {
   passkeys: boolean
   trustedOrigins: string[]
   sendOtp: (message: OtpMessage) => Promise<void>
+  isSuspended?: (userId: string) => Promise<boolean>
 }
 
 export function authOptions(options: Options): BetterAuthOptions {
+  const isSuspended = options.isSuspended
   return {
     appName: 'LapCraft',
     secret: options.secret,
@@ -99,6 +102,24 @@ export function authOptions(options: Options): BetterAuthOptions {
       // Cloudflare sets cf-connecting-ip; Better Auth buckets all clients together without it.
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
     },
+    ...(isSuspended === undefined
+      ? {}
+      : {
+          databaseHooks: {
+            session: {
+              create: {
+                before: async (session) => {
+                  if (await isSuspended(session.userId)) {
+                    throw APIError.from('FORBIDDEN', {
+                      message: 'Account suspended',
+                      code: 'ACCOUNT_SUSPENDED',
+                    })
+                  }
+                },
+              },
+            },
+          },
+        }),
     plugins: [
       bearer(),
       emailOTP({
@@ -119,6 +140,7 @@ export function createAuth(
   sendOtp?: (message: OtpMessage) => Promise<void>,
 ): Auth {
   const config = resolveAuthConfig(bindings)
+  const adminRepository = d1AdminRepository(bindings.DB)
   const instance = betterAuth({
     ...authOptions({
       secret: config.secret,
@@ -126,6 +148,10 @@ export function createAuth(
       passkeys: config.passkeys,
       trustedOrigins: config.trustedOrigins,
       sendOtp: sendOtp ?? createOtpSender(config.otp),
+      isSuspended: async (userId) => {
+        const id = accountId(userId)
+        return id !== null && adminRepository.isSuspended(id)
+      },
     }),
     database: bindings.DB,
   })

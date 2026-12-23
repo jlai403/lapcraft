@@ -4,6 +4,7 @@ export type Env = {
   Bindings: {
     DB: D1Database
     OBJECTS: R2Bucket
+    ASSETS: Fetcher
     ENVIRONMENT: 'development' | 'preview' | 'production'
     PASSKEYS_ENABLED: 'true' | 'false'
     BETTER_AUTH_SECRET: string

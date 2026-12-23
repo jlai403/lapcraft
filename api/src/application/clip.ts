@@ -10,6 +10,7 @@ import { isoNow } from './time'
 import type { RequestServices } from './ports'
 
 type ClipServices = Pick<RequestServices, 'lapRepository' | 'clipStore' | 'policy' | 'clock'>
+type VisibleClipServices = Pick<RequestServices, 'lapRepository' | 'clipStore' | 'adminRepository'>
 
 export type ClipTicket = {
   uploadId: string
@@ -122,7 +123,7 @@ export async function completeClipUpload(
 }
 
 export async function openClip(
-  services: ClipServices,
+  services: VisibleClipServices,
   input: { viewerId: AccountId; lapId: string },
 ): Promise<Result<ClipStream, Refusal>> {
   const visible = await loadVisibleLap(services, input.lapId, input.viewerId)

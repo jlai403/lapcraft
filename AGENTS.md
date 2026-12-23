@@ -21,7 +21,7 @@ Focused unit tests:
 cd android && ANDROID_HOME=/opt/android-sdk ./gradlew :app:testDebugUnitTest --tests '*LapPlayerScreenTest'
 ```
 
-Site (Astro + Svelte, Cloudflare Worker):
+Site (Astro + Svelte marketing Worker):
 
 ```sh
 cd site
@@ -33,6 +33,16 @@ cd ..
 ./tools/site-assets.sh --check
 ```
 
+Web app (SvelteKit static SPA served by the API Worker):
+
+```sh
+cd web
+bun install --frozen-lockfile
+bun run verify
+bun run test
+bun run dev
+```
+
 API (Hono Worker on D1 and R2):
 
 ```sh
@@ -42,6 +52,8 @@ bun run db:migrate       # apply migrations to local D1
 bun run dev              # varlock-wrangler dev: validated env, local D1 and R2
 bun run smoke            # publish and fetch the Suzuka fixture against the local API
 ../tools/community/seed-local.sh --yes  # publish the two seed laps, with replays, as two accounts
+bun run admin -- grant <email> [--local | --env preview | --env production]  # bootstrap an admin in D1
+bun run admin -- revoke <email> [--local | --env preview | --env production]
 bun run typecheck
 bun run lint:boundaries  # import-direction rules
 bun run test             # unit tests, then the Worker tests on local D1 and R2
@@ -56,7 +68,8 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 - `:core` holds pure Kotlin domain logic: samples, sessions, playback clock, clip trim math, track identification, and the HUD timer reader. No Android UI.
 - `:app` holds Compose UI, the capture service, replay import and playback, settings, and the updater.
 - `:community` holds the community client as pure JVM: API, DTO mapping, account profile and settings calls, publish and fetch use cases, link parsing. No Android, no Compose.
-- `api/` is the Cloudflare Worker; its layers, schema and deployment are in `docs/specs/2026-12-11-community-architecture.md`.
+- `api/` is the Cloudflare Worker serving the API and the built `web/` assets; its layers, schema and deployment are in `docs/specs/2026-12-11-community-architecture.md`.
+- `web/` is the SvelteKit static SPA for the browser web app and admin console, built with Vite and served by the API Worker.
 - `site/` is the Astro + Svelte marketing site on a Cloudflare Worker.
 
 ## Non-negotiables

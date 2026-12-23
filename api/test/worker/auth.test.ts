@@ -70,4 +70,43 @@ describe('auth', () => {
     const response = await app.request('/v1/me', { headers: { Authorization: 'Bearer nope' } }, bindings)
     expect(response.status).toBe(401)
   })
+
+  it('sets host-only session cookies in production', async () => {
+    const productionBindings = {
+      ...bindings,
+      ENVIRONMENT: 'production' as const,
+      BETTER_AUTH_URL: 'https://api.lapcraft.jlai.ca',
+    }
+    const email = 'production-cookie@example.com'
+    const send = await app.request(
+      '/api/auth/email-otp/send-verification-otp',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, type: 'sign-in' }),
+      },
+      productionBindings,
+    )
+    expect(send.status).toBe(200)
+    expect(otp.startsWith(`${email}:`)).toBe(true)
+    const code = otp.slice(email.length + 1)
+
+    const signIn = await app.request(
+      '/api/auth/sign-in/email-otp',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, otp: code }),
+      },
+      productionBindings,
+    )
+    expect(signIn.status).toBe(200)
+    const cookies = (signIn.headers as Headers & { getSetCookie(): string[] }).getSetCookie()
+    expect(cookies.length).toBeGreaterThan(0)
+    for (const cookie of cookies) {
+      expect(cookie.toLowerCase()).not.toContain('domain=')
+      expect(cookie.toLowerCase()).toContain('httponly')
+      expect(cookie.toLowerCase()).toContain('secure')
+    }
+  })
 })
