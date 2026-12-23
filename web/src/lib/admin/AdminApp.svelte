@@ -17,6 +17,54 @@
     | { name: 'lap' | 'account'; id: string }
 
   type Access = 'signed-out' | 'checking' | 'granted' | 'denied' | 'suspended' | 'error'
+  type NavKey = 'overview' | 'laps' | 'accounts' | 'admins' | 'audit'
+
+  const NAV_ITEMS: readonly { key: NavKey; href: string; label: string; paths: readonly string[] }[] = [
+    {
+      key: 'overview',
+      href: '#/',
+      label: 'Overview',
+      paths: ['M4 4h6v6H4z', 'M14 4h6v6h-6z', 'M4 14h6v6H4z', 'M14 14h6v6h-6z'],
+    },
+    {
+      key: 'laps',
+      href: '#/laps',
+      label: 'Laps',
+      paths: ['M6 3v18', 'M6 4h11l-2 4 2 4H6'],
+    },
+    {
+      key: 'accounts',
+      href: '#/accounts',
+      label: 'Accounts',
+      paths: [
+        'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+        'M2 21a7 7 0 0 1 14 0',
+        'M16 4.5a4 4 0 0 1 0 7',
+        'M17 14.5a6.5 6.5 0 0 1 5 6.5',
+      ],
+    },
+    {
+      key: 'admins',
+      href: '#/admins',
+      label: 'Admins',
+      paths: ['M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6z', 'M9 12l2 2 4-4'],
+    },
+    {
+      key: 'audit',
+      href: '#/audit',
+      label: 'Audit log',
+      paths: ['M8 4H6v17h12V4h-2', 'M10 2h4v4h-4z', 'M9 11h6', 'M9 15h6', 'M9 19h4'],
+    },
+  ]
+
+  function activeSection(name: Route['name']): NavKey | null {
+    if (name === 'lap') return 'laps'
+    if (name === 'account') return 'accounts'
+    if (name === 'overview' || name === 'laps' || name === 'accounts' || name === 'admins' || name === 'audit') {
+      return name
+    }
+    return null
+  }
 
   const api: AdminApi = createAdminApi(apiBaseUrl())
 
@@ -31,6 +79,7 @@
   let signingOut = $state(false)
 
   const showNav = $derived(signedIn && access === 'granted' && !checking)
+  const currentSection = $derived(activeSection(route.name))
 
   function decodeSegment(value: string): string {
     try {
@@ -195,21 +244,11 @@
     {#if showNav}
       <nav class="admin-nav" aria-label="Admin sections">
         <div class="admin-wrap admin-nav-inner">
-          <a href="#/" aria-current={route.name === 'overview' ? 'page' : undefined}>Overview</a>
-          <a
-            href="#/laps"
-            aria-current={route.name === 'laps' || route.name === 'lap' ? 'page' : undefined}
-          >
-            Laps
-          </a>
-          <a
-            href="#/accounts"
-            aria-current={route.name === 'accounts' || route.name === 'account' ? 'page' : undefined}
-          >
-            Accounts
-          </a>
-          <a href="#/admins" aria-current={route.name === 'admins' ? 'page' : undefined}>Admins</a>
-          <a href="#/audit" aria-current={route.name === 'audit' ? 'page' : undefined}>Audit log</a>
+          {#each NAV_ITEMS as item (item.key)}
+            <a href={item.href} aria-current={currentSection === item.key ? 'page' : undefined}>
+              {item.label}
+            </a>
+          {/each}
         </div>
       </nav>
     {/if}
@@ -289,4 +328,24 @@
       {/if}
     </div>
   </main>
+  {#if showNav}
+    <nav class="admin-tabbar" aria-label="Admin sections">
+      <div class="admin-tabbar-inner">
+        {#each NAV_ITEMS as item (item.key)}
+          <a
+            class="admin-tab"
+            href={item.href}
+            aria-current={currentSection === item.key ? 'page' : undefined}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              {#each item.paths as path (path)}
+                <path d={path} />
+              {/each}
+            </svg>
+            <span>{item.label}</span>
+          </a>
+        {/each}
+      </div>
+    </nav>
+  {/if}
 </div>

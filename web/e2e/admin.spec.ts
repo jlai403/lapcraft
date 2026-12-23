@@ -765,25 +765,30 @@ test('signed in non-admin sees no access and can sign out', async ({ page }) => 
   expect(state.signOutCalls).toBe(1)
 })
 
-test('admin page is noindex and uses the paper shell', async ({ page }) => {
+test('admin page is noindex and uses the dark app shell', async ({ page }) => {
   await mockAdminApi(page)
   await page.goto('/admin')
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'noindex, nofollow')
   await expect(page.getByRole('heading', { level: 1, name: 'LapCraft Admin' })).toBeVisible()
-  const paper = await page.evaluate(() => {
+  const shell = await page.evaluate(() => {
     const body = getComputedStyle(document.body)
     const grain = getComputedStyle(document.body, '::before')
+    const root = getComputedStyle(document.documentElement)
     return {
       background: body.backgroundColor,
       grain: grain.backgroundImage,
       font: body.fontFamily,
-      paper: getComputedStyle(document.documentElement).getPropertyValue('--paper').trim(),
+      bg: root.getPropertyValue('--bg').trim(),
+      scheme: root.colorScheme,
+      themeColor: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
     }
   })
-  expect(paper.paper).not.toBe('')
-  expect(paper.background).toBe('rgb(244, 239, 227)')
-  expect(paper.grain).not.toBe('none')
-  expect(paper.font).toContain('Geist Sans')
+  expect(shell.bg).toBe('#0d1114')
+  expect(shell.background).toBe('rgb(13, 17, 20)')
+  expect(shell.grain).toBe('none')
+  expect(shell.font).toContain('Geist Sans')
+  expect(shell.scheme).toContain('dark')
+  expect(shell.themeColor).toBe('#0d1114')
 })
 
 test('passkey button follows the auth config', async ({ page }) => {
@@ -820,6 +825,106 @@ test('mobile viewport has no horizontal overflow', async ({ page }) => {
     await expect(page.getByRole('heading', { name: route.heading, exact: true })).toBeVisible()
     expect(await hasOverflow(page)).toBe(false)
   }
+})
+
+test('narrow mobile viewport has no horizontal overflow', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 })
+  await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin')
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+  expect(await hasOverflow(page)).toBe(false)
+
+  for (const hash of ['#/laps', '#/laps/lap-1', '#/accounts', '#/accounts/acct-owner', '#/admins', '#/audit']) {
+    await page.goto(`/admin${hash}`)
+    expect(await hasOverflow(page)).toBe(false)
+  }
+})
+
+test('mobile navigation uses bottom tabs with touch-sized targets', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin')
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+
+  const tabbar = page.locator('.admin-tabbar')
+  await expect(tabbar).toBeVisible()
+  await expect(page.locator('.admin-nav')).toBeHidden()
+  const tabs = tabbar.getByRole('link')
+  await expect(tabs).toHaveCount(5)
+
+  const boxes = await tabs.evaluateAll((elements) =>
+    elements.map((element) => {
+      const box = element.getBoundingClientRect()
+      return { width: box.width, height: box.height }
+    }),
+  )
+  for (const box of boxes) {
+    expect(box.width).toBeGreaterThanOrEqual(44)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+  }
+  expect(await tabbar.evaluate((element) => getComputedStyle(element).position)).toBe('fixed')
+
+  await tabbar.getByRole('link', { name: 'Accounts', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Accounts', exact: true })).toBeVisible()
+  await expect(tabbar.getByRole('link', { name: 'Accounts', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  )
+})
+
+test('mobile filters and inputs use touch-friendly sizing', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockAdminApi(page, { signedIn: true })
+  await page.goto('/admin#/laps')
+  await expect(page.getByRole('heading', { name: 'Laps', exact: true })).toBeVisible()
+
+  const search = page.getByLabel('Search')
+  expect(await search.evaluate((element) => getComputedStyle(element).fontSize)).toBe('16px')
+  const form = page.locator('.paper-filter-bar')
+  const boxes = await form
+    .locator('.paper-input, .paper-select, .paper-btn')
+    .evaluateAll((elements) =>
+      elements.map((element) => {
+        const box = element.getBoundingClientRect()
+        return { width: box.width, height: box.height }
+      }),
+    )
+  for (const box of boxes) {
+    expect(box.height).toBeGreaterThanOrEqual(44)
+  }
+  const formWidth = await form.evaluate((element) => element.getBoundingClientRect().width)
+  expect(boxes.at(-1)?.width).toBeGreaterThanOrEqual(formWidth - 2)
+})
+
+test('confirm dialog becomes a bottom sheet on phones', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const state = await mockAdminApi(page, { signedIn: true })
+  state.accountDetails['acct-owner'] = makeAccountDetail(false)
+  await page.goto('/admin#/accounts/acct-owner')
+  await page.getByRole('button', { name: 'Suspend', exact: true }).click()
+  const dialog = page.locator('.paper-dialog')
+  await expect(dialog).toBeVisible()
+  await dialog.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)))
+  const box = await dialog.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return {
+      left: rect.left,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      radius: getComputedStyle(element).borderTopLeftRadius,
+    }
+  })
+  expect(box.left).toBeGreaterThanOrEqual(0)
+  expect(box.right).toBeLessThanOrEqual(box.viewportWidth)
+  expect(box.bottom).toBeLessThanOrEqual(box.viewportHeight)
+  expect(box.viewportHeight - box.bottom).toBeLessThanOrEqual(1)
+  expect(box.width).toBeGreaterThanOrEqual(box.viewportWidth - 1)
+  expect(box.height).toBeLessThanOrEqual(box.viewportHeight * 0.9 + 1)
+  expect(box.radius).toBe('22px')
 })
 
 test('dashboard renders counts, storage totals, verdict buckets and recent audit', async ({ page }) => {
