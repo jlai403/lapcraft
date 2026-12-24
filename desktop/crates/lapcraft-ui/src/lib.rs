@@ -1,3 +1,5 @@
-mod shell;
+mod app;
+mod input;
+mod theme;
 
-pub use shell::run_shell;
+pub use app::run_app;

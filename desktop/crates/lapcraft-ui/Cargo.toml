@@ -7,6 +7,10 @@ license.workspace = true
 [dependencies]
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+lapcraft-app = { path = "../lapcraft-app" }
+lapcraft-domain = { path = "../lapcraft-domain" }
+lapcraft-formats = { path = "../lapcraft-formats" }
+lapcraft-storage = { path = "../lapcraft-storage" }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
