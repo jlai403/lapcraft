@@ -14,10 +14,13 @@ not copies of Android source.
 - `sha256`: lower-case hex SHA-256 of the fixture file bytes.
 
 Fixtures are generated from the Android implementation or the repository
-reference tools, not written by hand. The first fixture,
-`protocol/packet-a-basic.json`, is written by the opt-in Android
-`ConformanceWriteTest` when `LAPCRAFT_WRITE_CONFORMANCE` points at this
-directory.
+reference tools, not written by hand. The opt-in Android
+`ConformanceWriteTest` and `SessionConformanceWriteTest` write
+`protocol/packet-a-basic.json`, `records/lap-record-v3.json`,
+`telemetry/lap-telemetry-v2.json` and `archive/library-format2.zip` when
+`LAPCRAFT_WRITE_CONFORMANCE` points at this directory. The archive fixture
+uses a fixed export timestamp and fixed zip entry times so the bytes stay
+deterministic.
 
 Both implementations verify the manifest and every recorded hash. When
 shared behavior changes, update the generator and the shared fixture together
