@@ -15,8 +15,8 @@ window from `desktop/crates/lapcraft`.
 - `Modifier+K` opens the command palette. Typing filters the placeholder
   commands, Up and Down move the selection, Enter runs the command and Escape
   closes the palette and restores the previous focus owner.
-- `F1` opens shortcut help and Escape closes it. The `?` binding is scoped to
-  `Shell && !TextInput`, so it only opens help outside text fields.
+- `F1` opens shortcut help and Escape closes it. The `F1` and `?` bindings are
+  scoped to `Shell && !TextInput`, so they only open help outside text fields.
 - Tab and Shift-Tab move through the focusable controls. Each focused control
   draws an accent border. Enter and Space activate focused buttons through
   GPUI keyboard click handling.
@@ -25,9 +25,10 @@ window from `desktop/crates/lapcraft`.
   actions. Printable keys have no modifier-less global shortcut binding in the
   `TextInput` context.
 - Overlays live on a stack. Escape closes only the topmost overlay and restores
-  focus to the owner saved when that overlay opened.
-- `gpui` and `gpui_platform` are pinned to `=0.3.0` in `desktop/Cargo.toml`
-  and `desktop/Cargo.lock`.
+  focus to the owner saved when that overlay opened. The palette does not open
+  while help is the top overlay.
+- `gpui` and `gpui_platform` are pinned to `=0.3.0` in
+  `desktop/crates/lapcraft-ui/Cargo.toml` and locked in `desktop/Cargo.lock`.
 
 ### Automated verification on the virtualized Debian host
 
@@ -47,10 +48,10 @@ Results with Rust 1.100.1 from `desktop/`:
 
 - `cargo fmt --all --check`: passed.
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`: passed.
-- `cargo test --workspace`: passed, 9 `lapcraft-ui` tests and 1
+- `cargo test --workspace`: passed, 14 `lapcraft-ui` tests and 1
   `lapcraft-conformance` test.
 - `cargo run -p lapcraft`: started in headless mode without a window or display
-  server and stayed in the event loop until a 15 second `timeout` stopped it.
+  server and stayed in the event loop until an 8 second `timeout` stopped it.
   This is a startup and layout smoke check only, not a keyboard or visual test.
 
 The CI workflow runs the same checks on Ubuntu 24.04 and macOS, checks Windows

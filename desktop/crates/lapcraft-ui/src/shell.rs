@@ -182,10 +182,12 @@ impl ShellModel {
         self.last_action = format!("Selected {}", section.label());
     }
 
-    pub(crate) fn open_palette(&mut self) {
-        if !self.has_overlay(Overlay::Palette) {
-            self.overlays.push(Overlay::Palette);
+    pub(crate) fn open_palette(&mut self) -> bool {
+        if self.top_overlay() == Some(Overlay::Help) || self.has_overlay(Overlay::Palette) {
+            return false;
         }
+        self.overlays.push(Overlay::Palette);
+        true
     }
 
     pub(crate) fn open_help(&mut self) {
@@ -522,8 +524,8 @@ impl TextField {
         self.state.content()
     }
 
-    fn set_tab_stop(&self, tab_stop: bool) {
-        self.focus_handle.clone().tab_stop(tab_stop);
+    fn set_tab_stop(&mut self, tab_stop: bool) {
+        self.focus_handle = self.focus_handle.clone().tab_stop(tab_stop);
     }
 
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1054,11 +1056,10 @@ impl Shell {
             window.focus(&handle, cx);
             return;
         }
-        if self.model.has_overlay(Overlay::Palette) {
+        if !self.model.open_palette() {
             return;
         }
         self.overlay_focus.push(window.focused(cx));
-        self.model.open_palette();
         self.palette_selected = 0;
         self.palette_field
             .update(cx, |field, cx| field.clear(window, cx));
@@ -1459,24 +1460,27 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let top_overlay = self.model.top_overlay();
         let overlay_open = top_overlay.is_some();
-        for (index, handle) in self.nav_handles.iter().enumerate() {
-            handle
+        for (index, handle) in self.nav_handles.iter_mut().enumerate() {
+            *handle = handle
                 .clone()
                 .tab_index((index + 1) as isize)
                 .tab_stop(!overlay_open);
         }
-        self.content_handle
+        self.content_handle = self
+            .content_handle
             .clone()
             .tab_index(5)
             .tab_stop(!overlay_open);
-        self.ime_field.read(cx).set_tab_stop(!overlay_open);
-        self.palette_field
-            .read(cx)
-            .set_tab_stop(top_overlay == Some(Overlay::Palette));
-        self.help_handle
+        self.help_handle = self
+            .help_handle
             .clone()
             .tab_index(101)
             .tab_stop(top_overlay == Some(Overlay::Help));
+        self.ime_field
+            .update(cx, |field, _| field.set_tab_stop(!overlay_open));
+        self.palette_field.update(cx, |field, _| {
+            field.set_tab_stop(top_overlay == Some(Overlay::Palette));
+        });
 
         let palette_open = self.model.has_overlay(Overlay::Palette);
         let help_open = self.model.has_overlay(Overlay::Help);
@@ -1533,6 +1537,8 @@ fn load_binding(
     KeyBinding::load(keystroke, action, predicate, false, None, cx).expect("valid key binding")
 }
 
+const HELP_SHORTCUT_CONTEXT: &str = "Shell && !TextInput";
+
 fn bind_keys(cx: &mut App) {
     let bindings = [
         load_binding(cx, "secondary-1", Box::new(SelectLibrary), Some("Shell")),
@@ -1540,8 +1546,8 @@ fn bind_keys(cx: &mut App) {
         load_binding(cx, "secondary-3", Box::new(SelectRecord), Some("Shell")),
         load_binding(cx, "secondary-4", Box::new(SelectSettings), Some("Shell")),
         load_binding(cx, "secondary-k", Box::new(OpenPalette), Some("Shell")),
-        load_binding(cx, "f1", Box::new(OpenHelp), Some("Shell")),
-        load_binding(cx, "?", Box::new(OpenHelp), Some("Shell && !TextInput")),
+        load_binding(cx, "f1", Box::new(OpenHelp), Some(HELP_SHORTCUT_CONTEXT)),
+        load_binding(cx, "?", Box::new(OpenHelp), Some(HELP_SHORTCUT_CONTEXT)),
         load_binding(cx, "escape", Box::new(CloseTopOverlay), Some("Shell")),
         load_binding(cx, "tab", Box::new(FocusNext), Some("Shell")),
         load_binding(cx, "shift-tab", Box::new(FocusPrev), Some("Shell")),
@@ -1591,7 +1597,35 @@ pub fn run_shell() -> gpui::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{KeyContext, TestAppContext, VisualTestContext};
+
     use super::*;
+
+    fn with_shell(test: impl FnOnce(Entity<Shell>, &mut VisualTestContext)) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (shell, cx) = app.add_window_view(Shell::new);
+        test(shell, cx);
+    }
+
+    fn tab_stops(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+    ) -> (Vec<bool>, bool, bool, bool, bool) {
+        shell.read_with(cx, |shell, cx| {
+            (
+                shell
+                    .nav_handles
+                    .iter()
+                    .map(|handle| handle.tab_stop)
+                    .collect(),
+                shell.content_handle.tab_stop,
+                shell.ime_field.read(cx).focus_handle.tab_stop,
+                shell.palette_field.read(cx).focus_handle.tab_stop,
+                shell.help_handle.tab_stop,
+            )
+        })
+    }
 
     #[test]
     fn section_selection_updates_the_active_section() {
@@ -1630,7 +1664,7 @@ mod tests {
     #[test]
     fn escape_closes_only_the_topmost_overlay() {
         let mut model = ShellModel::new();
-        model.open_palette();
+        assert!(model.open_palette());
         model.open_help();
         assert_eq!(model.top_overlay(), Some(Overlay::Help));
         assert_eq!(model.close_top_overlay(), Some(Overlay::Help));
@@ -1639,6 +1673,115 @@ mod tests {
         assert_eq!(model.close_top_overlay(), Some(Overlay::Palette));
         assert_eq!(model.top_overlay(), None);
         assert_eq!(model.close_top_overlay(), None);
+    }
+
+    #[test]
+    fn palette_does_not_open_above_help() {
+        let mut model = ShellModel::new();
+        model.open_help();
+        assert!(!model.open_palette());
+        assert_eq!(model.top_overlay(), Some(Overlay::Help));
+        assert!(!model.has_overlay(Overlay::Palette));
+
+        assert_eq!(model.close_top_overlay(), Some(Overlay::Help));
+        assert!(model.open_palette());
+        assert_eq!(model.top_overlay(), Some(Overlay::Palette));
+        assert!(!model.open_palette());
+    }
+
+    #[test]
+    fn unmodified_help_shortcuts_require_shell_without_text_input() {
+        let predicate = KeyBindingContextPredicate::parse(HELP_SHORTCUT_CONTEXT).unwrap();
+        let shell = [KeyContext::parse("Shell").unwrap()];
+        let shell_text_input = [
+            KeyContext::parse("Shell").unwrap(),
+            KeyContext::parse("TextInput").unwrap(),
+        ];
+        assert!(predicate.eval(&shell));
+        assert!(!predicate.eval(&shell_text_input));
+    }
+
+    #[test]
+    fn overlay_tab_stops_disable_background_controls() {
+        with_shell(|shell, cx| {
+            assert_eq!(
+                tab_stops(&shell, cx),
+                (vec![true, true, true, true], true, true, false, false)
+            );
+
+            cx.simulate_keystrokes("secondary-k");
+            assert_eq!(
+                tab_stops(&shell, cx),
+                (vec![false, false, false, false], false, false, true, false)
+            );
+            let palette_focus = shell.read_with(cx, |shell, cx| {
+                shell.palette_field.read(cx).focus_handle.clone()
+            });
+            cx.simulate_keystrokes("tab");
+            assert_eq!(
+                cx.update(|window, cx| window.focused(cx).map(|handle| handle == palette_focus)),
+                Some(true)
+            );
+
+            cx.simulate_keystrokes("escape");
+            assert_eq!(
+                tab_stops(&shell, cx),
+                (vec![true, true, true, true], true, true, false, false)
+            );
+
+            cx.simulate_keystrokes("f1");
+            assert_eq!(
+                tab_stops(&shell, cx),
+                (vec![false, false, false, false], false, false, false, true)
+            );
+            let help_focus = shell.read_with(cx, |shell, _| shell.help_handle.clone());
+            cx.simulate_keystrokes("tab");
+            assert_eq!(
+                cx.update(|window, cx| window.focused(cx).map(|handle| handle == help_focus)),
+                Some(true)
+            );
+        });
+    }
+
+    #[test]
+    fn palette_stays_closed_while_help_is_open() {
+        with_shell(|shell, cx| {
+            cx.simulate_keystrokes("f1");
+            let help_focus = shell.read_with(cx, |shell, _| shell.help_handle.clone());
+            cx.simulate_keystrokes("secondary-k");
+            assert_eq!(
+                shell.read_with(cx, |shell, _| shell.model.top_overlay()),
+                Some(Overlay::Help)
+            );
+            assert!(!shell.read_with(cx, |shell, _| shell.model.has_overlay(Overlay::Palette)));
+            assert_eq!(
+                cx.update(|window, cx| window.focused(cx).map(|handle| handle == help_focus)),
+                Some(true)
+            );
+        });
+    }
+
+    #[test]
+    fn unmodified_help_shortcuts_do_not_fire_in_text_field() {
+        with_shell(|shell, cx| {
+            let ime_focus = shell.read_with(cx, |shell, cx| {
+                shell.ime_field.read(cx).focus_handle.clone()
+            });
+            cx.update(|window, cx| window.focus(&ime_focus, cx));
+            cx.simulate_keystrokes("f1 ?");
+            assert_eq!(
+                shell.read_with(cx, |shell, _| shell.model.top_overlay()),
+                None
+            );
+
+            let content_focus = shell.read_with(cx, |shell, _| shell.content_handle.clone());
+            cx.update(|window, cx| window.focus(&content_focus, cx));
+            cx.simulate_keystrokes("f1");
+            assert_eq!(
+                shell.read_with(cx, |shell, _| shell.model.top_overlay()),
+                Some(Overlay::Help)
+            );
+        });
     }
 
     #[test]
