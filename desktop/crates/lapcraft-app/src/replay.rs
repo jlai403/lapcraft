@@ -20,7 +20,7 @@ use lapcraft_media::{
 };
 use lapcraft_storage::LapStore;
 
-const PROBES: usize = 20;
+pub const HUD_PROBES: usize = 20;
 const CALIBRATION_FRAMES: usize = 6;
 const VERIFY_SLACK_MS: i32 = 30;
 const VERIFY_KEEP_MS: i32 = 10;
@@ -309,9 +309,6 @@ pub fn start_replay_stills(
         };
         let source = dir.join("source.mp4");
         if cancel.load(Ordering::Relaxed) {
-            let _ = events.send(ReplayEvent::Cancelled {
-                lap_id: lap_id.to_owned(),
-            });
             return;
         }
         let start = extract_frame_at(&source, source_ms, STILL_WIDTH, STILL_HEIGHT)
@@ -540,7 +537,7 @@ fn run_hud_sync(
     let slots = calibration
         .as_ref()
         .map(|calibration| calibration.slots.clone());
-    let total = PROBES;
+    let total = HUD_PROBES;
     let positions = probe_positions(duration_ms, span_ms, total);
     let lap_start = (duration_ms - i64::from(span_ms)).max(0);
     let lap_end = lap_start + i64::from(span_ms);

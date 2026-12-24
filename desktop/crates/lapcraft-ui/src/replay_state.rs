@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::RenderImage;
-use lapcraft_app::{HudProbeView, HudSyncOutcome, frame_step, lap_span_ms};
+use lapcraft_app::{HUD_PROBES, HudProbeView, HudSyncOutcome, frame_step, lap_span_ms};
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::progress::TrackProgress;
 use lapcraft_domain::clip::{
@@ -199,7 +199,7 @@ impl ReplayScreenState {
         self.source_ready = true;
         self.probes.clear();
         self.sync_done = 0;
-        self.sync_total = 0;
+        self.sync_total = HUD_PROBES;
         self.lap_start_ms = None;
         self.auto_sync = AutoSyncState::Reading;
         self.error = None;
@@ -248,7 +248,7 @@ impl ReplayScreenState {
         self.error = None;
         self.probes.clear();
         self.sync_done = 0;
-        self.sync_total = 0;
+        self.sync_total = HUD_PROBES;
         self.lap_start_ms = None;
         self.auto_sync = AutoSyncState::Reading;
         self.saving = false;

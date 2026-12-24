@@ -116,8 +116,7 @@ if [ -n "${FFMPEG_PREFIX:-}" ]; then
              "$FFMPEG_PREFIX"/lib/libswscale*.dylib \
              "$FFMPEG_PREFIX"/lib/libswresample*.dylib; do
     [ -f "$lib" ] || continue
-    [ -L "$lib" ] && continue
-    cp "$lib" "$frameworks/"
+    cp -L "$lib" "$frameworks/"
   done
   for dylib in "$frameworks"/*.dylib; do
     install_name_tool -id "@rpath/$(basename "$dylib")" "$dylib"
@@ -129,6 +128,9 @@ if [ -n "${FFMPEG_PREFIX:-}" ]; then
           ;;
       esac
     done
+  done
+  for dylib in "$frameworks"/*.dylib; do
+    codesign --force --sign - "$dylib"
   done
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$macos_dir/lapcraft" 2>/dev/null || true
   otool -L "$macos_dir/lapcraft" | tail -n +2 | awk '{print $1}' | while read -r dep; do

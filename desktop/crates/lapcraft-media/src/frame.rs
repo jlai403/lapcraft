@@ -116,13 +116,39 @@ pub fn extract_frame_at(
     max_height: u32,
 ) -> Result<Option<FrameImage>, MediaError> {
     ensure_ffmpeg_initialized()?;
+    let target_us = clip_ms.max(0) * 1_000;
     let timestamp = Duration::from_millis(clip_ms.max(0) as u64);
     let mut decoder = VideoDecoder::open_with_limits(path, Some(max_width), Some(max_height))?;
     decoder.seek(timestamp)?;
-    let Some(frame) = decoder.next_frame()? else {
-        return Ok(None);
+    let after = decoder.next_frame()?;
+    let chosen = match after {
+        Some(after) => {
+            let after_us = after.timestamp.as_micros() as i64;
+            if clip_ms <= 0 || after_us <= target_us {
+                Some(after)
+            } else {
+                match decoder.frame_before(timestamp)? {
+                    Some(before) => {
+                        let before_us = before.timestamp.as_micros() as i64;
+                        if (target_us - before_us).abs() < (after_us - target_us).abs() {
+                            Some(before)
+                        } else {
+                            Some(after)
+                        }
+                    }
+                    None => Some(after),
+                }
+            }
+        }
+        None => {
+            if clip_ms <= 0 {
+                None
+            } else {
+                decoder.frame_before(timestamp)?
+            }
+        }
     };
-    Ok(Some(FrameImage {
+    Ok(chosen.map(|frame| FrameImage {
         timestamp_ms: frame.timestamp.as_millis() as i64,
         width: frame.width,
         height: frame.height,

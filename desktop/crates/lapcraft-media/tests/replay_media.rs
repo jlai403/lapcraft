@@ -264,3 +264,19 @@ fn trim_remux_handles_committed_fixture_frames() {
     assert!(count >= 25, "decoded {count}");
     let _ = std::fs::remove_file(trimmed);
 }
+
+#[test]
+fn frame_extraction_picks_the_closest_frame_to_the_request() {
+    let after = extract_frame_at(&fixture("color_bars_320x180_30fps.mp4"), 555, 320, 180)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.timestamp_ms, 566);
+    let before = extract_frame_at(&fixture("color_bars_320x180_30fps.mp4"), 534, 320, 180)
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.timestamp_ms, 533);
+    let end = extract_frame_at(&fixture("color_bars_320x180_30fps.mp4"), 5_000, 320, 180)
+        .unwrap()
+        .unwrap();
+    assert!(end.timestamp_ms >= 1_960);
+}

@@ -14,7 +14,7 @@ pub use player::{
     lap_stats_line, lap_time_ms, speed_unit, speed_value, stats_at,
 };
 pub use replay::{
-    HudProbeView, HudSyncOutcome, ReplayEvent, ReplayHandle, ReplaySaveOutcome, ReplaySyncPreview,
-    build_still, discard_pending, frame_step, lap_span_ms, remove_replay, snap_to_frame,
-    start_replay_import, start_replay_save, start_replay_stills, sync_preview,
+    HUD_PROBES, HudProbeView, HudSyncOutcome, ReplayEvent, ReplayHandle, ReplaySaveOutcome,
+    ReplaySyncPreview, build_still, discard_pending, frame_step, lap_span_ms, remove_replay,
+    snap_to_frame, start_replay_import, start_replay_save, start_replay_stills, sync_preview,
 };

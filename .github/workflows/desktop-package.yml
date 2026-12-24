@@ -47,6 +47,8 @@ jobs:
           lib=$(find "$(xcode-select -p)" /Library/Developer/CommandLineTools -name libclang.dylib 2>/dev/null | head -1)
           test -n "$lib"
           echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
+          sysroot=$(xcrun --sdk macosx --show-sdk-path)
+          echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_darwin=--target=arm64-apple-macos13.0 -isysroot $sysroot" >> "$GITHUB_ENV"
       - name: Cache arm64 FFmpeg
         id: ffmpeg-cache
         uses: actions/cache@v4

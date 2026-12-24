@@ -84,6 +84,7 @@ jobs:
         run: |
           brew list --versions ffmpeg >/dev/null || brew install ffmpeg
           brew list --versions pkg-config >/dev/null || brew install pkg-config
+          echo "PKG_CONFIG_PATH=$(brew --prefix ffmpeg)/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Configure libclang
         if: runner.os == 'macOS'
         run: |
