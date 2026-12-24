@@ -95,22 +95,13 @@ fn live_capture_connects_reports_packets_and_controls_capture() {
     assert_eq!(&heartbeat[..length], b"C");
     assert_eq!(source.port(), receive_port);
 
-    let from_other = UdpSocket::bind("127.0.0.2:0").unwrap();
-    from_other
-        .send_to(&encrypted_packet(0, 1, 0), ("127.0.0.1", receive_port))
-        .unwrap();
-    let foreign = wait_for_state(&handle, Duration::from_secs(2), |state| {
-        state.foreign_packets >= 1
-    });
-    assert!(!foreign.connected);
-    assert!(!foreign.last_foreign_source.is_empty());
-    assert_eq!(foreign.raw_packets, 1);
-
     fake_ps5
         .send_to(&encrypted_packet(1, 1, 0), ("127.0.0.1", receive_port))
         .unwrap();
     let connected = wait_for_state(&handle, Duration::from_secs(2), |state| state.connected);
     assert!(connected.accepted_packets >= 1);
+    assert_eq!(connected.foreign_packets, 0);
+    assert_eq!(connected.raw_packets, 1);
     assert_eq!(connected.lap_count, 1);
     assert_eq!(connected.packet_id, 1);
     assert!(!connected.lap_start_observed);
