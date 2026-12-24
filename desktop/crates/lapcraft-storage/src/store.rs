@@ -257,7 +257,10 @@ impl LapStore {
         let stage = dir.join("replay.mp4.tmp");
         if trimmed != stage {
             let _ = fs::remove_file(&stage);
-            copy_file(trimmed, &stage)?;
+            if let Err(error) = copy_file(trimmed, &stage) {
+                let _ = fs::remove_file(&stage);
+                return Err(error.into());
+            }
         }
         let destination = dir.join("replay.mp4");
         let backup = dir.join("replay.mp4.bak");

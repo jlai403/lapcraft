@@ -84,3 +84,7 @@ cd "$source_dir"
 
 make -j"$(sysctl -n hw.ncpu)"
 make install
+mkdir -p "$prefix/share/licenses"
+if [ -f COPYING.LGPLv2.1 ]; then
+  cp COPYING.LGPLv2.1 "$prefix/share/licenses/FFmpeg-COPYING.LGPLv2.1"
+fi

@@ -4687,6 +4687,76 @@ mod tests {
     }
 
     #[test]
+    fn replay_screen_renders_probes_quality_and_review() {
+        use crate::replay_state::ReplayScreenState;
+        use crate::replay_state::to_render_image;
+        use lapcraft_app::HudProbeView;
+        use lapcraft_media::FrameImage;
+
+        let paths = temp_paths("replay-render");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, cx| {
+                let record = app.store.load("lap-1").unwrap();
+                let samples = app.store.read_samples("lap-1").unwrap();
+                let mut screen =
+                    ReplayScreenState::new("lap-1", record, samples, false, &app.settings);
+                screen.on_source_prepared(
+                    2000,
+                    33_333,
+                    (0..61).map(|index| index * 33_333).collect(),
+                    false,
+                );
+                screen.set_start_ms(500);
+                screen.sync_done = 20;
+                screen.sync_total = 20;
+                screen.quality_expanded = true;
+                let frame = FrameImage {
+                    timestamp_ms: 500,
+                    width: 2,
+                    height: 2,
+                    rgba: [255u8, 0, 0, 255].repeat(4),
+                };
+                screen.probes.push(HudProbeView {
+                    clip_ms: 500,
+                    timer_ms: Some(500),
+                    score: 0.8,
+                    margin: 0.2,
+                    thumb: Some(frame.clone()),
+                    crop: Some(frame.clone()),
+                });
+                if let Some(image) = to_render_image(frame) {
+                    app.replay_images.thumbs.insert(500, image.clone());
+                    app.replay_images.crops.insert(500, image.clone());
+                    app.replay_images.start_still = Some(image.clone());
+                    app.replay_images.end_still = Some(image);
+                }
+                app.replay_screen = Some(screen);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            entity.update(cx, |app, cx| app.open_replay_review(cx));
+            cx.run_until_parked();
+            entity.read_with(cx, |app, _| {
+                let screen = app.replay_screen.as_ref().unwrap();
+                assert_eq!(screen.review_index, Some(0));
+            });
+            entity.update(cx, |app, cx| app.close_replay_top(cx));
+            cx.run_until_parked();
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.replay_screen.as_ref().unwrap().review_index, None);
+            });
+        });
+    }
+
+    #[test]
     fn replay_key_resumes_pending_clip_from_library() {
         let paths = temp_paths("replay-resume");
         save_lap(

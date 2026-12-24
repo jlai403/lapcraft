@@ -1,6 +1,6 @@
 # 13: Desktop media stack
 
-**Status:** Proposed for the M0 gate
+**Status:** Accepted for Real Preview 2
 
 ## Decision
 
@@ -15,8 +15,10 @@ types.
   packages. Both crates are WTFPL licensed.
 - FFmpeg version: the M0 spike builds and runs against Debian 13 FFmpeg 7.1.6
   (`libavcodec 61.19.101`, `libavformat 61.7.103`, `libavutil 59.39.100`,
-  `libswscale 8.3.100`, `libswresample 5.3.100`). The first bundled release
-  pins the FFmpeg 7.1.x series from source and measures that exact build.
+  `libswscale 8.3.100`, `libswresample 5.3.100`). The macOS preview bundles
+  FFmpeg 7.1.1 built from source by `desktop/scripts/build-ffmpeg-macos.sh`
+  with H.264, HEVC and AAC decoding, MP4 and Matroska demuxing, MP4 muxing
+  and the VideoToolbox H.264 and HEVC encoders plus the native AAC encoder.
   Moving to a later FFmpeg series is a separate decision with re-run media
   tests and measurements.
 - Feature set: `ffmpeg-next` is used with `codec`, `format`,
@@ -42,10 +44,14 @@ notices in the build acknowledgements.
 
 ## Bundled distribution method
 
-- macOS: build the pinned FFmpeg shared libraries, embed them in
-  `LapCraft.app/Contents/Frameworks`, rewrite install names to `@rpath`, and
-  sign them with the app bundle. The build does not depend on Homebrew FFmpeg
-  at runtime.
+- macOS: the package workflow builds the arm64 FFmpeg shared libraries with
+  the pinned script, embeds them in `LapCraft.app/Contents/Frameworks`,
+  rewrites install names to `@rpath` and signs them with the app bundle. The
+  build does not depend on Homebrew FFmpeg at runtime. The media layer uses
+  libx264 and libx265 when the linked FFmpeg provides them and falls back to
+  the FFmpeg encoder for the requested codec id, which is VideoToolbox on the
+  bundled preview build. The M5 Pro acceptance pass records the bundled
+  encode behavior before stable claims it.
 - Linux: bundle the same shared libraries inside the AppImage with an rpath
   relative to the AppImage mount, so the app does not depend on a system
   FFmpeg package. Package-manager installs still report updates through the

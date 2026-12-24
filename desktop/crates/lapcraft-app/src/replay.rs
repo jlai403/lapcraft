@@ -201,6 +201,7 @@ pub fn start_replay_import(data_dir: &Path, lap_id: &str, source: Option<PathBuf
         let probe = match probe_clip(&source) {
             Ok(probe) => probe,
             Err(error) => {
+                let _ = store.discard_source(lap_id);
                 let _ = events.send(ReplayEvent::Failed {
                     lap_id: lap_id.to_owned(),
                     message: format!("Could not read the replay: {error}"),

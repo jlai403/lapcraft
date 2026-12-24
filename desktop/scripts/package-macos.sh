@@ -141,6 +141,14 @@ if [ -n "${FFMPEG_PREFIX:-}" ]; then
   done
 fi
 
+if [ -f THIRD_PARTY_NOTICES.md ]; then
+  cp THIRD_PARTY_NOTICES.md "$resources/THIRD_PARTY_NOTICES.md"
+fi
+if [ -n "${FFMPEG_PREFIX:-}" ] && [ -d "$FFMPEG_PREFIX/share/licenses" ]; then
+  mkdir -p "$resources/licenses"
+  cp "$FFMPEG_PREFIX/share/licenses/"* "$resources/licenses/"
+fi
+
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 

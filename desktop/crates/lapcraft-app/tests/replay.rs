@@ -76,6 +76,18 @@ fn missing_import_source_reports_failure_without_pending_file() {
 }
 
 #[test]
+fn unreadable_import_reports_failure_and_removes_pending_source() {
+    let root = temp_root("unreadable");
+    save_lap(&root, 1_000);
+    let bogus = root.join("bogus.mp4");
+    fs::write(&bogus, b"not a video").unwrap();
+    let handle = start_replay_import(&root, "lap-1", Some(bogus));
+    let events = wait_events(&handle, Duration::from_secs(10));
+    assert!(matches!(events.last(), Some(ReplayEvent::Failed { .. })));
+    assert!(!root.join("laps/lap-1/source.mp4").exists());
+}
+
+#[test]
 fn import_copies_source_probes_clip_and_reports_failed_hud_sync() {
     let root = temp_root("import");
     save_lap(&root, 1_000);

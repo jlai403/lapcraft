@@ -1,6 +1,6 @@
 # LapCraft desktop replay import and HUD sync implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Add local replay clip import, HUD auto-sync, trim and save to the desktop app with Android parity for RS-1 to RS-7.
 
@@ -48,11 +48,11 @@
 - Fixtures load by manifest id with `lapcraft_conformance::fixture_bytes`.
 - Android `:core:test` reads HUD frames from the shared resource root already configured in `android/core/build.gradle.kts`.
 
-- [ ] Move HUD test images and JSON into `conformance/hud` and `conformance/hud1080`.
-- [ ] Add a test comparing `/hud/atlas.bin` in Android main resources with `conformance/hud/atlas.bin`.
-- [ ] Add `ReplayConformanceWriteTest` guarded by `LAPCRAFT_WRITE_CONFORMANCE` that writes clip-rule, HUD-sync and profile vectors from the Android implementation.
-- [ ] Add manifest entries and README notes for the new fixtures.
-- [ ] Run Android `:core:test` and `cargo test -p lapcraft-conformance --offline`.
+- [x] Move HUD test images and JSON into `conformance/hud` and `conformance/hud1080`.
+- [x] Add a test comparing `/hud/atlas.bin` in Android main resources with `conformance/hud/atlas.bin`.
+- [x] Add `ReplayConformanceWriteTest` guarded by `LAPCRAFT_WRITE_CONFORMANCE` that writes clip-rule, HUD-sync and profile vectors from the Android implementation.
+- [x] Add manifest entries and README notes for the new fixtures.
+- [x] Run Android `:core:test` and `cargo test -p lapcraft-conformance --offline`.
 
 ### Task 2: Clip math domain port
 
@@ -67,9 +67,9 @@
 - `TrimRange`, `trim_plan_for_sync`, `TrimTail`, `trim_ticks::{interval_ms,x_at,time_at,snap_ms,clamp_start_ms}`, `SyncCheck`, `sync_check`.
 - `TrackProgress` table and `percent_at`, `time_at_percent`.
 
-- [ ] Write conformance tests consuming `conformance/replay/clip-rules.json`.
-- [ ] Port the functions from Android `core/clip` with matching rounding and clamping.
-- [ ] Run `cargo test -p lapcraft-domain --offline`.
+- [x] Write conformance tests consuming `conformance/replay/clip-rules.json`.
+- [x] Port the functions from Android `core/clip` with matching rounding and clamping.
+- [x] Run `cargo test -p lapcraft-domain --offline`.
 
 ### Task 3: HUD glyph reader and sync domain port
 
@@ -84,9 +84,9 @@
 - `HudSync::{implied_start_ms, keyframe_probes, fit, vote}` and `HudRead`, `HudFit`, `HudVote`.
 - `probe_positions(clip_duration_ms, span_ms, count)`.
 
-- [ ] Write tests over `conformance/hud` and `conformance/hud1080` matching Android tolerances.
-- [ ] Port the atlas parser, band extraction, blur, segmentation, normalization and scan loop.
-- [ ] Run `cargo test -p lapcraft-domain --offline`.
+- [x] Write tests over `conformance/hud` and `conformance/hud1080` matching Android tolerances.
+- [x] Port the atlas parser, band extraction, blur, segmentation, normalization and scan loop.
+- [x] Run `cargo test -p lapcraft-domain --offline`.
 
 ### Task 4: Replay profiles, settings and estimates
 
@@ -101,9 +101,9 @@
 - `ReplayProfile`, `replay_profile(...)`, `preset_caption`, `estimate_replay_bytes`, `estimated_original_bytes`.
 - Persisted settings fields for replay defaults with Android defaults.
 
-- [ ] Add conformance tests for profile fields, captions and estimates.
-- [ ] Add settings serialization tests and sanitization.
-- [ ] Run `cargo test -p lapcraft-formats -p lapcraft-storage --offline`.
+- [x] Add conformance tests for profile fields, captions and estimates.
+- [x] Add settings serialization tests and sanitization.
+- [x] Run `cargo test -p lapcraft-formats -p lapcraft-storage --offline`.
 
 ### Task 5: Media clip probing and frame extraction
 
@@ -119,9 +119,9 @@
 - `extract_frame(path, clip_ms, max_width, max_height, exact: bool) -> Option<DecodedFrame>` with RGBA bytes, dimensions and timestamp
 - `extract_hud_probe(path, clip_ms, sync_only, cal_box) -> HudProbeFrame` returning gray/width/height, 320x180 RGBA thumb and timer crop
 
-- [ ] Add tests against existing fixtures for duration, keyframes, frame timeline, exact and sync frames and crops.
-- [ ] Implement with FFmpeg seek and decode, converting to the shared 1920x1080 read limit and 320x180 thumbs.
-- [ ] Run `cargo test -p lapcraft-media --offline`.
+- [x] Add tests against existing fixtures for duration, keyframes, frame timeline, exact and sync frames and crops.
+- [x] Implement with FFmpeg seek and decode, converting to the shared 1920x1080 read limit and 320x180 thumbs.
+- [x] Run `cargo test -p lapcraft-media --offline`.
 
 ### Task 6: Trim remux and profile transcode
 
@@ -136,9 +136,9 @@
 - `transcode(source, output, TranscodeProfile, progress: impl FnMut(f32), cancel)` with codec, resolution fit, bitrate, keyframe interval, stereo/mono/remove audio and AAC bitrate.
 - Typed errors: source missing, no video, no keyframe, sample too large, muxer unsupported, no space, swap failed, cancelled.
 
-- [ ] Test seeking to keyframes, start offset calculation, tail guard, duration and stream properties with probe.
-- [ ] Test H.264, HEVC, resolution scaling, mono and removed audio outputs.
-- [ ] Run `cargo test -p lapcraft-media --offline`.
+- [x] Test seeking to keyframes, start offset calculation, tail guard, duration and stream properties with probe.
+- [x] Test H.264, HEVC, resolution scaling, mono and removed audio outputs.
+- [x] Run `cargo test -p lapcraft-media --offline`.
 
 ### Task 7: Replay storage transitions
 
@@ -152,8 +152,8 @@
 - `attach_trimmed_clip(id, trimmed: &Path, lead_in_ms: i32) -> Result<Option<LapRecord>, LapError>` atomic swap, reset offset, remove source, delete superseded clip and scrub artifacts.
 - `recover_replay_artifacts(id)` removes stale temporary files and restores a backup when `replay.mp4` is missing.
 
-- [ ] Port tests for replacement, interrupted swap, pending resume, discard and artifact cleanup.
-- [ ] Run `cargo test -p lapcraft-storage --offline`.
+- [x] Port tests for replacement, interrupted swap, pending resume, discard and artifact cleanup.
+- [x] Run `cargo test -p lapcraft-storage --offline`.
 
 ### Task 8: Replay jobs and HUD sync orchestration
 
@@ -168,8 +168,8 @@
 - `start_import(lap_id, source, store, config)`, `resume_sync(lap_id, store, config)`, `save_clip(lap_id, range, profile, store)`.
 - `HudSyncRunner` using `lapcraft-media` frames and domain reader returning probes, start, reads, completion.
 
-- [ ] Test source copy rejection, pending resume, auto-sync on shared HUD frames via a fake frame provider, save success and failure preserving the old replay.
-- [ ] Run `cargo test -p lapcraft-app --offline`.
+- [x] Test source copy rejection, pending resume, auto-sync on shared HUD frames via a fake frame provider, save success and failure preserving the old replay.
+- [x] Run `cargo test -p lapcraft-app --offline`.
 
 ### Task 9: UI sync screen and replay actions
 
@@ -185,9 +185,9 @@
 - Native path picker and file drop routing.
 - Command palette entries, shortcuts scoped out of text input.
 
-- [ ] Add state and UI tests for valid save gating, quality estimates, manual start clamping, review overlay, confirmations and keyboard actions.
-- [ ] Render decoded frames and thumbs via GPUI images.
-- [ ] Run `cargo test -p lapcraft-ui --offline`.
+- [x] Add state and UI tests for valid save gating, quality estimates, manual start clamping, review overlay, confirmations and keyboard actions.
+- [x] Render decoded frames and thumbs via GPUI images.
+- [x] Run `cargo test -p lapcraft-ui --offline`.
 
 ### Task 10: FFmpeg bundling and preview packaging
 
@@ -201,8 +201,8 @@
 - macOS package bundles pinned FFmpeg 7.1.x arm64 libraries in `Contents/Frameworks`, rewrites install names, signs and includes licenses and source offer.
 - CI macOS tests install FFmpeg with x264, x265 and AAC.
 
-- [ ] Prove arm64 package build and launch on the M5 Pro.
-- [ ] Update `FIRST-RUN.txt` work and not-in-build lists.
+- [x] Prove arm64 package build and launch on the M5 Pro.
+- [x] Update `FIRST-RUN.txt` work and not-in-build lists.
 
 ### Task 11: Owner acceptance
 
