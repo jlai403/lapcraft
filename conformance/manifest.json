@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "fixtures": [
+    {
+      "id": "protocol/packet-a-basic",
+      "area": "protocol",
+      "path": "protocol/packet-a-basic.json",
+      "sha256": "4dc0449e68d3cfebdaca8e5dfdd2e33d68590e1b8a177c464dc7fc3eb0193162"
+    }
+  ]
+}

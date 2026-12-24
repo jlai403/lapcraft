@@ -1,0 +1,30 @@
+# Conformance corpus
+
+This directory holds language-neutral fixtures and expected results shared by
+the Android JVM tests and the Rust tests under `desktop/`. Fixtures are data,
+not copies of Android source.
+
+`manifest.json` lists every fixture:
+
+- `schema_version`: manifest format version, currently `1`.
+- `fixtures`: array of fixture entries.
+- `id`: stable fixture identifier used by tests to look up bytes.
+- `area`: domain area for grouping, such as `protocol`.
+- `path`: fixture file path relative to `conformance/`.
+- `sha256`: lower-case hex SHA-256 of the fixture file bytes.
+
+Fixtures are generated from the Android implementation or the repository
+reference tools, not written by hand. The first fixture,
+`protocol/packet-a-basic.json`, is written by the opt-in Android
+`ConformanceWriteTest` when `LAPCRAFT_WRITE_CONFORMANCE` points at this
+directory.
+
+Both implementations verify the manifest and every recorded hash. When
+shared behavior changes, update the generator and the shared fixture together
+with the Android and Rust changes, then update the manifest hash from the
+written file. A desktop-only workaround to avoid a conformance failure is not
+allowed.
+
+Fixtures must stay small, public-safe and deterministic. No private data,
+real account identifiers, real email addresses, PSN IDs or tokens may enter
+this directory.
