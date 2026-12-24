@@ -13,7 +13,7 @@ use crate::{MediaError, ensure_ffmpeg_initialized, open_input, pts_to_duration, 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelLayout {
-    Bgra,
+    Rgba,
 }
 
 #[derive(Debug, Clone)]
@@ -65,7 +65,7 @@ impl VideoDecoder {
             decoder.format(),
             decoder.width(),
             decoder.height(),
-            Pixel::BGRA,
+            Pixel::RGBA,
             decoder.width(),
             decoder.height(),
             Flags::BILINEAR,
@@ -192,15 +192,15 @@ impl VideoDecoder {
     }
 
     fn convert_frame(&mut self, decoded: &Video) -> Result<VideoFrame, MediaError> {
-        let mut bgra = Video::empty();
+        let mut rgba = Video::empty();
         self.scaler
-            .run(decoded, &mut bgra)
+            .run(decoded, &mut rgba)
             .map_err(|error| MediaError::Ffmpeg(format!("convert video frame: {error}")))?;
-        let width = bgra.width();
-        let height = bgra.height();
-        let stride = bgra.stride(0);
+        let width = rgba.width();
+        let height = rgba.height();
+        let stride = rgba.stride(0);
         let row_bytes = width as usize * 4;
-        let source = bgra.data(0);
+        let source = rgba.data(0);
         let data = if stride == row_bytes {
             source[..row_bytes * height as usize].to_vec()
         } else {
@@ -218,7 +218,7 @@ impl VideoDecoder {
             timestamp: pts_to_duration(pts, self.time_base),
             width,
             height,
-            layout: PixelLayout::Bgra,
+            layout: PixelLayout::Rgba,
             data,
         })
     }

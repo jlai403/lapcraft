@@ -600,7 +600,7 @@ struct StreamView {
     frames_presented: u64,
     dropped_late: u64,
     decode_times: Vec<Duration>,
-    upload_times: Vec<Duration>,
+    image_build_times: Vec<Duration>,
     seek_latencies: Vec<Duration>,
     last_error: Option<String>,
 }
@@ -629,7 +629,7 @@ impl StreamView {
             frames_presented: 0,
             dropped_late: 0,
             decode_times: Vec::new(),
-            upload_times: Vec::new(),
+            image_build_times: Vec::new(),
             seek_latencies: Vec::new(),
             last_error: None,
         }
@@ -787,7 +787,7 @@ impl StreamView {
         {
             self.dropped_late += 1;
         }
-        let upload_started = Instant::now();
+        let image_build_started = Instant::now();
         let data = std::mem::take(&mut message.frame.data);
         let Some(buffer) = RgbaImage::from_raw(message.frame.width, message.frame.height, data)
         else {
@@ -795,7 +795,7 @@ impl StreamView {
             return (false, false);
         };
         let render_image = RenderImage::new([ImageFrame::new(buffer)]);
-        self.upload_times.push(upload_started.elapsed());
+        self.image_build_times.push(image_build_started.elapsed());
         let timestamp = message.frame.timestamp;
         self.current_image = Some(Arc::new(render_image));
         self.current_time = timestamp;
@@ -853,6 +853,33 @@ impl StreamView {
     }
 }
 
+#[derive(Default)]
+struct SpikeErrors {
+    primary: Option<String>,
+    reference: Option<String>,
+    audio: Option<String>,
+}
+
+impl SpikeErrors {
+    fn has_error(&self) -> bool {
+        self.primary.is_some() || self.reference.is_some() || self.audio.is_some()
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some(error) = self.primary.as_ref() {
+            lines.push(format!("Primary error: {error}"));
+        }
+        if let Some(error) = self.reference.as_ref() {
+            lines.push(format!("Reference error: {error}"));
+        }
+        if let Some(error) = self.audio.as_ref() {
+            lines.push(format!("Audio error: {error}"));
+        }
+        lines
+    }
+}
+
 struct MediaSpike {
     primary: StreamView,
     reference: StreamView,
@@ -860,7 +887,8 @@ struct MediaSpike {
     audio_worker: Option<AudioWorker>,
     pending_audio: Option<AudioMessage>,
     sync_audio_on_frame: bool,
-    audio_error: Option<String>,
+    audio_expected: bool,
+    errors: SpikeErrors,
     focus_handle: FocusHandle,
     started_at: Instant,
     limit: Option<Duration>,
@@ -872,6 +900,7 @@ struct MediaSpike {
 impl MediaSpike {
     fn new(setup: SpikeSetup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let started_at = Instant::now();
+        let audio_expected = setup.primary_probe.audio.is_some();
         let primary = StreamView::new(setup.primary_decoder, &setup.primary_probe, true);
         let reference = StreamView::new(setup.reference_decoder, &setup.reference_probe, true);
         let audio_worker = match (setup.audio_decoder, setup.audio_output.as_ref()) {
@@ -916,7 +945,11 @@ impl MediaSpike {
             audio_worker,
             pending_audio: None,
             sync_audio_on_frame: false,
-            audio_error,
+            audio_expected,
+            errors: SpikeErrors {
+                audio: audio_error,
+                ..Default::default()
+            },
             focus_handle,
             started_at,
             limit,
@@ -927,19 +960,28 @@ impl MediaSpike {
     }
 
     fn primary_seek_to(&mut self, target: Duration) {
-        let generation = self.primary.begin_seek(target);
-        self.sync_audio_seek(generation, target);
+        let _ = self.primary.begin_seek(target);
+        self.prepare_audio_seek(target);
         self.sync_audio_on_frame = true;
     }
 
     fn restart_primary(&mut self) {
         let target = Duration::ZERO;
-        let generation = self.primary.begin_seek(target);
-        self.sync_audio_seek(generation, target);
-        self.sync_audio_on_frame = false;
+        let _ = self.primary.begin_seek(target);
+        self.prepare_audio_seek(target);
+        self.sync_audio_on_frame = true;
     }
 
-    fn sync_audio_seek(&mut self, generation: u64, target: Duration) {
+    fn prepare_audio_seek(&mut self, target: Duration) {
+        if let Some(output) = self.audio_output.as_ref() {
+            output.reset(target);
+            output.set_playing(false);
+        }
+        self.pending_audio = None;
+    }
+
+    fn sync_audio_seek(&mut self, target: Duration) {
+        let generation = self.primary.generation;
         if let Some(worker) = self.audio_worker.as_ref() {
             worker.control.request_seek(generation, target);
         }
@@ -958,14 +1000,7 @@ impl MediaSpike {
         changed |= primary_tick.changed;
         if (primary_tick.seek_frame || primary_tick.seek_edge) && self.sync_audio_on_frame {
             let timestamp = self.primary.current_time;
-            let generation = self.primary.generation;
-            if let Some(worker) = self.audio_worker.as_ref() {
-                worker.control.request_seek(generation, timestamp);
-            }
-            if let Some(output) = self.audio_output.as_ref() {
-                output.reset(timestamp);
-            }
-            self.pending_audio = None;
+            self.sync_audio_seek(timestamp);
             self.sync_audio_on_frame = false;
         }
         if primary_tick.loop_requested {
@@ -982,10 +1017,12 @@ impl MediaSpike {
 
         if let Some(error) = self.primary.last_error.take() {
             println!("primary error: {error}");
+            self.errors.primary = Some(error);
             changed = true;
         }
         if let Some(error) = self.reference.last_error.take() {
             println!("reference error: {error}");
+            self.errors.reference = Some(error);
             changed = true;
         }
         if let Some(worker) = self.audio_worker.as_ref()
@@ -996,7 +1033,7 @@ impl MediaSpike {
                 .and_then(|mut slot| slot.take())
         {
             println!("audio worker error: {error}");
-            self.audio_error = Some(error);
+            self.errors.audio = Some(error);
             changed = true;
         }
 
@@ -1008,7 +1045,7 @@ impl MediaSpike {
             output.set_playing(active);
             if let Some(error) = output.take_error() {
                 println!("audio output error: {error}");
-                self.audio_error = Some(error);
+                self.errors.audio = Some(error);
                 changed = true;
             }
         }
@@ -1075,11 +1112,11 @@ impl MediaSpike {
             .decode_times
             .iter()
             .chain(self.reference.decode_times.iter());
-        let upload_samples = self
+        let image_build_samples = self
             .primary
-            .upload_times
+            .image_build_times
             .iter()
-            .chain(self.reference.upload_times.iter());
+            .chain(self.reference.image_build_times.iter());
         let dropped_late = self.primary.dropped_late + self.reference.dropped_late;
         let seek_last_ms = self
             .primary
@@ -1089,15 +1126,15 @@ impl MediaSpike {
             .unwrap_or(0.0);
         let seek_p95_ms = percentile_ms(self.primary.seek_latencies.iter(), 95);
         let line = format!(
-            "{label}={:.1}s primary_frames={} reference_frames={} dropped_late={} decode_p50_ms={:.2} decode_p95_ms={:.2} upload_p50_ms={:.2} upload_p95_ms={:.2} seek_last_ms={:.2} seek_p95_ms={:.2} audio_underruns={} audio_dropped={} audio_buffer_ms={:.1} audio_drift_ms={:.1} primary_time_ms={} reference_time_ms={} audio_state={}",
+            "{label}={:.1}s primary_frames={} reference_frames={} dropped_late={} decode_p50_ms={:.2} decode_p95_ms={:.2} image_build_p50_ms={:.2} image_build_p95_ms={:.2} seek_last_ms={:.2} seek_p95_ms={:.2} audio_underruns={} audio_dropped={} audio_buffer_ms={:.1} audio_drift_ms={:.1} primary_time_ms={} reference_time_ms={} audio_state={}",
             elapsed.as_secs_f64(),
             self.primary.frames_presented,
             self.reference.frames_presented,
             dropped_late,
             percentile_ms(decode_samples.clone(), 50),
             percentile_ms(decode_samples, 95),
-            percentile_ms(upload_samples.clone(), 50),
-            percentile_ms(upload_samples, 95),
+            percentile_ms(image_build_samples.clone(), 50),
+            percentile_ms(image_build_samples, 95),
             seek_last_ms,
             seek_p95_ms,
             audio.underruns,
@@ -1106,10 +1143,12 @@ impl MediaSpike {
             audio.estimated_drift_ms,
             self.primary.current_time.as_millis(),
             self.reference.current_time.as_millis(),
-            if self.audio_error.is_some() {
+            if self.errors.audio.is_some() {
                 "error"
             } else if self.audio_output.is_some() {
                 "ok"
+            } else if !self.audio_expected {
+                "none"
             } else {
                 "unavailable"
             },
@@ -1163,16 +1202,16 @@ impl MediaSpike {
             .primary
             .current_time
             .saturating_sub(self.primary.frame_interval);
-        let generation = self.primary.begin_step(-1);
-        self.sync_audio_seek(generation, target);
+        let _ = self.primary.begin_step(-1);
+        self.prepare_audio_seek(target);
         self.sync_audio_on_frame = true;
         cx.notify();
     }
 
     fn step_forward(&mut self, _: &StepForward, _window: &mut Window, cx: &mut Context<Self>) {
         let target = self.primary.current_time + self.primary.frame_interval;
-        let generation = self.primary.begin_step(1);
-        self.sync_audio_seek(generation, target);
+        let _ = self.primary.begin_step(1);
+        self.prepare_audio_seek(target);
         self.sync_audio_on_frame = true;
         cx.notify();
     }
@@ -1248,7 +1287,7 @@ impl Drop for MediaSpike {
 
 impl Render for MediaSpike {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let audio_status = if let Some(error) = self.audio_error.as_ref() {
+        let audio_status = if let Some(error) = self.errors.audio.as_ref() {
             format!("Audio error: {error}")
         } else if let Some(output) = self.audio_output.as_ref() {
             let stats = output.stats();
@@ -1260,9 +1299,17 @@ impl Render for MediaSpike {
                 stats.buffer_depth.as_secs_f64() * 1000.0,
                 stats.estimated_drift_ms
             )
+        } else if !self.audio_expected {
+            "Audio: primary clip has no audio stream".to_owned()
         } else {
             "Audio output: unavailable".to_owned()
         };
+        let error_lines: Vec<String> = self
+            .errors
+            .lines()
+            .into_iter()
+            .filter(|line| !line.starts_with("Audio error:"))
+            .collect();
         let decode_p95 = percentile_ms(
             self.primary
                 .decode_times
@@ -1270,18 +1317,23 @@ impl Render for MediaSpike {
                 .chain(self.reference.decode_times.iter()),
             95,
         );
-        let upload_p95 = percentile_ms(
+        let image_build_p95 = percentile_ms(
             self.primary
-                .upload_times
+                .image_build_times
                 .iter()
-                .chain(self.reference.upload_times.iter()),
+                .chain(self.reference.image_build_times.iter()),
             95,
         );
         let dropped_late = self.primary.dropped_late + self.reference.dropped_late;
-        let color = if self.audio_error.is_some() {
+        let color = if self.errors.audio.is_some() {
             rgb(COLOR_ERROR)
         } else {
             rgb(COLOR_MUTED)
+        };
+        let header_border = if self.errors.has_error() {
+            rgb(COLOR_ERROR)
+        } else {
+            rgb(COLOR_BORDER)
         };
         div()
             .id("media-spike-root")
@@ -1307,17 +1359,22 @@ impl Render for MediaSpike {
                     .gap_1()
                     .p_3()
                     .border_b_1()
-                    .border_color(rgb(COLOR_BORDER))
+                    .border_color(header_border)
                     .child(
                         div()
                             .flex()
                             .justify_between()
                             .child("Media spike: primary and reference")
                             .child(format!(
-                                "dropped/late={dropped_late} decode_p95={decode_p95:.2} ms upload_p95={upload_p95:.2} ms"
+                                "dropped/late={dropped_late} decode_p95={decode_p95:.2} ms image_build_p95={image_build_p95:.2} ms"
                             )),
                     )
                     .child(div().text_color(color).child(audio_status))
+                    .children(
+                        error_lines
+                            .into_iter()
+                            .map(|line| div().text_color(rgb(COLOR_ERROR)).child(line)),
+                    )
                     .child(
                         div()
                             .text_color(rgb(COLOR_MUTED))
@@ -1391,30 +1448,27 @@ fn prepare(args: &Args) -> Result<(), String> {
     let mut audio_output = None;
     let mut audio_decoder = None;
     let mut audio_error = None;
-    match AudioOutput::open() {
-        Ok(output) => {
-            if primary_probe.audio.is_some() {
-                match AudioDecoder::open(&args.primary, output.sample_rate()) {
-                    Ok(Some(decoder)) => {
-                        audio_decoder = Some(decoder);
-                        audio_output = Some(output);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        let message = error.to_string();
-                        println!("audio decoder unavailable: {message}");
-                        audio_error = Some(message);
-                    }
+    if primary_probe.audio.is_some() {
+        match AudioOutput::open() {
+            Ok(output) => match AudioDecoder::open(&args.primary, output.sample_rate()) {
+                Ok(Some(decoder)) => {
+                    audio_decoder = Some(decoder);
+                    audio_output = Some(output);
                 }
+                Ok(None) => {}
+                Err(error) => {
+                    let message = error.to_string();
+                    println!("audio decoder unavailable: {message}");
+                    audio_error = Some(message);
+                }
+            },
+            Err(error) => {
+                let message = error.to_string();
+                println!("audio output unavailable: {message}");
+                audio_error = Some(message);
             }
         }
-        Err(error) => {
-            let message = error.to_string();
-            println!("audio output unavailable: {message}");
-            audio_error = Some(message);
-        }
-    }
-    if audio_error.is_none() && primary_probe.audio.is_none() {
+    } else {
         println!("primary has no audio stream");
     }
     println!(
@@ -1491,5 +1545,35 @@ fn main() {
     if let Err(error) = prepare(&args) {
         eprintln!("media_spike failed: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spike_errors_render_primary_reference_and_audio_failures() {
+        let errors = SpikeErrors {
+            primary: Some("video seek: bad".to_owned()),
+            reference: Some("video decode: bad".to_owned()),
+            audio: Some("no device".to_owned()),
+        };
+        assert!(errors.has_error());
+        assert_eq!(
+            errors.lines(),
+            vec![
+                "Primary error: video seek: bad",
+                "Reference error: video decode: bad",
+                "Audio error: no device",
+            ]
+        );
+    }
+
+    #[test]
+    fn spike_errors_are_clear_without_failures() {
+        let errors = SpikeErrors::default();
+        assert!(!errors.has_error());
+        assert!(errors.lines().is_empty());
     }
 }

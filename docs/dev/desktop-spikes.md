@@ -106,7 +106,7 @@ Windows does not launch the app in M0.
   width, height, pixel format, frame rate if reported, and optional audio
   codec, sample rate and channels. Failures are typed: missing file, invalid
   UTF-8 path, unsupported stream, or FFmpeg error.
-- `VideoDecoder` producing timestamped packed BGRA frames, exact frame seeking
+- `VideoDecoder` producing timestamped packed RGBA frames, exact frame seeking
   by presentation timestamp, and `frame_before` for backward stepping.
 - `AudioDecoder` with FFmpeg resampling to stereo `f32` at the requested
   output sample rate, timestamped chunks and exact seeking.
@@ -131,7 +131,7 @@ The primary view timestamp is the clock. The audio output is reset and resynced
 to it on play, pause, seek, step and loop. Both streams loop at the end so a
 short clip can run for the full `--seconds` measurement. Every second and on
 exit the spike prints frames presented, dropped or late frames, decode
-p50/p95, image-upload construction p50/p95, seek request-to-frame latency,
+p50/p95, image construction p50/p95, seek request-to-frame latency,
 audio underruns, audio dropped frames, buffer depth and estimated drift.
 
 The media ADR (`docs/adr/0013-desktop-media-stack.md`) records the binding,
@@ -139,17 +139,20 @@ FFmpeg version, license implications and bundled distribution method.
 
 ### Committed media fixtures
 
-Two small synthetic fixtures generated with FFmpeg and safe to commit:
+Three small synthetic fixtures generated with FFmpeg and safe to commit:
 
 - `desktop/crates/lapcraft-media/tests/fixtures/color_bars_320x180_30fps.mp4`:
   2 seconds, 320x180, 30 fps H.264 yuv420p, stereo 48 kHz AAC, 122 KB.
 - `desktop/crates/lapcraft-media/tests/fixtures/tone_only.m4a`: 0.5 seconds,
   stereo 48 kHz AAC with no video stream, 4 KB.
+- `desktop/crates/lapcraft-media/tests/fixtures/solid_red_16x16_30fps.mp4`:
+  0.2 seconds, 16x16, 30 fps solid red H.264 yuv420p, 3 KB.
 
 They prove probing, typed missing and unsupported-stream errors, sequential
-frame timestamps, exact seek and backward frame step, audio resample to 48 kHz
-and 24 kHz, audio seek, non-ASCII paths with spaces, and the no-device audio
-error path. They do not replace the 1080p acceptance corpus.
+frame timestamps, RGBA channel order for a known pixel color, exact seek and
+backward frame step, audio resample to 48 kHz and 24 kHz, audio seek, non-ASCII
+paths with spaces, and the no-device audio error path. They do not replace the
+1080p acceptance corpus.
 
 ### Automated verification on the virtualized Debian host
 
@@ -161,7 +164,7 @@ development libraries (`libavcodec-dev`, `libavformat-dev`, `libavutil-dev`,
 `libswresample-dev`, `libswscale-dev`), `libasound2-dev`, `clang`,
 `libclang-dev` and `pkg-config`.
 
-- `cargo test -p lapcraft-media`: passed, 5 unit tests and 9 integration tests.
+- `cargo test -p lapcraft-media`: passed, 5 unit tests and 10 integration tests.
   The corpus test printed
   `acceptance corpus missing: /root/development/lapcraft/desktop/crates/lapcraft-media/../../.test-corpus/seed-laps-1080p`
   and returned; no acceptance clip is present.

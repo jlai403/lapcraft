@@ -11,7 +11,8 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn corpus_clip() -> Option<PathBuf> {
-    let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let desktop = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     let mut candidates = Vec::new();
     if let Ok(path) = std::env::var("LAPCRAFT_ACCEPTANCE_CORPUS") {
         candidates.push(PathBuf::from(path));
@@ -94,13 +95,13 @@ fn probe_reports_missing_and_unsupported_inputs() {
 }
 
 #[test]
-fn video_decoder_presents_timestamped_bgra_frames() {
+fn video_decoder_presents_timestamped_rgba_frames() {
     let mut decoder = VideoDecoder::open(&fixture("color_bars_320x180_30fps.mp4")).unwrap();
     let mut frames = Vec::new();
     while let Some(frame) = decoder.next_frame().unwrap() {
         assert_eq!(frame.width, 320);
         assert_eq!(frame.height, 180);
-        assert_eq!(frame.layout, PixelLayout::Bgra);
+        assert_eq!(frame.layout, PixelLayout::Rgba);
         assert_eq!(frame.data.len(), 320 * 180 * 4);
         assert!(frame.data.iter().any(|byte| *byte != 0));
         frames.push(frame);
@@ -114,6 +115,19 @@ fn video_decoder_presents_timestamped_bgra_frames() {
     let last = frames.last().unwrap().timestamp;
     assert!(last >= Duration::from_millis(1960));
     assert!(last <= Duration::from_millis(1970));
+}
+
+#[test]
+fn video_decoder_emits_rgba_pixels_for_a_known_color() {
+    let mut decoder = VideoDecoder::open(&fixture("solid_red_16x16_30fps.mp4")).unwrap();
+    let frame = decoder.next_frame().unwrap().unwrap();
+    assert_eq!(frame.layout, PixelLayout::Rgba);
+    assert_eq!((frame.width, frame.height), (16, 16));
+    let [red, green, blue, alpha] = [frame.data[0], frame.data[1], frame.data[2], frame.data[3]];
+    assert!(red > 200, "red channel was {red}");
+    assert!(green < 40, "green channel was {green}");
+    assert!(blue < 40, "blue channel was {blue}");
+    assert_eq!(alpha, 255);
 }
 
 #[test]
