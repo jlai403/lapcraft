@@ -236,7 +236,7 @@ impl AppState {
                 if let Some(player) = self.player.as_mut()
                     && player.lap_id == lap_id
                 {
-                    player.has_replay = false;
+                    player.clear_replay();
                 }
                 self.refresh_library();
                 self.set_notice(
@@ -603,10 +603,20 @@ impl AppState {
                         {
                             self.close_replay_screen();
                         }
+                        let replay_path = self
+                            .store
+                            .lap_dir(&lap_id)
+                            .ok()
+                            .map(|dir| dir.join("replay.mp4"));
+                        let record = self.store.load(&lap_id);
                         if let Some(player) = self.player.as_mut()
                             && player.lap_id == lap_id
+                            && let Some(path) = replay_path
                         {
-                            player.has_replay = true;
+                            if let Some(record) = record {
+                                player.update_record(record);
+                            }
+                            player.attach_replay(path);
                         }
                         self.refresh_library();
                         if compact_failed {
@@ -1089,6 +1099,24 @@ impl AppState {
                 move |this, _, window, cx| this.pick_replay_source_for_lap(&pick_id, window, cx),
             )),
         );
+        let compare_candidates = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .map(|primary| {
+                self.library
+                    .iter()
+                    .filter(|summary| summary.lap_id != lap_id && summary.can_compare_with(primary))
+                    .count()
+            })
+            .unwrap_or(0);
+        if compare_candidates > 0 {
+            row = row.child(
+                action_button("compare-player", "Compare with", "", false).on_click(
+                    cx.listener(|this, _, _window, cx| this.start_compare_from_player(cx)),
+                ),
+            );
+        }
         if player.has_replay {
             let remove_id = lap_id.clone();
             row = row.child(

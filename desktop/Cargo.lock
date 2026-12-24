@@ -3197,6 +3197,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lapcraft-playback"
+version = "0.1.0"
+dependencies = [
+ "lapcraft-media",
+]
+
+[[package]]
 name = "lapcraft-storage"
 version = "0.1.0"
 dependencies = [
@@ -3220,6 +3227,7 @@ dependencies = [
  "lapcraft-domain",
  "lapcraft-formats",
  "lapcraft-media",
+ "lapcraft-playback",
  "lapcraft-storage",
 ]
 

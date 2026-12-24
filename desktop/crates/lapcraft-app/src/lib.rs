@@ -10,8 +10,9 @@ pub use capture::{
 pub use catalog::Catalog;
 pub use library::{LibrarySort, fastest_per_track, sort_summaries};
 pub use player::{
-    LapStats, PlaybackClock, PlayerSample, format_lap_time, interpolate_sample, lap_samples,
-    lap_stats_line, lap_time_ms, speed_unit, speed_value, stats_at,
+    LapEvent, LapEventType, LapStats, PlaybackClock, PlayerSample, format_lap_time,
+    interpolate_sample, lap_events, lap_samples, lap_stats_line, lap_time_ms, speed_unit,
+    speed_value, stats_at,
 };
 pub use replay::{
     HUD_PROBES, HudProbeView, HudSyncOutcome, ReplayEvent, ReplayHandle, ReplaySaveOutcome,
