@@ -40,3 +40,4 @@ api/assets/*
 
 /desktop/target/
 /desktop/.test-corpus/
+/desktop/.ffmpeg-*/

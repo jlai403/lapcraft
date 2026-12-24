@@ -56,7 +56,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: desktop
@@ -77,9 +77,19 @@ jobs:
           libvulkan1
       - name: Install FFmpeg
         if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: |
-          brew install ffmpeg pkg-config llvm
-          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          brew list --versions ffmpeg >/dev/null || brew install ffmpeg
+          brew list --versions pkg-config >/dev/null || brew install pkg-config
+      - name: Configure libclang
+        if: runner.os == 'macOS'
+        run: |
+          lib=$(find "$(xcode-select -p)" /Library/Developer/CommandLineTools -name libclang.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:

@@ -106,6 +106,41 @@ cat > "$contents/Info.plist" <<EOF
 EOF
 
 plutil -lint "$contents/Info.plist" >/dev/null
+
+if [ -n "${FFMPEG_PREFIX:-}" ]; then
+  frameworks="$contents/Frameworks"
+  mkdir -p "$frameworks"
+  for lib in "$FFMPEG_PREFIX"/lib/libavcodec*.dylib \
+             "$FFMPEG_PREFIX"/lib/libavformat*.dylib \
+             "$FFMPEG_PREFIX"/lib/libavutil*.dylib \
+             "$FFMPEG_PREFIX"/lib/libswscale*.dylib \
+             "$FFMPEG_PREFIX"/lib/libswresample*.dylib; do
+    [ -f "$lib" ] || continue
+    [ -L "$lib" ] && continue
+    cp "$lib" "$frameworks/"
+  done
+  for dylib in "$frameworks"/*.dylib; do
+    install_name_tool -id "@rpath/$(basename "$dylib")" "$dylib"
+    otool -L "$dylib" | tail -n +2 | awk '{print $1}' | while read -r dep; do
+      case "$dep" in
+        /usr/lib/* | /System/*) ;;
+        *libav* | *libsw*)
+          install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$dylib"
+          ;;
+      esac
+    done
+  done
+  install_name_tool -add_rpath "@executable_path/../Frameworks" "$macos_dir/lapcraft" 2>/dev/null || true
+  otool -L "$macos_dir/lapcraft" | tail -n +2 | awk '{print $1}' | while read -r dep; do
+    case "$dep" in
+      /usr/lib/* | /System/*) ;;
+      *libav* | *libsw*)
+        install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$macos_dir/lapcraft"
+        ;;
+    esac
+  done
+fi
+
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 
@@ -125,9 +160,10 @@ What works in this build
 - Capture GT7 telemetry over UDP from a PS5 on the same network. Set the PS5 address in Settings first.
 - Browse the Library, open a lap and review speed, pedals, RPM, tyre temperatures and the track map with keyboard or mouse.
 - Import a library backup exported from LapCraft on Android.
+- Add, replace, resume and remove a replay clip from Player, import a PS5 replay, auto-sync the HUD timer with manual fallback, review frames, choose replay quality and save the trimmed clip.
 
 Not in this build
-- Replay clip playback, replay import, HUD sync, trimming and comparison.
+- Replay clip playback, comparison and open-with.
 - Community, accounts, settings sync and automatic updates.
 
 Data lives in ~/Library/Application Support/io.github.jlai403.lapcraft.preview.
