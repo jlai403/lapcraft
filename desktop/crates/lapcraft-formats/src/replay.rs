@@ -10,6 +10,8 @@ pub enum ReplayPreset {
 }
 
 impl ReplayPreset {
+    pub const ALL: [Self; 3] = [Self::Original, Self::Balanced, Self::Compact];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Original => "Original",
@@ -77,6 +79,8 @@ pub enum ReplayResolution {
 }
 
 impl ReplayResolution {
+    pub const ALL: [Self; 2] = [Self::FullHd, Self::Hd];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::FullHd => "1080p",
@@ -108,6 +112,8 @@ pub enum ReplayCodec {
 }
 
 impl ReplayCodec {
+    pub const ALL: [Self; 2] = [Self::Hevc, Self::H264];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Hevc => "HEVC",

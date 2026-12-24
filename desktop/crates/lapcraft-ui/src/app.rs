@@ -170,11 +170,16 @@ enum PaletteCommand {
     CycleReplayKeyframes,
     CycleReplayAudio,
     DiscardPendingClip,
+    CycleDefaultPreset,
+    CycleDefaultResolution,
+    CycleDefaultCodec,
+    CycleDefaultKeyframes,
+    CycleDefaultAudio,
     Quit,
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 46] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -215,6 +220,11 @@ impl PaletteCommand {
         Self::CycleReplayKeyframes,
         Self::CycleReplayAudio,
         Self::DiscardPendingClip,
+        Self::CycleDefaultPreset,
+        Self::CycleDefaultResolution,
+        Self::CycleDefaultCodec,
+        Self::CycleDefaultKeyframes,
+        Self::CycleDefaultAudio,
         Self::Quit,
     ];
 
@@ -260,6 +270,11 @@ impl PaletteCommand {
             Self::CycleReplayKeyframes => "Cycle replay keyframes",
             Self::CycleReplayAudio => "Cycle replay audio",
             Self::DiscardPendingClip => "Discard pending replay clip",
+            Self::CycleDefaultPreset => "Cycle default replay preset",
+            Self::CycleDefaultResolution => "Cycle default replay resolution",
+            Self::CycleDefaultCodec => "Cycle default replay codec",
+            Self::CycleDefaultKeyframes => "Cycle default replay keyframes",
+            Self::CycleDefaultAudio => "Cycle default replay audio",
             Self::Quit => "Quit LapCraft",
         }
     }
@@ -1135,6 +1150,11 @@ impl AppState {
             PaletteCommand::CycleReplayKeyframes => self.cycle_replay_keyframes(cx),
             PaletteCommand::CycleReplayAudio => self.cycle_replay_audio(cx),
             PaletteCommand::DiscardPendingClip => self.request_discard_pending(cx),
+            PaletteCommand::CycleDefaultPreset => self.cycle_default_replay_preset(cx),
+            PaletteCommand::CycleDefaultResolution => self.cycle_default_replay_resolution(cx),
+            PaletteCommand::CycleDefaultCodec => self.cycle_default_replay_codec(cx),
+            PaletteCommand::CycleDefaultKeyframes => self.cycle_default_replay_keyframes(cx),
+            PaletteCommand::CycleDefaultAudio => self.cycle_default_replay_audio(cx),
             PaletteCommand::Quit => cx.quit(),
         }
     }
@@ -2609,6 +2629,7 @@ impl AppState {
                             ),
                     ),
             )
+            .child(self.render_replay_defaults(cx))
             .child(
                 settings_panel("PRIVACY")
                     .child(
@@ -4478,7 +4499,7 @@ mod tests {
     #[test]
     fn palette_lists_replay_commands() {
         let replay = filter_palette("replay");
-        assert_eq!(replay.len(), 14);
+        assert_eq!(replay.len(), 19);
         assert!(replay.contains(&PaletteCommand::OpenReplay));
         assert!(replay.contains(&PaletteCommand::SaveReplayClip));
         assert!(replay.contains(&PaletteCommand::DiscardPendingClip));
@@ -4683,6 +4704,33 @@ mod tests {
             cx.simulate_keystrokes("d");
             cx.simulate_keystrokes("enter");
             entity.read_with(cx, |app, _| assert!(app.replay_screen.is_none()));
+        });
+    }
+
+    #[test]
+    fn settings_replay_defaults_change_from_the_palette_and_persist() {
+        let paths = temp_paths("settings-replay");
+        let config_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.run_until_parked();
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.replay_preset, ReplayPreset::Balanced);
+            });
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("cycle default replay preset", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.replay_preset, ReplayPreset::Compact);
+            });
+            let saved = Settings::load(&config_path);
+            assert_eq!(saved.replay_preset, ReplayPreset::Compact);
         });
     }
 

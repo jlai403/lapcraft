@@ -8,7 +8,8 @@ use lapcraft_app::{
 use lapcraft_domain::clip::TrimRange;
 use lapcraft_domain::hud::{HudRead, HudSync, format_timer};
 use lapcraft_formats::{
-    ReplayPreset, ReplayProfile, audio_caption, codec_caption, keyframes_caption, preset_caption,
+    ReplayAudio, ReplayCodec, ReplayKeyframes, ReplayPreset, ReplayProfile, ReplayResolution,
+    audio_caption, codec_caption, estimate_replay_bytes, keyframes_caption, preset_caption,
     resolution_caption,
 };
 
@@ -861,6 +862,191 @@ impl AppState {
             return;
         };
         self.start_replay_import_with_screen(&lap_id, path, cx);
+    }
+
+    pub(super) fn render_replay_defaults(&self, cx: &mut Context<Self>) -> Div {
+        let settings = &self.settings;
+        let estimate = estimate_replay_bytes(&settings.replay_profile(), 90_000);
+        settings_panel("REPLAY DEFAULTS")
+            .child(
+                settings_row(
+                    "Preset",
+                    "Default compression for new replay imports. Overrides in the sync screen apply to one import only.",
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(
+                            [ReplayPreset::Original, ReplayPreset::Balanced, ReplayPreset::Compact]
+                                .into_iter()
+                                .map(|preset| {
+                                    let id = match preset {
+                                        ReplayPreset::Original => "default-preset-original",
+                                        ReplayPreset::Balanced => "default-preset-balanced",
+                                        ReplayPreset::Compact => "default-preset-compact",
+                                    };
+                                    segment_button(
+                                        id,
+                                        preset.label(),
+                                        settings.replay_preset == preset,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.set_default_replay_preset(preset, cx)
+                                    }))
+                                }),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .pb(px(6.))
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child(format!(
+                        "{} · about {} for a 90 s lap",
+                        preset_caption(settings.replay_preset),
+                        format_bytes(estimate.max(0) as u64)
+                    )),
+            )
+            .child(
+                settings_row(
+                    "Resolution",
+                    resolution_caption(settings.replay_resolution),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(ReplayResolution::ALL.into_iter().map(|resolution| {
+                            let id = match resolution {
+                                ReplayResolution::FullHd => "default-res-1080p",
+                                ReplayResolution::Hd => "default-res-720p",
+                            };
+                            segment_button(
+                                id,
+                                resolution.label(),
+                                settings.replay_resolution == resolution,
+                            )
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.set_default_replay_resolution(resolution, cx)
+                            }))
+                        })),
+                ),
+            )
+            .child(
+                settings_row("Codec", codec_caption(settings.replay_codec)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(ReplayCodec::ALL.into_iter().map(|codec| {
+                            let id = match codec {
+                                ReplayCodec::Hevc => "default-codec-hevc",
+                                ReplayCodec::H264 => "default-codec-h264",
+                            };
+                            segment_button(id, codec.label(), settings.replay_codec == codec)
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.set_default_replay_codec(codec, cx)
+                                }))
+                        })),
+                ),
+            )
+            .child(
+                settings_row("Keyframes", keyframes_caption(settings.replay_keyframes)).child(
+                    action_button(
+                        "default-keyframes",
+                        settings.replay_keyframes.label(),
+                        "",
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.cycle_default_replay_keyframes(cx)
+                    })),
+                ),
+            )
+            .child(
+                settings_row("Audio", audio_caption(settings.replay_audio)).child(
+                    action_button("default-audio", settings.replay_audio.label(), "", false)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.cycle_default_replay_audio(cx)
+                        })),
+                ),
+            )
+    }
+
+    pub(super) fn set_default_replay_preset(
+        &mut self,
+        preset: ReplayPreset,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.replay_preset = preset;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cycle_default_replay_preset(&mut self, cx: &mut Context<Self>) {
+        let next = match self.settings.replay_preset {
+            ReplayPreset::Original => ReplayPreset::Balanced,
+            ReplayPreset::Balanced => ReplayPreset::Compact,
+            ReplayPreset::Compact => ReplayPreset::Original,
+        };
+        self.set_default_replay_preset(next, cx);
+    }
+
+    pub(super) fn set_default_replay_resolution(
+        &mut self,
+        resolution: ReplayResolution,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.replay_resolution = resolution;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cycle_default_replay_resolution(&mut self, cx: &mut Context<Self>) {
+        let next = match self.settings.replay_resolution {
+            ReplayResolution::FullHd => ReplayResolution::Hd,
+            ReplayResolution::Hd => ReplayResolution::FullHd,
+        };
+        self.set_default_replay_resolution(next, cx);
+    }
+
+    pub(super) fn set_default_replay_codec(&mut self, codec: ReplayCodec, cx: &mut Context<Self>) {
+        self.settings.replay_codec = codec;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cycle_default_replay_codec(&mut self, cx: &mut Context<Self>) {
+        let next = match self.settings.replay_codec {
+            ReplayCodec::Hevc => ReplayCodec::H264,
+            ReplayCodec::H264 => ReplayCodec::Hevc,
+        };
+        self.set_default_replay_codec(next, cx);
+    }
+
+    pub(super) fn cycle_default_replay_keyframes(&mut self, cx: &mut Context<Self>) {
+        self.settings.replay_keyframes = match self.settings.replay_keyframes {
+            ReplayKeyframes::Frame => ReplayKeyframes::Fast,
+            ReplayKeyframes::Fast => ReplayKeyframes::Standard,
+            ReplayKeyframes::Standard => ReplayKeyframes::Sparse,
+            ReplayKeyframes::Sparse => ReplayKeyframes::Frame,
+        };
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub(super) fn cycle_default_replay_audio(&mut self, cx: &mut Context<Self>) {
+        self.settings.replay_audio = match self.settings.replay_audio {
+            ReplayAudio::Stereo => ReplayAudio::Mono,
+            ReplayAudio::Mono => ReplayAudio::Remove,
+            ReplayAudio::Remove => ReplayAudio::Stereo,
+        };
+        self.save_settings(cx);
+        cx.notify();
     }
 
     pub(super) fn render_player_replay_actions(

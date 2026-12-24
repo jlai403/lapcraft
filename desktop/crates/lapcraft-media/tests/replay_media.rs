@@ -235,3 +235,32 @@ fn trim_remux_starts_at_keyframe_and_reports_lead_in() {
     let _ = std::fs::remove_file(encoded);
     let _ = std::fs::remove_file(trimmed);
 }
+
+#[test]
+fn trim_remux_handles_committed_fixture_frames() {
+    let trimmed = output_path("fixture-trim.mp4");
+    let output = trim_remux(
+        &fixture("color_bars_320x180_30fps.mp4"),
+        &trimmed,
+        TrimWindow {
+            start_ms: 500,
+            end_ms: 1_500,
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(output.start_offset_ms >= 0);
+    let probe = lapcraft_media::probe(&trimmed).unwrap();
+    let duration = probe.duration.unwrap().as_millis() as i64;
+    assert!((900..=1_600).contains(&duration));
+    let frames = frame_times_us(&trimmed).unwrap();
+    assert!(frames.len() >= 25, "frames {}", frames.len());
+    assert!(frames[0] >= 0);
+    let mut decoder = lapcraft_media::VideoDecoder::open(&trimmed).unwrap();
+    let mut count = 0;
+    while decoder.next_frame().unwrap().is_some() {
+        count += 1;
+    }
+    assert!(count >= 25, "decoded {count}");
+    let _ = std::fs::remove_file(trimmed);
+}
