@@ -53,7 +53,7 @@ cp "$binary" "$macos_dir/lapcraft"
 chmod 755 "$macos_dir/lapcraft"
 
 resize_icon() {
-  sips -z "$2" "$2" "$icon_src" --out "$iconset/$1" >/dev/null
+  sips -s format png -z "$2" "$2" "$icon_src" --out "$iconset/$1" >/dev/null 2>&1
 }
 
 resize_icon icon_16x16.png 16
