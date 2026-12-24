@@ -1759,11 +1759,8 @@ impl AppState {
         let count = screen.probes.len();
         let index = index.min(count.saturating_sub(1));
         let probe = &screen.probes[index];
-        let thumb = self
-            .replay_images
-            .crops
-            .get(&probe.clip_ms)
-            .or_else(|| self.replay_images.thumbs.get(&probe.clip_ms));
+        let thumb = self.replay_images.thumbs.get(&probe.clip_ms);
+        let crop = self.replay_images.crops.get(&probe.clip_ms);
         let implied = probe.timer_ms.map(|timer_ms| {
             HudSync::implied_start_ms(
                 HudRead::new(probe.clip_ms, timer_ms),
@@ -1840,6 +1837,33 @@ impl AppState {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
+                    .children(crop.map(|crop| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .pb(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .font_family(theme::MONO)
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child("TIMER"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(34.))
+                                    .rounded_md()
+                                    .bg(rgb(theme::BACKGROUND))
+                                    .overflow_hidden()
+                                    .child(
+                                        img(ImageSource::Render(Arc::clone(crop)))
+                                            .size_full()
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
+                            )
+                    }))
                     .child(meta_review_row(
                         "Clip time",
                         format_duration_ms(probe.clip_ms),
