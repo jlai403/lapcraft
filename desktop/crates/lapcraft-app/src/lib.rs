@@ -2,6 +2,7 @@ mod capture;
 mod catalog;
 mod library;
 mod player;
+mod reencode;
 mod replay;
 
 pub use capture::{
@@ -14,6 +15,7 @@ pub use player::{
     interpolate_sample, lap_events, lap_samples, lap_stats_line, lap_time_ms, speed_unit,
     speed_value, stats_at,
 };
+pub use reencode::{ReencodeEvent, ReencodeHandle, start_reencode};
 pub use replay::{
     HUD_PROBES, HudProbeView, HudSyncOutcome, ReplayEvent, ReplayHandle, ReplaySaveOutcome,
     ReplaySyncPreview, build_still, discard_pending, frame_step, lap_span_ms, remove_replay,

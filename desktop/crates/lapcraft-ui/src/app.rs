@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -15,16 +16,19 @@ use gpui::{
 };
 use lapcraft_app::{
     CaptureConfig, CaptureEvent, CaptureHandle, Catalog, LapEvent, LapEventType, LapStats,
-    LibrarySort, PlaybackClock, ReplayHandle, TelemetryUiState, fastest_per_track, format_lap_time,
-    interpolate_sample, lap_events, lap_stats_line, sort_summaries, speed_unit, speed_value,
-    start_capture, stats_at,
+    LibrarySort, PlaybackClock, ReencodeEvent, ReencodeHandle, ReplayHandle, TelemetryUiState,
+    fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
+    sort_summaries, speed_unit, speed_value, start_capture, start_reencode, stats_at,
 };
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
-use lapcraft_formats::{LapRecord, setup_label};
+use lapcraft_formats::{
+    EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv, setup_label,
+};
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
-    AppPaths, ImportReport, LapStore, LapSummary, Settings, default_paths, import_archive,
+    AppPaths, ImportReport, LapStore, LapSummary, Settings, default_paths, export_archive,
+    import_archive,
 };
 
 use crate::input::{
@@ -74,6 +78,17 @@ actions!(
         CycleRulerZoom,
         ResetMapView,
         CompareLibrary,
+        EditLap,
+        CycleEditTyre,
+        CycleEditTcs,
+        CycleEditBrake,
+        CycleEditEventKind,
+        SaveEdit,
+        ExportLibrary,
+        ExportCsv,
+        SelectAllLaps,
+        ClearExportSelection,
+        ToggleDeveloperTools,
         RecordConnect,
         RecordCapture,
         ReplayImport,
@@ -125,6 +140,8 @@ enum Overlay {
     Help,
     ConfirmDelete,
     ImportArchive,
+    EditLap,
+    ExportArchive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +187,10 @@ enum PaletteCommand {
     CycleRulerZoom,
     ResetMapView,
     CompareLaps,
+    EditLap,
+    ExportLibrary,
+    ExportCsv,
+    ToggleDeveloperTools,
     BackToLibrary,
     ToggleUnits,
     ToggleHud,
@@ -199,7 +220,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 54] = [
+    const ALL: [Self; 58] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -228,6 +249,10 @@ impl PaletteCommand {
         Self::CycleRulerZoom,
         Self::ResetMapView,
         Self::CompareLaps,
+        Self::EditLap,
+        Self::ExportLibrary,
+        Self::ExportCsv,
+        Self::ToggleDeveloperTools,
         Self::BackToLibrary,
         Self::ToggleUnits,
         Self::ToggleHud,
@@ -286,6 +311,10 @@ impl PaletteCommand {
             Self::CycleRulerZoom => "Cycle ruler zoom",
             Self::ResetMapView => "Reset map view",
             Self::CompareLaps => "Compare laps",
+            Self::EditLap => "Edit selected lap",
+            Self::ExportLibrary => "Export library archive",
+            Self::ExportCsv => "Export lap telemetry as CSV",
+            Self::ToggleDeveloperTools => "Toggle developer tools",
             Self::BackToLibrary => "Back to library",
             Self::ToggleUnits => "Toggle imperial units",
             Self::ToggleHud => "Toggle telemetry HUD",
@@ -851,6 +880,8 @@ fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> 
     }
 }
 
+type ExportTask = Receiver<Result<(usize, u64, PathBuf), String>>;
+
 struct CompareState {
     primary: PlayerState,
     reference: PlayerState,
@@ -936,6 +967,25 @@ struct AppState {
     palette_selected: usize,
     pending_delete: Option<String>,
     import_task: Option<Receiver<Result<ImportReport, String>>>,
+    export_selected: HashSet<String>,
+    export_selected_index: usize,
+    export_task: Option<ExportTask>,
+    edit_lap_id: Option<String>,
+    edit_track_field: Entity<TextField>,
+    edit_driver_field: Entity<TextField>,
+    edit_event_field: Entity<TextField>,
+    edit_tyre: Option<TyreCompound>,
+    edit_tcs: Option<i32>,
+    edit_brake_balance: Option<i32>,
+    edit_event_kind: EventKind,
+    edit_original_event: Option<EventTag>,
+    reencode_job: Option<ReencodeHandle>,
+    reencode_lap_id: Option<String>,
+    reencode_progress: f32,
+    reencode_result: Option<bool>,
+    reencode_message: Option<String>,
+    version_taps: u32,
+    version_taps_started: Instant,
     replay_screen: Option<ReplayScreenState>,
     replay_images: ReplayImages,
     replay_job: Option<ReplayHandle>,
@@ -978,6 +1028,10 @@ impl AppState {
         let import_field =
             cx.new(|cx| TextField::new(cx, "import-field", "Path to library backup .zip", 4));
         let palette_field = cx.new(|cx| TextField::new(cx, "palette-field", "Type a command", 4));
+        let edit_track_field = cx.new(|cx| TextField::new(cx, "edit-track-field", "Track", 4));
+        let edit_driver_field =
+            cx.new(|cx| TextField::new(cx, "edit-driver-field", "Driver PSN", 4));
+        let edit_event_field = cx.new(|cx| TextField::new(cx, "edit-event-field", "Event", 4));
         let overlay_handle = cx.focus_handle().tab_index(5).tab_stop(false);
         let search_sub = cx.observe(&search_field, |this, _, cx| {
             this.library_selected = 0;
@@ -999,7 +1053,7 @@ impl AppState {
                 }
             }
         });
-        Self {
+        let app = Self {
             paths,
             store,
             catalog,
@@ -1021,6 +1075,25 @@ impl AppState {
             palette_selected: 0,
             pending_delete: None,
             import_task: None,
+            export_selected: HashSet::new(),
+            export_selected_index: 0,
+            export_task: None,
+            edit_lap_id: None,
+            edit_track_field,
+            edit_driver_field,
+            edit_event_field,
+            edit_tyre: None,
+            edit_tcs: None,
+            edit_brake_balance: None,
+            edit_event_kind: EventKind::Daily,
+            edit_original_event: None,
+            reencode_job: None,
+            reencode_lap_id: None,
+            reencode_progress: 0.0,
+            reencode_result: None,
+            reencode_message: None,
+            version_taps: 0,
+            version_taps_started: Instant::now(),
             replay_screen: None,
             replay_images: ReplayImages::new(),
             replay_job: None,
@@ -1034,10 +1107,13 @@ impl AppState {
             overlay_handle,
             _subscriptions: vec![search_sub, palette_sub],
             _tick_task: tick_task,
-        }
+        };
+        let mut app = app;
+        app.backfill_library_metadata();
+        app
     }
 
-    fn tick(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
         if let Some(player) = self.player.as_mut() {
             changed |= player.tick_playback();
@@ -1063,6 +1139,7 @@ impl AppState {
                     match result {
                         Ok(report) => {
                             self.refresh_library();
+                            self.backfill_library_metadata();
                             self.notice = Some(Notice {
                                 text: format!(
                                     "Backup imported: {} laps, {} skipped, {} failed",
@@ -1091,6 +1168,100 @@ impl AppState {
                         text: "Backup import stopped unexpectedly".to_owned(),
                         kind: NoticeKind::Error,
                     });
+                }
+            }
+        }
+        if let Some(task) = self.export_task.as_ref() {
+            match task.try_recv() {
+                Ok(result) => {
+                    self.export_task = None;
+                    changed = true;
+                    match result {
+                        Ok((laps, bytes, path)) => {
+                            if self.overlay == Some(Overlay::ExportArchive) {
+                                self.close_overlay(window, cx);
+                            }
+                            self.set_notice(
+                                format!(
+                                    "Exported {laps} {} · {} to {}",
+                                    if laps == 1 { "lap" } else { "laps" },
+                                    format_bytes(bytes),
+                                    path.display()
+                                ),
+                                NoticeKind::Success,
+                            );
+                        }
+                        Err(error) => self.set_notice(error, NoticeKind::Error),
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.export_task = None;
+                    changed = true;
+                    self.set_notice("Library export stopped unexpectedly", NoticeKind::Error);
+                }
+            }
+        }
+        let mut reencode_events = Vec::new();
+        if let Some(handle) = self.reencode_job.as_ref() {
+            while let Ok(event) = handle.events.try_recv() {
+                reencode_events.push(event);
+            }
+        }
+        for event in reencode_events {
+            changed = true;
+            match event {
+                ReencodeEvent::Progress { lap_id, fraction } => {
+                    if self.reencode_lap_id.as_deref() == Some(lap_id.as_str()) {
+                        self.reencode_progress = fraction;
+                    }
+                }
+                ReencodeEvent::Finished { lap_id, result } => {
+                    self.reencode_job = None;
+                    self.reencode_progress = 1.0;
+                    self.reencode_result = Some(result.is_ok());
+                    let message = match &result {
+                        Ok(()) => "Re-encoded with 0.1 s keyframes.".to_owned(),
+                        Err(error) => format!("Re-encode failed. {error}"),
+                    };
+                    self.reencode_message = Some(message.clone());
+                    if result.is_ok() {
+                        let path = self
+                            .store
+                            .lap_dir(&lap_id)
+                            .ok()
+                            .map(|dir| dir.join("replay.mp4"));
+                        if let Some(player) = self.player.as_mut()
+                            && player.lap_id == lap_id
+                            && let Some(path) = path.as_ref()
+                        {
+                            player.attach_replay(path.clone());
+                        }
+                        if let Some(compare) = self.compare.as_mut() {
+                            let target = if compare.primary.lap_id == lap_id {
+                                Some((true, path.clone()))
+                            } else if compare.reference.lap_id == lap_id {
+                                Some((false, path.clone()))
+                            } else {
+                                None
+                            };
+                            if let Some((primary, path)) = target
+                                && let Some(path) = path
+                            {
+                                if primary {
+                                    compare.primary.attach_replay(path);
+                                } else {
+                                    compare.reference.attach_replay(path);
+                                }
+                            }
+                        }
+                        self.refresh_library();
+                        if self.overlay != Some(Overlay::EditLap) {
+                            self.set_notice(message, NoticeKind::Success);
+                        }
+                    } else if self.overlay != Some(Overlay::EditLap) {
+                        self.set_notice(message, NoticeKind::Error);
+                    }
                 }
             }
         }
@@ -1131,6 +1302,57 @@ impl AppState {
             self.library_selected = 0;
         } else if self.library_selected >= count {
             self.library_selected = count - 1;
+        }
+    }
+
+    fn car_label(&self, car_code: i32, car_name: &str) -> String {
+        if let Some(name) = self.catalog.car_name(car_code) {
+            return name.to_owned();
+        }
+        let stored = car_name.trim();
+        if !stored.is_empty() {
+            stored.to_owned()
+        } else {
+            format!("Car #{car_code}")
+        }
+    }
+
+    fn backfill_library_metadata(&mut self) {
+        let mut changed = false;
+        for summary in self.library.clone() {
+            let needs_track = summary.track_id.trim().is_empty()
+                && (summary.track_label.trim().is_empty()
+                    || summary.track_label == "Unknown track");
+            let needs_car = summary.car_name.trim().is_empty();
+            if !needs_track && !needs_car {
+                continue;
+            }
+            let Some(mut record) = self.store.load(&summary.lap_id) else {
+                continue;
+            };
+            let mut record_changed = false;
+            if needs_car && let Some(name) = self.catalog.car_name(record.car_code) {
+                record.car_name = name.to_owned();
+                record_changed = true;
+            }
+            if needs_track {
+                let samples = self.store.read_samples(&summary.lap_id).unwrap_or_default();
+                let matched = self.catalog.identify(&samples);
+                if let Some(track_id) = matched.official_id {
+                    record.track_id = track_id;
+                    record_changed = true;
+                }
+                if let Some(name) = matched.name {
+                    record.track_label = name;
+                    record_changed = true;
+                }
+            }
+            if record_changed && self.store.save(&summary.lap_id, &record).is_ok() {
+                changed = true;
+            }
+        }
+        if changed {
+            self.library = self.store.summaries();
         }
     }
 
@@ -1485,9 +1707,10 @@ impl AppState {
                 let handle = self.import_field.read(cx).focus_handle();
                 window.focus(&handle, cx);
             }
-            Overlay::Help | Overlay::ConfirmDelete => {
+            Overlay::Help | Overlay::ConfirmDelete | Overlay::ExportArchive => {
                 window.focus(&self.overlay_handle, cx);
             }
+            Overlay::EditLap => {}
         }
         cx.notify();
     }
@@ -1504,6 +1727,431 @@ impl AppState {
         if self.pending_delete.is_some() {
             self.pending_delete = None;
         }
+        if self.overlay.is_none() {
+            self.edit_lap_id = None;
+        }
+        cx.notify();
+    }
+
+    fn open_edit_lap(&mut self, lap_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(summary) = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .cloned()
+        else {
+            self.set_notice("Select a lap first", NoticeKind::Error);
+            cx.notify();
+            return;
+        };
+        if summary.origin == LapOrigin::Fetched {
+            self.set_notice("Fetched laps are read-only", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let Some(record) = self.store.load(lap_id) else {
+            self.set_notice("Could not read lap metadata", NoticeKind::Error);
+            cx.notify();
+            return;
+        };
+        self.overlay_focus.push(window.focused(cx));
+        self.edit_lap_id = Some(lap_id.to_owned());
+        self.edit_tyre = record.tyre;
+        self.edit_tcs = record.tcs;
+        self.edit_brake_balance = record.brake_balance;
+        self.edit_event_kind = record
+            .event
+            .as_ref()
+            .map_or(EventKind::Daily, |event| event.kind);
+        self.edit_original_event = record.event.clone();
+        self.reencode_progress = 0.0;
+        self.reencode_result = None;
+        self.reencode_message = None;
+        self.reencode_lap_id = None;
+        self.edit_track_field.update(cx, |field, cx| {
+            field.set_text(&record.track_label, window, cx)
+        });
+        self.edit_driver_field.update(cx, |field, cx| {
+            field.set_text(record.driver_psn_id.as_deref().unwrap_or(""), window, cx)
+        });
+        self.edit_event_field.update(cx, |field, cx| {
+            field.set_text(
+                record
+                    .event
+                    .as_ref()
+                    .map_or("", |event| event.label.as_str()),
+                window,
+                cx,
+            )
+        });
+        self.overlay = Some(Overlay::EditLap);
+        let handle = self.edit_track_field.read(cx).focus_handle();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn commit_edit_lap(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(lap_id) = self.edit_lap_id.clone() else {
+            return false;
+        };
+        let Some(summary) = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .cloned()
+        else {
+            return false;
+        };
+        if summary.origin == LapOrigin::Fetched {
+            self.set_notice("Fetched laps are read-only", NoticeKind::Info);
+            cx.notify();
+            return false;
+        }
+        let track = self.edit_track_field.read(cx).content().trim().to_owned();
+        let driver = self.edit_driver_field.read(cx).content().trim().to_owned();
+        let event_label = self.edit_event_field.read(cx).content().trim().to_owned();
+        let kind = self.edit_event_kind;
+        let original = self.edit_original_event.clone();
+        let event = if event_label.is_empty() {
+            None
+        } else if original
+            .as_ref()
+            .is_some_and(|existing| existing.label == event_label && existing.kind == kind)
+        {
+            original.clone()
+        } else {
+            let id = original
+                .as_ref()
+                .filter(|existing| existing.id.starts_with("manual-"))
+                .map(|existing| existing.id.clone())
+                .unwrap_or_else(|| {
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |duration| duration.as_millis());
+                    format!("manual-{stamp}")
+                });
+            Some(EventTag {
+                id,
+                kind,
+                label: event_label,
+                series: None,
+                round: None,
+                car_class: None,
+                auto: false,
+                start_ms: None,
+                end_ms: None,
+            })
+        };
+        let tyre = self.edit_tyre;
+        let tcs = self.edit_tcs;
+        let brake = self.edit_brake_balance;
+        let result = self.store.update_metadata(&lap_id, |record| {
+            record.track_label = track;
+            record.driver_psn_id = (!driver.is_empty()).then_some(driver);
+            record.event = event.clone();
+            record.tyre = tyre;
+            record.tcs = tcs;
+            record.brake_balance = brake;
+        });
+        match result {
+            Ok(Some(record)) => {
+                self.edit_original_event = record.event.clone();
+                if let Some(player) = self.player.as_mut()
+                    && player.lap_id == lap_id
+                {
+                    player.update_record(record);
+                }
+                self.refresh_library();
+                self.set_notice("Lap details saved", NoticeKind::Success);
+                cx.notify();
+                true
+            }
+            Ok(None) => {
+                self.set_notice("Lap no longer exists", NoticeKind::Error);
+                cx.notify();
+                false
+            }
+            Err(error) => {
+                self.set_notice(
+                    format!("Could not save lap details: {error}"),
+                    NoticeKind::Error,
+                );
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn cycle_edit_tyre(&mut self, cx: &mut Context<Self>) {
+        self.edit_tyre = match self.edit_tyre {
+            None => Some(TyreCompound::ALL[0]),
+            Some(current) => {
+                let index = TyreCompound::ALL
+                    .iter()
+                    .position(|compound| *compound == current)
+                    .unwrap_or(0);
+                TyreCompound::ALL.get(index + 1).copied()
+            }
+        };
+        cx.notify();
+    }
+
+    fn cycle_edit_tcs(&mut self, cx: &mut Context<Self>) {
+        self.edit_tcs = match self.edit_tcs {
+            None => Some(0),
+            Some(value) if value < 5 => Some(value + 1),
+            Some(_) => None,
+        };
+        cx.notify();
+    }
+
+    fn cycle_edit_brake(&mut self, cx: &mut Context<Self>) {
+        self.edit_brake_balance = match self.edit_brake_balance {
+            None => Some(-5),
+            Some(value) if value < 5 => Some(value + 1),
+            Some(_) => None,
+        };
+        cx.notify();
+    }
+
+    fn cycle_edit_event_kind(&mut self, cx: &mut Context<Self>) {
+        self.edit_event_kind = match self.edit_event_kind {
+            EventKind::Daily => EventKind::TimeTrial,
+            EventKind::TimeTrial => EventKind::Championship,
+            EventKind::Championship => EventKind::Daily,
+        };
+        cx.notify();
+    }
+
+    fn start_edit_reencode(&mut self, cx: &mut Context<Self>) {
+        let Some(lap_id) = self.edit_lap_id.clone() else {
+            return;
+        };
+        if self.reencode_job.is_some() {
+            self.set_notice("A re-encode is already running", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let has_replay = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .is_some_and(|summary| summary.has_replay);
+        if !has_replay {
+            self.set_notice("Attach a replay clip first", NoticeKind::Error);
+            cx.notify();
+            return;
+        }
+        self.reencode_lap_id = Some(lap_id.clone());
+        self.reencode_progress = 0.0;
+        self.reencode_result = None;
+        self.reencode_message = None;
+        self.reencode_job = Some(start_reencode(&self.paths.data_dir, &lap_id));
+        cx.notify();
+    }
+
+    fn toggle_developer_tools(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.developer_tools {
+            return;
+        }
+        self.settings.developer_tools = false;
+        self.save_settings(cx);
+    }
+
+    fn tap_version(&mut self, cx: &mut Context<Self>) {
+        if self.settings.developer_tools {
+            self.set_notice("Developer tools are already enabled", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.version_taps_started) > Duration::from_secs(4) {
+            self.version_taps = 0;
+            self.version_taps_started = now;
+        }
+        self.version_taps += 1;
+        if self.version_taps >= 7 {
+            self.version_taps = 0;
+            self.settings.developer_tools = true;
+            self.save_settings(cx);
+            self.set_notice("Developer tools enabled", NoticeKind::Success);
+        } else if self.version_taps >= 4 {
+            let remaining = 7 - self.version_taps;
+            self.set_notice(
+                format!(
+                    "{remaining} more {} to unlock developer tools",
+                    if remaining == 1 { "tap" } else { "taps" }
+                ),
+                NoticeKind::Info,
+            );
+        }
+        cx.notify();
+    }
+
+    fn open_export_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return;
+        }
+        self.export_selected = self
+            .library
+            .iter()
+            .filter(|summary| summary.origin != LapOrigin::Fetched)
+            .map(|summary| summary.lap_id.clone())
+            .collect();
+        self.export_selected_index = 0;
+        self.open_overlay(Overlay::ExportArchive, window, cx);
+    }
+
+    fn toggle_export_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        if self.export_selected.contains(lap_id) {
+            self.export_selected.remove(lap_id);
+        } else {
+            self.export_selected.insert(lap_id.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn move_export_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self
+            .library
+            .iter()
+            .filter(|summary| summary.origin != LapOrigin::Fetched)
+            .count();
+        if count == 0 {
+            return;
+        }
+        let current = self.export_selected_index.min(count - 1) as isize;
+        self.export_selected_index = (current + delta).rem_euclid(count as isize) as usize;
+        cx.notify();
+    }
+
+    fn select_all_export_laps(&mut self, cx: &mut Context<Self>) {
+        self.export_selected = self
+            .library
+            .iter()
+            .filter(|summary| summary.origin != LapOrigin::Fetched)
+            .map(|summary| summary.lap_id.clone())
+            .collect();
+        cx.notify();
+    }
+
+    fn clear_export_selection(&mut self, cx: &mut Context<Self>) {
+        self.export_selected.clear();
+        cx.notify();
+    }
+
+    fn start_export_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.export_task.is_some() {
+            self.set_notice("A library export is already running", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let mut ids: Vec<String> = self
+            .library
+            .iter()
+            .filter(|summary| {
+                summary.origin != LapOrigin::Fetched
+                    && self.export_selected.contains(&summary.lap_id)
+            })
+            .map(|summary| summary.lap_id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.set_notice("Select at least one lap to export", NoticeKind::Error);
+            cx.notify();
+            return;
+        }
+        ids.sort();
+        let receiver = cx.prompt_for_new_path(&self.paths.data_dir, Some("lapcraft-library.zip"));
+        let root = self.paths.data_dir.clone();
+        let (sender, task) = std::sync::mpsc::channel();
+        self.export_task = Some(task);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await;
+            let outcome = match result {
+                Ok(Ok(Some(mut path))) => {
+                    if path.extension().is_none() {
+                        path.set_extension("zip");
+                    }
+                    let exported_at = time::OffsetDateTime::now_utc()
+                        .format(&time::format_description::well_known::Rfc3339)
+                        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned());
+                    std::thread::spawn(move || {
+                        let result = export_archive(&root, &ids, &exported_at, None)
+                            .map_err(|error| format!("Export failed: {error}"))
+                            .and_then(|(bytes, report)| {
+                                std::fs::write(&path, bytes)
+                                    .map_err(|error| format!("Could not write export: {error}"))
+                                    .map(|_| (report.laps, report.bytes, path))
+                            });
+                        let _ = sender.send(result);
+                    });
+                    None
+                }
+                Ok(Ok(None)) => Some("Library export cancelled".to_owned()),
+                Ok(Err(error)) => Some(format!("Could not open the save dialog: {error}")),
+                Err(_) => None,
+            };
+            if let Some(message) = outcome {
+                this.update_in(cx, |app, _window, cx| {
+                    app.export_task = None;
+                    app.set_notice(message, NoticeKind::Info);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn export_lap_csv(&mut self, lap_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(record) = self.store.load(lap_id) else {
+            self.set_notice("Could not read lap metadata", NoticeKind::Error);
+            cx.notify();
+            return;
+        };
+        let samples = self.store.read_samples(lap_id).unwrap_or_default();
+        if samples.is_empty() {
+            self.set_notice("No telemetry samples to export", NoticeKind::Error);
+            cx.notify();
+            return;
+        }
+        let suggested = format!(
+            "{}-{}.csv",
+            record.track_label.replace(' ', "-"),
+            record.captured_at
+        );
+        let receiver = cx.prompt_for_new_path(&self.paths.data_dir, Some(&suggested));
+        let lap_id = lap_id.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await;
+            let outcome = match result {
+                Ok(Ok(Some(mut path))) => {
+                    if path.extension().is_none() {
+                        path.set_extension("csv");
+                    }
+                    match std::fs::write(&path, export_csv(&samples)) {
+                        Ok(()) => Ok(format!("Exported telemetry to {}", path.display())),
+                        Err(error) => Err(format!("Could not write CSV: {error}")),
+                    }
+                }
+                Ok(Ok(None)) => {
+                    let _ = lap_id;
+                    Err("CSV export cancelled".to_owned())
+                }
+                Ok(Err(error)) => Err(format!("Could not open the save dialog: {error}")),
+                Err(_) => return,
+            };
+            this.update_in(cx, |app, _window, cx| {
+                match outcome {
+                    Ok(message) => app.set_notice(message, NoticeKind::Success),
+                    Err(message) => app.set_notice(message, NoticeKind::Info),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1757,6 +2405,52 @@ impl AppState {
                     && self.compare.is_none()
                 {
                     self.toggle_compare_mode(cx);
+                }
+            }
+            PaletteCommand::EditLap => {
+                let lap_id = self
+                    .player
+                    .as_ref()
+                    .map(|player| player.lap_id.clone())
+                    .or_else(|| {
+                        (self.section == Section::Library)
+                            .then(|| self.require_library_selected(cx).map(|l| l.lap_id))
+                            .flatten()
+                    });
+                if let Some(lap_id) = lap_id {
+                    self.open_edit_lap(&lap_id, window, cx);
+                } else {
+                    self.set_notice("Select a lap first", NoticeKind::Error);
+                    cx.notify();
+                }
+            }
+            PaletteCommand::ExportLibrary => self.open_export_archive(window, cx),
+            PaletteCommand::ExportCsv => {
+                let lap_id = self
+                    .player
+                    .as_ref()
+                    .map(|player| player.lap_id.clone())
+                    .or_else(|| {
+                        (self.section == Section::Library)
+                            .then(|| self.require_library_selected(cx).map(|l| l.lap_id))
+                            .flatten()
+                    });
+                if let Some(lap_id) = lap_id {
+                    self.export_lap_csv(&lap_id, window, cx);
+                } else {
+                    self.set_notice("Select a lap first", NoticeKind::Error);
+                    cx.notify();
+                }
+            }
+            PaletteCommand::ToggleDeveloperTools => {
+                if self.settings.developer_tools {
+                    self.toggle_developer_tools(cx);
+                } else {
+                    self.set_notice(
+                        "Tap Version 7 times in Settings to unlock developer tools",
+                        NoticeKind::Info,
+                    );
+                    cx.notify();
                 }
             }
             PaletteCommand::BackToLibrary => self.close_player(cx),
@@ -2037,6 +2731,22 @@ impl AppState {
             self.confirm_delete(cx);
             return;
         }
+        if self.overlay == Some(Overlay::EditLap) {
+            self.commit_edit_lap(cx);
+            return;
+        }
+        if self.overlay == Some(Overlay::ExportArchive) {
+            let lap_id = self
+                .library
+                .iter()
+                .filter(|summary| summary.origin != LapOrigin::Fetched)
+                .nth(self.export_selected_index)
+                .map(|summary| summary.lap_id.clone());
+            if let Some(lap_id) = lap_id {
+                self.toggle_export_lap(&lap_id, cx);
+            }
+            return;
+        }
         if self.overlay.is_some() {
             return;
         }
@@ -2086,6 +2796,9 @@ impl AppState {
                 let path = self.import_field.read(cx).content().to_owned();
                 self.submit_import_path(&path, window, cx);
             }
+            Some(Overlay::EditLap) => {
+                self.commit_edit_lap(cx);
+            }
             None => match self.section {
                 Section::Settings => self.save_ps5(window, cx),
                 Section::Library => self.open_selected_lap(cx),
@@ -2128,11 +2841,19 @@ impl AppState {
     }
 
     fn on_library_up(&mut self, _: &LibraryUp, _window: &mut Window, cx: &mut Context<Self>) {
-        self.move_library_selection(-1, cx);
+        if self.overlay == Some(Overlay::ExportArchive) {
+            self.move_export_selection(-1, cx);
+        } else {
+            self.move_library_selection(-1, cx);
+        }
     }
 
     fn on_library_down(&mut self, _: &LibraryDown, _window: &mut Window, cx: &mut Context<Self>) {
-        self.move_library_selection(1, cx);
+        if self.overlay == Some(Overlay::ExportArchive) {
+            self.move_export_selection(1, cx);
+        } else {
+            self.move_library_selection(1, cx);
+        }
     }
 
     fn on_cycle_sort(&mut self, _: &CycleSort, _window: &mut Window, cx: &mut Context<Self>) {
@@ -2189,6 +2910,18 @@ impl AppState {
     }
 
     fn on_toggle_play(&mut self, _: &TogglePlay, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::ExportArchive) {
+            let lap_id = self
+                .library
+                .iter()
+                .filter(|summary| summary.origin != LapOrigin::Fetched)
+                .nth(self.export_selected_index)
+                .map(|summary| summary.lap_id.clone());
+            if let Some(lap_id) = lap_id {
+                self.toggle_export_lap(&lap_id, cx);
+            }
+            return;
+        }
         if self.overlay.is_some() {
             return;
         }
@@ -2338,6 +3071,139 @@ impl AppState {
             && self.compare.is_none()
         {
             self.toggle_compare_mode(cx);
+        }
+    }
+
+    fn on_edit_lap(&mut self, _: &EditLap, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() || self.replay_screen.is_some() || self.compare.is_some() {
+            return;
+        }
+        let lap_id = self
+            .player
+            .as_ref()
+            .map(|player| player.lap_id.clone())
+            .or_else(|| {
+                (self.section == Section::Library)
+                    .then(|| self.require_library_selected(cx).map(|lap| lap.lap_id))
+                    .flatten()
+            });
+        if let Some(lap_id) = lap_id {
+            self.open_edit_lap(&lap_id, window, cx);
+        }
+    }
+
+    fn on_cycle_edit_tyre(
+        &mut self,
+        _: &CycleEditTyre,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::EditLap) {
+            self.cycle_edit_tyre(cx);
+        }
+    }
+
+    fn on_cycle_edit_tcs(
+        &mut self,
+        _: &CycleEditTcs,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::EditLap) {
+            self.cycle_edit_tcs(cx);
+        }
+    }
+
+    fn on_cycle_edit_brake(
+        &mut self,
+        _: &CycleEditBrake,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::EditLap) {
+            self.cycle_edit_brake(cx);
+        }
+    }
+
+    fn on_cycle_edit_event_kind(
+        &mut self,
+        _: &CycleEditEventKind,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::EditLap) {
+            self.cycle_edit_event_kind(cx);
+        }
+    }
+
+    fn on_save_edit(&mut self, _: &SaveEdit, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::EditLap) {
+            self.commit_edit_lap(cx);
+        }
+    }
+
+    fn on_export_library(
+        &mut self,
+        _: &ExportLibrary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_none() {
+            self.open_export_archive(window, cx);
+        }
+    }
+
+    fn on_export_csv(&mut self, _: &ExportCsv, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let lap_id = self
+            .player
+            .as_ref()
+            .map(|player| player.lap_id.clone())
+            .or_else(|| {
+                (self.section == Section::Library)
+                    .then(|| self.require_library_selected(cx).map(|lap| lap.lap_id))
+                    .flatten()
+            });
+        if let Some(lap_id) = lap_id {
+            self.export_lap_csv(&lap_id, window, cx);
+        } else {
+            self.set_notice("Select a lap first", NoticeKind::Error);
+            cx.notify();
+        }
+    }
+
+    fn on_select_all_laps(
+        &mut self,
+        _: &SelectAllLaps,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::ExportArchive) {
+            self.select_all_export_laps(cx);
+        }
+    }
+
+    fn on_clear_export_selection(
+        &mut self,
+        _: &ClearExportSelection,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::ExportArchive) {
+            self.clear_export_selection(cx);
+        }
+    }
+
+    fn on_toggle_developer_tools(
+        &mut self,
+        _: &ToggleDeveloperTools,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.developer_tools {
+            self.toggle_developer_tools(cx);
         }
     }
 
@@ -2903,6 +3769,10 @@ impl AppState {
                     if is_fastest {
                         badges = badges.child(pill("Fastest", theme::AMBER, rgba(0x33fbbf24)));
                     }
+                    if summary.origin == LapOrigin::Fetched {
+                        badges =
+                            badges.child(pill("Fetched", theme::MUTED, rgb(theme::PANEL_RAISED)));
+                    }
                     if summary.has_replay {
                         badges = badges.child(pill("Replay", theme::CYAN, rgba(0x2638bdf8)));
                     }
@@ -2922,11 +3792,7 @@ impl AppState {
                     }
                     let sub_line = format!(
                         "{} · {}{}",
-                        if summary.car_name.trim().is_empty() {
-                            format!("Car #{}", summary.car_code)
-                        } else {
-                            summary.car_name.clone()
-                        },
+                        self.car_label(summary.car_code, &summary.car_name),
                         summary
                             .driver_psn_id
                             .as_deref()
@@ -3028,9 +3894,36 @@ impl AppState {
             .child(body)
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(rgb(theme::MUTED_DIM))
-                    .child("↑↓ select · Enter open · R replay · K compare · / search · I import · S sort · Delete remove · ⌘K commands"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                action_button("edit-selected-library", "Edit", "E", false)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(lap) = this.require_library_selected(cx) {
+                                            this.open_edit_lap(&lap.lap_id, window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                action_button("export-library", "Export", "⌘E", false)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_export_archive(window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("↑↓ select · Enter open · E edit · R replay · K compare · I import · S sort · Delete remove · ⌘K commands"),
+                    ),
             )
     }
 
@@ -3557,10 +4450,36 @@ impl AppState {
                             .child(pill("Off in this preview", theme::MUTED, rgb(theme::PANEL_RAISED))),
                     ),
             )
+            .children(self.settings.developer_tools.then(|| {
+                settings_panel("DEVELOPER").child(
+                    settings_row(
+                        "Developer tools",
+                        "Shows clip re-encode and diagnostic actions on this device.",
+                    )
+                    .child(
+                        action_button(
+                            "toggle-developer-tools",
+                            if self.settings.developer_tools {
+                                "On"
+                            } else {
+                                "Off"
+                            },
+                            "",
+                            self.settings.developer_tools,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.toggle_developer_tools(cx)
+                        })),
+                    ),
+                )
+            }))
             .child(
                 settings_panel("ABOUT")
                     .child(
                         settings_row("Version", "LapCraft Desktop preview, channel preview.")
+                            .id("version-row")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _window, cx| this.tap_version(cx)))
                             .child(div().font_family(theme::MONO).text_size(px(12.)).text_color(rgb(theme::MUTED)).child("0.1.0 · preview")),
                     )
                     .child(
@@ -4325,11 +5244,7 @@ impl AppState {
         } else {
             record.track_label.clone()
         };
-        let car = if record.car_name.trim().is_empty() {
-            format!("Car #{}", record.car_code)
-        } else {
-            record.car_name.clone()
-        };
+        let car = self.car_label(record.car_code, &record.car_name);
         let driver = record
             .driver_psn_id
             .clone()
@@ -5102,6 +6017,14 @@ impl AppState {
                 "K  ·  B  ·  Esc",
                 "Compare laps, back to library, close",
             ))
+            .child(shortcut_row(
+                "E  ·  ⌘E  ·  ⌘⇧X",
+                "Edit lap, export library archive, export CSV",
+            ))
+            .child(shortcut_row(
+                "⌘⇧T  ·  ⌘⇧C  ·  ⌘⇧B  ·  ⌘⇧E",
+                "In edit lap: tyre, TCS, brake balance, event kind",
+            ))
             .child(
                 div()
                     .pt(px(6.))
@@ -5147,6 +6070,520 @@ impl AppState {
                     .child(
                         action_button("confirm-delete", "Delete lap", "↵", true)
                             .on_click(cx.listener(|this, _, _window, cx| this.confirm_delete(cx))),
+                    ),
+            )
+    }
+
+    fn delete_from_edit(&mut self, lap_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlay(window, cx);
+        self.pending_delete = Some(lap_id);
+        self.overlay_focus.push(None);
+        self.overlay = Some(Overlay::ConfirmDelete);
+        window.focus(&self.overlay_handle, cx);
+        cx.notify();
+    }
+
+    fn render_edit_lap(&self, cx: &mut Context<Self>) -> Div {
+        let Some(lap_id) = self.edit_lap_id.clone() else {
+            return div();
+        };
+        let Some(summary) = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .cloned()
+        else {
+            return overlay_shell("edit-overlay")
+                .child(div().text_size(px(13.)).child("Lap not found"));
+        };
+        let tyre_label = self
+            .edit_tyre
+            .map_or("Not set".to_owned(), |tyre| tyre.label().to_owned());
+        let tcs_label = self.edit_tcs.map_or("Not set".to_owned(), |value| {
+            if value == 0 {
+                "Off".to_owned()
+            } else {
+                value.to_string()
+            }
+        });
+        let brake_label = self
+            .edit_brake_balance
+            .map_or("Not set".to_owned(), |value| {
+                if value > 0 {
+                    format!("+{value}")
+                } else {
+                    value.to_string()
+                }
+            });
+        let kind_label = self.edit_event_kind.label();
+        let pending = summary.replay_pending;
+        let has_replay = summary.has_replay;
+        let total_bytes = summary.telemetry_bytes + summary.video_bytes + summary.pending_bytes;
+        let replay_label = if has_replay {
+            "Replace replay"
+        } else if pending {
+            "Resume replay sync"
+        } else {
+            "Add replay"
+        };
+        let pick_id = lap_id.clone();
+        let remove_id = lap_id.clone();
+        let delete_id = lap_id.clone();
+        let mut modal = overlay_shell("edit-overlay")
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(18.))
+                            .child("Edit lap"),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_size(px(12.))
+                            .text_color(rgb(theme::MINT))
+                            .child(format_lap_time(summary.lap_time_ms)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(format!(
+                        "{} · {} · {}",
+                        if summary.track_label.trim().is_empty() {
+                            "Unknown track"
+                        } else {
+                            summary.track_label.as_str()
+                        },
+                        format_date(&summary.created_at),
+                        format_bytes(total_bytes)
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("TRACK"),
+                    )
+                    .child(self.edit_track_field.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("DRIVER PSN"),
+                    )
+                    .child(self.edit_driver_field.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("EVENT"),
+                    )
+                    .child(self.edit_event_field.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        action_button("edit-tyre", format!("Tyre: {tyre_label}"), "⌘⇧T", false)
+                            .on_click(cx.listener(|this, _, _window, cx| this.cycle_edit_tyre(cx))),
+                    )
+                    .child(
+                        action_button("edit-tcs", format!("TCS: {tcs_label}"), "⌘⇧C", false)
+                            .on_click(cx.listener(|this, _, _window, cx| this.cycle_edit_tcs(cx))),
+                    )
+                    .child(
+                        action_button(
+                            "edit-brake",
+                            format!("Brake balance: {brake_label}"),
+                            "⌘⇧B",
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| this.cycle_edit_brake(cx))),
+                    )
+                    .child(
+                        action_button(
+                            "edit-event-kind",
+                            format!("Event kind: {kind_label}"),
+                            "⌘⇧E",
+                            false,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, _window, cx| this.cycle_edit_event_kind(cx)),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        action_button("edit-replay", replay_label, "", false).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.close_overlay(window, cx);
+                                let has_replay = this
+                                    .library
+                                    .iter()
+                                    .find(|summary| summary.lap_id == pick_id)
+                                    .is_some_and(|summary| summary.has_replay);
+                                if this.lap_has_pending(&pick_id) && !has_replay {
+                                    this.resume_replay_for_lap(&pick_id, cx);
+                                } else {
+                                    this.pick_replay_source_for_lap(&pick_id, window, cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .children(has_replay.then(|| {
+                        action_button("edit-remove-replay", "Remove replay", "", false).on_click(
+                            cx.listener(move |this, _, _window, cx| {
+                                this.remove_replay_for_lap(&remove_id, cx)
+                            }),
+                        )
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child(format!(
+                                "Telemetry {} · Replay {} · Pending {}",
+                                format_bytes(summary.telemetry_bytes),
+                                format_bytes(summary.video_bytes),
+                                format_bytes(summary.pending_bytes)
+                            )),
+                    )
+                    .child(
+                        action_button("edit-export-csv", "Export CSV", "", false).on_click(
+                            cx.listener({
+                                let csv_id = lap_id.clone();
+                                move |this, _, window, cx| {
+                                    this.close_overlay(window, cx);
+                                    this.export_lap_csv(&csv_id, window, cx);
+                                }
+                            }),
+                        ),
+                    ),
+            );
+        if self.settings.developer_tools {
+            let reencoding = self
+                .reencode_job
+                .as_ref()
+                .is_some_and(|_| self.reencode_lap_id.as_deref() == Some(lap_id.as_str()));
+            let message = self.reencode_message.clone().unwrap_or_else(|| {
+                if has_replay {
+                    "Rebuilds the clip with a 0.1 s keyframe interval so exact frame seeking is cheap."
+                        .to_owned()
+                } else {
+                    "Attach a replay clip before re-encoding.".to_owned()
+                }
+            });
+            let mut developer = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(10.))
+                .rounded_md()
+                .bg(rgb(theme::BACKGROUND))
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .font_family(theme::MONO)
+                        .text_color(rgb(theme::MUTED_DIM))
+                        .child("DEVELOPER"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(if self.reencode_result == Some(false) {
+                            theme::RED
+                        } else {
+                            theme::MUTED
+                        }))
+                        .child(message),
+                );
+            if reencoding {
+                let progress = if self.reencode_progress > 0.0 {
+                    format!("Re-encoding {:.0}%", self.reencode_progress * 100.0)
+                } else {
+                    "Re-encoding...".to_owned()
+                };
+                developer = developer.child(
+                    div()
+                        .text_size(px(11.))
+                        .font_family(theme::MONO)
+                        .text_color(rgb(theme::AMBER))
+                        .child(progress),
+                );
+            } else {
+                developer = developer.child(
+                    action_button("edit-reencode", "Re-encode clip", "", false)
+                        .on_click(cx.listener(|this, _, _window, cx| this.start_edit_reencode(cx))),
+                );
+            }
+            modal = modal.child(developer);
+        }
+        modal
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(8.))
+                    .pt(px(4.))
+                    .child(
+                        action_button("edit-delete", "Delete lap", "", false).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.delete_from_edit(delete_id.clone(), window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                action_button("edit-cancel", "Close", "Esc", false).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_overlay(window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                action_button("edit-save", "Save details", "↵", true).on_click(
+                                    cx.listener(|this, _, _window, cx| {
+                                        this.commit_edit_lap(cx);
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .font_family(theme::MONO)
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("Tab moves between fields · Enter saves without closing"),
+            )
+    }
+
+    fn render_export_archive(&self, cx: &mut Context<Self>) -> Div {
+        let laps: Vec<LapSummary> = self
+            .library
+            .iter()
+            .filter(|summary| summary.origin != LapOrigin::Fetched)
+            .cloned()
+            .collect();
+        let selected_bytes: u64 = laps
+            .iter()
+            .filter(|summary| self.export_selected.contains(&summary.lap_id))
+            .map(|summary| summary.telemetry_bytes + summary.video_bytes + summary.pending_bytes)
+            .sum();
+        let all_selected = !laps.is_empty()
+            && laps
+                .iter()
+                .all(|lap| self.export_selected.contains(&lap.lap_id));
+        let rows: Vec<_> = laps
+            .iter()
+            .enumerate()
+            .map(|(index, summary)| {
+                let checked = self.export_selected.contains(&summary.lap_id);
+                let focused = index == self.export_selected_index;
+                let lap_id = summary.lap_id.clone();
+                let bytes = summary.telemetry_bytes + summary.video_bytes + summary.pending_bytes;
+                div()
+                    .id(("export-row", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(46.))
+                    .px(px(10.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if focused {
+                        rgba(0x6634d399)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .bg(if focused {
+                        rgb(theme::PANEL_RAISED)
+                    } else {
+                        rgb(theme::BACKGROUND)
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.export_selected_index = index;
+                        this.toggle_export_lap(&lap_id, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(if checked {
+                                theme::MINT
+                            } else {
+                                theme::MUTED_DIM
+                            }))
+                            .bg(if checked {
+                                rgb(theme::MINT)
+                            } else {
+                                rgb(theme::BACKGROUND)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(13.))
+                                    .child(format!(
+                                        "{} · {}",
+                                        if summary.track_label.trim().is_empty() {
+                                            "Unknown track"
+                                        } else {
+                                            summary.track_label.as_str()
+                                        },
+                                        format_lap_time(summary.lap_time_ms)
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child(format!(
+                                        "{} · {}",
+                                        format_date(&summary.created_at),
+                                        format_bytes(bytes)
+                                    )),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        overlay_shell("export-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(18.))
+                            .child("Export laps"),
+                    )
+                    .child(
+                        action_button(
+                            "export-toggle-all",
+                            if all_selected { "Clear" } else { "Select all" },
+                            if all_selected { "⌘⇧A" } else { "⌘A" },
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, _window, cx| {
+                                if all_selected {
+                                    this.clear_export_selection(cx);
+                                } else {
+                                    this.select_all_export_laps(cx);
+                                }
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(format!(
+                        "{} of {} selected · approx {}",
+                        self.export_selected.len(),
+                        laps.len(),
+                        format_bytes(selected_bytes)
+                    )),
+            )
+            .child(
+                div()
+                    .id("export-list")
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .gap(px(8.))
+                    .pt(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("↑↓ move · Space toggles · ⌘S export"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                action_button("export-cancel", "Cancel", "Esc", false).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_overlay(window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                action_button("export-run", "Export archive", "⌘S", true).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.start_export_archive(window, cx)
+                                    }),
+                                ),
+                            ),
                     ),
             )
     }
@@ -5209,6 +6646,7 @@ impl Render for AppState {
         let show_ps5 = !overlay_open && self.player.is_none() && self.section == Section::Settings;
         let show_import = self.overlay == Some(Overlay::ImportArchive);
         let show_palette = self.overlay == Some(Overlay::Palette);
+        let show_edit = self.overlay == Some(Overlay::EditLap);
         self.search_field
             .update(cx, |field, _| field.set_tab_stop(show_search));
         self.ps5_field
@@ -5217,6 +6655,12 @@ impl Render for AppState {
             .update(cx, |field, _| field.set_tab_stop(show_import));
         self.palette_field
             .update(cx, |field, _| field.set_tab_stop(show_palette));
+        self.edit_track_field
+            .update(cx, |field, _| field.set_tab_stop(show_edit));
+        self.edit_driver_field
+            .update(cx, |field, _| field.set_tab_stop(show_edit));
+        self.edit_event_field
+            .update(cx, |field, _| field.set_tab_stop(show_edit));
 
         let content = if self.replay_screen.is_some() {
             self.render_replay_screen(cx)
@@ -5271,6 +6715,17 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_cycle_ruler_zoom))
             .on_action(cx.listener(Self::on_reset_map_view))
             .on_action(cx.listener(Self::on_compare_library))
+            .on_action(cx.listener(Self::on_edit_lap))
+            .on_action(cx.listener(Self::on_cycle_edit_tyre))
+            .on_action(cx.listener(Self::on_cycle_edit_tcs))
+            .on_action(cx.listener(Self::on_cycle_edit_brake))
+            .on_action(cx.listener(Self::on_cycle_edit_event_kind))
+            .on_action(cx.listener(Self::on_save_edit))
+            .on_action(cx.listener(Self::on_export_library))
+            .on_action(cx.listener(Self::on_export_csv))
+            .on_action(cx.listener(Self::on_select_all_laps))
+            .on_action(cx.listener(Self::on_clear_export_selection))
+            .on_action(cx.listener(Self::on_toggle_developer_tools))
             .on_action(cx.listener(Self::on_record_connect))
             .on_action(cx.listener(Self::on_record_capture))
             .on_action(cx.listener(Self::on_replay_import))
@@ -5319,6 +6774,8 @@ impl Render for AppState {
             Some(Overlay::Help) => root = root.child(self.render_help()),
             Some(Overlay::ConfirmDelete) => root = root.child(self.render_confirm_delete(cx)),
             Some(Overlay::ImportArchive) => root = root.child(self.render_import(cx)),
+            Some(Overlay::EditLap) => root = root.child(self.render_edit_lap(cx)),
+            Some(Overlay::ExportArchive) => root = root.child(self.render_export_archive(cx)),
             None => {}
         }
 
@@ -6348,6 +7805,41 @@ fn bind_keys(cx: &mut App) {
             Box::new(CompareLibrary),
             Some("Shell && !TextInput"),
         ),
+        load_binding(cx, "e", Box::new(EditLap), Some("Shell && !TextInput")),
+        load_binding(cx, "secondary-e", Box::new(ExportLibrary), Some("Shell")),
+        load_binding(cx, "secondary-shift-x", Box::new(ExportCsv), Some("Shell")),
+        load_binding(
+            cx,
+            "secondary-shift-t",
+            Box::new(CycleEditTyre),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-c",
+            Box::new(CycleEditTcs),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-b",
+            Box::new(CycleEditBrake),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-e",
+            Box::new(CycleEditEventKind),
+            Some("Shell"),
+        ),
+        load_binding(cx, "secondary-shift-s", Box::new(SaveEdit), Some("Shell")),
+        load_binding(cx, "secondary-a", Box::new(SelectAllLaps), Some("Shell")),
+        load_binding(
+            cx,
+            "secondary-shift-a",
+            Box::new(ClearExportSelection),
+            Some("Shell"),
+        ),
         load_binding(
             cx,
             "c",
@@ -7216,6 +8708,256 @@ mod tests {
                 let player = app.player.as_ref().unwrap();
                 assert!(!player.clock.playing);
                 assert_eq!(player.clock.lap_time_ms, 100);
+            });
+        });
+    }
+    #[test]
+    fn edit_lap_commits_metadata_without_dismissing_and_persists() {
+        let paths = temp_paths("edit-lap");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("e");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::EditLap));
+                assert_eq!(app.edit_lap_id.as_deref(), Some("lap-1"));
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.edit_track_field
+                        .update(cx, |field, cx| field.set_text("Spa", window, cx));
+                    app.edit_driver_field
+                        .update(cx, |field, cx| field.set_text("driver-1", window, cx));
+                    app.edit_event_field
+                        .update(cx, |field, cx| field.set_text("Daily A", window, cx));
+                    app.edit_event_kind = EventKind::TimeTrial;
+                });
+            });
+            cx.simulate_keystrokes("secondary-shift-t");
+            cx.simulate_keystrokes("secondary-shift-c");
+            cx.simulate_keystrokes("secondary-shift-b");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.edit_tyre, Some(TyreCompound::ComfortHard));
+                assert_eq!(app.edit_tcs, Some(0));
+                assert_eq!(app.edit_brake_balance, Some(-5));
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::EditLap));
+                assert!(app.notice.as_ref().unwrap().text.contains("saved"));
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert_eq!(app.edit_lap_id, None);
+                let record = app.store.load("lap-1").unwrap();
+                assert_eq!(record.track_label, "Spa");
+                assert_eq!(record.driver_psn_id.as_deref(), Some("driver-1"));
+                assert_eq!(record.event.as_ref().unwrap().label, "Daily A");
+                assert_eq!(record.event.as_ref().unwrap().kind, EventKind::TimeTrial);
+                assert_eq!(record.tyre, Some(TyreCompound::ComfortHard));
+                assert_eq!(record.tcs, Some(0));
+                assert_eq!(record.brake_balance, Some(-5));
+            });
+        });
+    }
+
+    #[test]
+    fn fetched_lap_edit_is_rejected_and_developer_unlock_persists() {
+        let paths = temp_paths("edit-readonly");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let store = LapStore::new(&paths.data_dir);
+        let mut record = store.load("lap-1").unwrap();
+        record.origin = LapOrigin::Fetched;
+        store.save("lap-1", &record).unwrap();
+        let config_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("e");
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert!(app.notice.as_ref().unwrap().text.contains("read-only"));
+            });
+            entity.update(cx, |app, cx| {
+                for _ in 0..7 {
+                    app.tap_version(cx);
+                }
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.settings.developer_tools);
+            });
+            assert!(Settings::load(&config_path).developer_tools);
+        });
+    }
+
+    #[test]
+    fn export_overlay_selection_is_keyboard_operable() {
+        let paths = temp_paths("export-select");
+        for (index, id) in ["lap-a", "lap-b"].into_iter().enumerate() {
+            save_lap(
+                &paths,
+                id,
+                &format!("2026-11-2{}T10:00:00Z", index + 1),
+                1000,
+                "Suzuka Circuit",
+                vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+            );
+        }
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-e");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ExportArchive));
+                assert_eq!(app.export_selected.len(), 2);
+            });
+            cx.simulate_keystrokes("space");
+            entity.read_with(cx, |app, _| assert_eq!(app.export_selected.len(), 1));
+            cx.simulate_keystrokes("secondary-shift-a");
+            entity.read_with(cx, |app, _| assert!(app.export_selected.is_empty()));
+            cx.simulate_keystrokes("secondary-a");
+            entity.read_with(cx, |app, _| assert_eq!(app.export_selected.len(), 2));
+            cx.simulate_keystrokes("down");
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| assert_eq!(app.export_selected.len(), 1));
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| assert!(app.overlay.is_none()));
+        });
+    }
+    #[test]
+    fn export_archive_save_dialog_writes_selected_laps() {
+        let paths = temp_paths("export-dialog");
+        let target = paths.cache_dir.join("exported-library.zip");
+        let import_root = paths.cache_dir.join("imported");
+        for (index, (id, track, time)) in [
+            ("lap-newer", "Suzuka Circuit", 21_000i64),
+            ("lap-older", "Suzuka Circuit", 20_000i64),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            save_lap(
+                &paths,
+                id,
+                &format!("2026-11-2{}T10:00:00Z", index + 1),
+                1000,
+                track,
+                vec![sample_at(0, 10.0), sample_at(time, 20.0)],
+            );
+        }
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-e");
+            entity.update(cx, |app, _| {
+                app.export_selected.remove("lap-older");
+                app.export_selected_index = 0;
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.start_export_archive(window, cx));
+            });
+            cx.simulate_new_path_selection({
+                let target = target.clone();
+                move |_| Some(target.clone())
+            });
+            for _ in 0..200 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    entity.update(cx, |app, cx| app.tick(window, cx));
+                });
+                if target.exists() && entity.read_with(cx, |app, _| app.export_task.is_none()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(target.is_file(), "archive was not written");
+            let bytes = fs::read(&target).unwrap();
+            let report = import_archive(&import_root, &bytes).unwrap();
+            assert_eq!(report.laps, 1);
+            assert_eq!(report.failed, 0);
+            assert!(import_root.join("laps/lap-newer/lap.json").is_file());
+            assert!(!import_root.join("laps/lap-older").exists());
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Exported 1 lap"))
+                );
+            });
+        });
+    }
+    #[test]
+    fn export_csv_save_dialog_writes_selected_lap_telemetry() {
+        let paths = temp_paths("csv-dialog");
+        let target = paths.cache_dir.join("lap.csv");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(500, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-shift-x");
+            cx.simulate_new_path_selection({
+                let target = target.clone();
+                move |_| Some(target.clone())
+            });
+            for _ in 0..100 {
+                cx.run_until_parked();
+                if target.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(target.is_file(), "CSV was not written");
+            let text = fs::read_to_string(&target).unwrap();
+            assert!(text.starts_with("timeMs,speedMps,speedKph"));
+            assert_eq!(text.lines().count(), 3);
+            entity.read_with(cx, |app, _| {
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Exported telemetry"))
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn blank_car_name_resolves_from_the_bundled_catalogue() {
+        let paths = temp_paths("car-backfill");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let store = LapStore::new(&paths.data_dir);
+        let mut record = store.load("lap-1").unwrap();
+        record.car_name.clear();
+        record.car_code = 3474;
+        store.save("lap-1", &record).unwrap();
+        with_app(paths, |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                let summary = &app.library[0];
+                assert!(!summary.car_name.trim().is_empty());
+                assert_eq!(
+                    app.car_label(summary.car_code, &summary.car_name),
+                    summary.car_name
+                );
             });
         });
     }

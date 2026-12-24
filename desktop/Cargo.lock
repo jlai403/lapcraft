@@ -3229,6 +3229,7 @@ dependencies = [
  "lapcraft-media",
  "lapcraft-playback",
  "lapcraft-storage",
+ "time",
 ]
 
 [[package]]

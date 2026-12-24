@@ -26,6 +26,8 @@ pub enum LapError {
     MissingSource,
     #[error("empty clip file")]
     EmptyClip,
+    #[error("fetched lap is read-only")]
+    ReadOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -207,6 +209,33 @@ impl LapStore {
         })
     }
 
+    pub fn set_event(
+        &self,
+        id: &str,
+        event: Option<lapcraft_formats::EventTag>,
+    ) -> Result<Option<LapRecord>, LapError> {
+        self.update(id, |record| record.event = event)
+    }
+
+    pub fn update_metadata(
+        &self,
+        id: &str,
+        update: impl FnOnce(&mut LapRecord),
+    ) -> Result<Option<LapRecord>, LapError> {
+        let Some(mut record) = self.load(id) else {
+            return Ok(None);
+        };
+        if record.origin == LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
+        update(&mut record);
+        validate_record(&record).map_err(LapError::InvalidRecord)?;
+        self.save(id, &record)?;
+        Ok(Some(LapRecord {
+            schema_version: 3,
+            ..record
+        }))
+    }
     pub fn rename_track(&self, id: &str, label: String) -> Result<Option<LapRecord>, LapError> {
         self.update(id, |record| record.track_label = label)
     }

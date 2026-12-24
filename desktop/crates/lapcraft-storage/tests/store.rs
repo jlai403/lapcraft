@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use lapcraft_domain::Sample;
 use lapcraft_formats::{LapRecord, TyreCompound, encode_telemetry};
-use lapcraft_storage::{LapStore, Settings, import_archive};
+use lapcraft_storage::{LapError, LapStore, Settings, export_archive, import_archive};
 use zip::write::SimpleFileOptions;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -550,4 +550,118 @@ fn compare_requires_same_track_and_matching_event_when_tagged() {
     );
     candidate.event = primary.event.clone();
     assert!(candidate.can_compare_with(&primary));
+}
+
+#[test]
+fn export_archive_round_trips_selected_local_laps_and_skips_fetched() {
+    let source = temp_root("export-source");
+    let store = LapStore::new(&source);
+    let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
+    for id in ["lap-a", "lap-b"] {
+        save_empty(&store, id);
+        let dir = source.join("laps").join(id);
+        fs::write(dir.join("lap.gt7lap"), &telemetry).unwrap();
+        fs::write(dir.join("replay.mp4"), b"video").unwrap();
+    }
+    save_empty(&store, "fetched");
+    let dir = source.join("laps/fetched");
+    let mut record = store.load("fetched").unwrap();
+    record.origin = lapcraft_formats::LapOrigin::Fetched;
+    store.save("fetched", &record).unwrap();
+    fs::write(dir.join("lap.gt7lap"), &telemetry).unwrap();
+
+    let (bytes, report) = export_archive(
+        &source,
+        &[
+            "lap-a".to_owned(),
+            "fetched".to_owned(),
+            "missing".to_owned(),
+        ],
+        "2026-11-22T10:00:00Z",
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.laps, 1);
+    assert!(report.bytes > 0);
+    let target = temp_root("export-target");
+    let report = import_archive(&target, &bytes).unwrap();
+    assert_eq!(report.laps, 1);
+    assert_eq!(report.failed, 0);
+    assert!(!target.join("laps/fetched").exists());
+    assert_eq!(
+        fs::read(target.join("laps/lap-a/replay.mp4")).unwrap(),
+        b"video"
+    );
+    assert_eq!(
+        fs::read(target.join("laps/lap-a/lap.gt7lap")).unwrap(),
+        telemetry
+    );
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let manifest: serde_json::Value = {
+        use std::io::Read;
+        let mut text = String::new();
+        archive
+            .by_name("library.json")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    assert_eq!(manifest["format"], 2);
+    assert_eq!(manifest["laps"], 1);
+    assert_eq!(manifest["exportedAt"], "2026-11-22T10:00:00Z");
+}
+
+#[test]
+fn update_metadata_rejects_fetched_laps_and_saves_edits() {
+    let root = temp_root("metadata-edit");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let updated = store
+        .update_metadata("lap-1", |record| {
+            record.track_label = "Suzuka Circuit".to_owned();
+            record.driver_psn_id = Some("driver".to_owned());
+            record.tyre = Some(lapcraft_formats::TyreCompound::RacingSoft);
+            record.tcs = Some(2);
+            record.brake_balance = Some(-1);
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.track_label, "Suzuka Circuit");
+    assert_eq!(updated.driver_psn_id.as_deref(), Some("driver"));
+    assert_eq!(
+        updated.tyre,
+        Some(lapcraft_formats::TyreCompound::RacingSoft)
+    );
+    assert_eq!(updated.tcs, Some(2));
+    assert_eq!(updated.brake_balance, Some(-1));
+    assert_eq!(store.load("lap-1").unwrap().track_label, "Suzuka Circuit");
+
+    let mut record = store.load("lap-1").unwrap();
+    record.origin = lapcraft_formats::LapOrigin::Fetched;
+    store.save("lap-1", &record).unwrap();
+    assert!(matches!(
+        store.update_metadata("lap-1", |record| record.track_label = "Changed".to_owned()),
+        Err(LapError::ReadOnly)
+    ));
+    assert_eq!(store.load("lap-1").unwrap().track_label, "Suzuka Circuit");
+    let event = store
+        .set_event(
+            "lap-1",
+            Some(lapcraft_formats::EventTag {
+                id: "manual-1".to_owned(),
+                kind: lapcraft_formats::EventKind::TimeTrial,
+                label: "Daily B".to_owned(),
+                series: None,
+                round: None,
+                car_class: None,
+                auto: false,
+                start_ms: None,
+                end_ms: None,
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.event.unwrap().label, "Daily B");
 }

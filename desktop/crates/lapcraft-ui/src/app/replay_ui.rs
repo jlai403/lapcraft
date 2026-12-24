@@ -126,7 +126,7 @@ impl AppState {
         None
     }
 
-    fn lap_has_pending(&self, lap_id: &str) -> bool {
+    pub(super) fn lap_has_pending(&self, lap_id: &str) -> bool {
         self.store
             .lap_dir(lap_id)
             .map(|dir| dir.join("source.mp4").is_file())
@@ -809,9 +809,13 @@ impl AppState {
     pub(super) fn on_replay_save(
         &mut self,
         _: &ReplaySave,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.overlay == Some(Overlay::ExportArchive) {
+            self.start_export_archive(window, cx);
+            return;
+        }
         if self.overlay.is_none() && self.replay_screen.is_some() {
             self.save_replay_clip(cx);
         }

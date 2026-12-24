@@ -14,6 +14,7 @@ lapcraft-media = { path = "../lapcraft-media" }
 lapcraft-playback = { path = "../lapcraft-playback" }
 image = { version = "0.25", default-features = false }
 lapcraft-storage = { path = "../lapcraft-storage" }
+time = { version = "0.3", features = ["formatting"] }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
