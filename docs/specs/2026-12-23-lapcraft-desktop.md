@@ -447,11 +447,25 @@ software:
 6. M5: community, accounts and settings sync.
 7. M6: release hardening, macOS and Linux public releases, then Windows.
 
-Preview builds may start after M2 and follow the same updates-first
-discipline. The first stable release waits for every required parity item.
-The detailed task plan currently covers M0 and the shape of M1; each later
-milestone receives its own executable plan written before that milestone
-starts, using the lessons and measurements from the gates before it.
+Preview builds follow an explicit preview track that may run ahead of the
+milestone order, under the same updates-first discipline:
+
+- Real Preview 1 is a narrow usable build: GT7 telemetry capture, Android
+  compatible lap storage, library browsing, telemetry review and library
+  archive import, with the Android visual language. It replaces the M0
+  placeholder shell.
+- Later previews add replay import, HUD sync, trim and clip playback, then
+  comparison, then community, settings sync and updates.
+
+M0 macOS and Linux platform integration spikes remain open but do not block
+Real Preview 1. They close as part of platform hardening for the features
+that need them: menu bar state, Dock policy, Keychain, portal and updater.
+The M0 gate stays open until those spikes close with evidence.
+
+The first stable release waits for every required parity item. The detailed
+task plan covers M0 and the shape of M1; each later milestone receives its
+own executable plan written before that milestone starts, using the lessons
+and measurements from the gates before it.
 
 ## 9. M0 decisions to settle before M1
 

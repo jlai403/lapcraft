@@ -95,6 +95,8 @@ cat > "$contents/Info.plist" <<EOF
   <string>${build}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>LapCraft listens for GT7 telemetry packets from your PS5 on the local network.</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSPrincipalClass</key>
@@ -119,7 +121,16 @@ LapCraft Preview is unsigned and not notarized.
 3. Open System Settings, go to Privacy & Security, and choose Open Anyway for LapCraft Preview.
 4. Open LapCraft Preview again.
 
-This build is for testing the desktop spike only.
+What works in this build
+- Capture GT7 telemetry over UDP from a PS5 on the same network. Set the PS5 address in Settings first.
+- Browse the Library, open a lap and review speed, pedals, RPM, tyre temperatures and the track map with keyboard or mouse.
+- Import a library backup exported from LapCraft on Android.
+
+Not in this build
+- Replay clip playback, replay import, HUD sync, trimming and comparison.
+- Community, accounts, settings sync and automatic updates.
+
+Data lives in ~/Library/Application Support/io.github.jlai403.lapcraft.preview.
 EOF
 
 dmg="$output_dir/LapCraft-Preview-unsigned.dmg"
