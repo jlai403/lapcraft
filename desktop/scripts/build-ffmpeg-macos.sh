@@ -41,12 +41,15 @@ if [ ! -d "$source_dir" ]; then
 fi
 
 cd "$source_dir"
+cross_flags=""
+if [ "$arch" != "$(uname -m)" ]; then
+  cross_flags="--enable-cross-compile --host-cc=clang"
+fi
 ./configure \
+  $cross_flags \
   --prefix="$prefix" \
-  --enable-cross-compile \
   --arch="$ffmpeg_arch" \
   --target-os=darwin \
-  --host-cc=clang \
   --cc="clang $cc_arch" \
   --cxx="clang++ $cc_arch" \
   --ld="clang $cc_arch" \
