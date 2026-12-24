@@ -63,6 +63,7 @@ fi
   --disable-avdevice \
   --disable-avfilter \
   --disable-postproc \
+  --disable-x86asm \
   --enable-shared \
   --disable-static \
   --enable-videotoolbox \
