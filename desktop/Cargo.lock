@@ -2868,7 +2868,6 @@ dependencies = [
  "qoi",
  "ravif",
  "rayon",
- "rgb",
  "tiff",
  "zune-core",
  "zune-jpeg",
@@ -3153,6 +3152,7 @@ version = "0.1.0"
 dependencies = [
  "lapcraft-domain",
  "lapcraft-formats",
+ "lapcraft-media",
  "lapcraft-storage",
  "time",
  "uuid",
@@ -3171,6 +3171,7 @@ dependencies = [
 name = "lapcraft-domain"
 version = "0.1.0"
 dependencies = [
+ "image",
  "lapcraft-conformance",
  "serde",
  "serde_json",

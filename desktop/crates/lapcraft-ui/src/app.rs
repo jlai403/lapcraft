@@ -7,15 +7,15 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Action, App, AppContext as _, Bounds, Context, Div, Entity, FocusHandle, FontWeight,
-    KeyBinding, KeyBindingContextPredicate, PathBuilder, QuitMode, Render, SharedString,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, canvas, div,
-    fill, point, prelude::*, px, relative, rgb, rgba, size,
+    Action, App, AppContext as _, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle,
+    FontWeight, KeyBinding, KeyBindingContextPredicate, PathBuilder, QuitMode, Render,
+    SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    actions, canvas, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use lapcraft_app::{
     CaptureConfig, CaptureEvent, CaptureHandle, Catalog, LapStats, LibrarySort, PlaybackClock,
-    TelemetryUiState, fastest_per_track, format_lap_time, interpolate_sample, lap_stats_line,
-    sort_summaries, speed_unit, speed_value, start_capture, stats_at,
+    ReplayHandle, TelemetryUiState, fastest_per_track, format_lap_time, interpolate_sample,
+    lap_stats_line, sort_summaries, speed_unit, speed_value, start_capture, stats_at,
 };
 use lapcraft_domain::Sample;
 use lapcraft_formats::{LapRecord, setup_label};
@@ -27,7 +27,10 @@ use crate::input::{
     Backspace, Copy, Cut, Delete, End, Home, Left, Paste, Right, SelectAll, SelectLeft,
     SelectRight, TextField,
 };
+use crate::replay_state::{ReplayImages, ReplayScreenState};
 use crate::theme;
+
+mod replay_ui;
 
 actions!(
     lapcraft_app,
@@ -61,6 +64,18 @@ actions!(
         CycleSpeed,
         RecordConnect,
         RecordCapture,
+        ReplayImport,
+        ReplayRetry,
+        ReplayManual,
+        ReplayReview,
+        ReplayAdvanced,
+        ReplayPresetNext,
+        ReplayResolutionNext,
+        ReplayCodecNext,
+        ReplayKeyframesNext,
+        ReplayAudioNext,
+        ReplayDiscard,
+        ReplaySave,
         Quit,
     ]
 );
@@ -141,11 +156,25 @@ enum PaletteCommand {
     SavePs5,
     ClearPs5,
     ShowHelp,
+    OpenReplay,
+    ResumeReplaySync,
+    RemoveReplay,
+    SaveReplayClip,
+    RetryHudSync,
+    ManualReplayStart,
+    ReviewReplayFrames,
+    ToggleReplayQuality,
+    CycleReplayPreset,
+    CycleReplayResolution,
+    CycleReplayCodec,
+    CycleReplayKeyframes,
+    CycleReplayAudio,
+    DiscardPendingClip,
     Quit,
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 41] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -172,6 +201,20 @@ impl PaletteCommand {
         Self::SavePs5,
         Self::ClearPs5,
         Self::ShowHelp,
+        Self::OpenReplay,
+        Self::ResumeReplaySync,
+        Self::RemoveReplay,
+        Self::SaveReplayClip,
+        Self::RetryHudSync,
+        Self::ManualReplayStart,
+        Self::ReviewReplayFrames,
+        Self::ToggleReplayQuality,
+        Self::CycleReplayPreset,
+        Self::CycleReplayResolution,
+        Self::CycleReplayCodec,
+        Self::CycleReplayKeyframes,
+        Self::CycleReplayAudio,
+        Self::DiscardPendingClip,
         Self::Quit,
     ];
 
@@ -203,6 +246,20 @@ impl PaletteCommand {
             Self::SavePs5 => "Save PS5 address",
             Self::ClearPs5 => "Clear PS5 address",
             Self::ShowHelp => "Show keyboard shortcuts",
+            Self::OpenReplay => "Add or replace replay",
+            Self::ResumeReplaySync => "Resume replay sync",
+            Self::RemoveReplay => "Remove replay from lap",
+            Self::SaveReplayClip => "Save replay clip",
+            Self::RetryHudSync => "Retry replay HUD sync",
+            Self::ManualReplayStart => "Set replay start frame manually",
+            Self::ReviewReplayFrames => "Review replay frames",
+            Self::ToggleReplayQuality => "Toggle replay quality controls",
+            Self::CycleReplayPreset => "Cycle replay quality preset",
+            Self::CycleReplayResolution => "Cycle replay resolution",
+            Self::CycleReplayCodec => "Cycle replay codec",
+            Self::CycleReplayKeyframes => "Cycle replay keyframes",
+            Self::CycleReplayAudio => "Cycle replay audio",
+            Self::DiscardPendingClip => "Discard pending replay clip",
             Self::Quit => "Quit LapCraft",
         }
     }
@@ -404,6 +461,10 @@ struct AppState {
     palette_selected: usize,
     pending_delete: Option<String>,
     import_task: Option<Receiver<Result<ImportReport, String>>>,
+    replay_screen: Option<ReplayScreenState>,
+    replay_images: ReplayImages,
+    replay_job: Option<ReplayHandle>,
+    stills_job: Option<ReplayHandle>,
     focus_handle: FocusHandle,
     nav_handles: Vec<FocusHandle>,
     search_field: Entity<TextField>,
@@ -482,6 +543,10 @@ impl AppState {
             palette_selected: 0,
             pending_delete: None,
             import_task: None,
+            replay_screen: None,
+            replay_images: ReplayImages::new(),
+            replay_job: None,
+            stills_job: None,
             focus_handle,
             nav_handles,
             search_field,
@@ -555,6 +620,9 @@ impl AppState {
                 }
             }
         }
+        if self.poll_replay_jobs(cx) {
+            changed = true;
+        }
         if changed {
             cx.notify();
         }
@@ -596,6 +664,7 @@ impl AppState {
         self.section = section;
         self.player = None;
         self.overlay = None;
+        self.close_replay_screen();
         if section == Section::Settings {
             let ps5 = self.settings.ps5_ip.clone();
             self.ps5_field
@@ -1052,6 +1121,20 @@ impl AppState {
             PaletteCommand::SavePs5 => self.save_ps5(window, cx),
             PaletteCommand::ClearPs5 => self.clear_ps5(window, cx),
             PaletteCommand::ShowHelp => self.open_overlay(Overlay::Help, window, cx),
+            PaletteCommand::OpenReplay => self.palette_open_replay(window, cx),
+            PaletteCommand::ResumeReplaySync => self.palette_resume_replay(cx),
+            PaletteCommand::RemoveReplay => self.palette_remove_replay(window, cx),
+            PaletteCommand::SaveReplayClip => self.save_replay_clip(cx),
+            PaletteCommand::RetryHudSync => self.retry_hud_sync(cx),
+            PaletteCommand::ManualReplayStart => self.start_manual_replay(cx),
+            PaletteCommand::ReviewReplayFrames => self.open_replay_review(cx),
+            PaletteCommand::ToggleReplayQuality => self.toggle_replay_quality(cx),
+            PaletteCommand::CycleReplayPreset => self.cycle_replay_preset(cx),
+            PaletteCommand::CycleReplayResolution => self.toggle_replay_resolution(cx),
+            PaletteCommand::CycleReplayCodec => self.toggle_replay_codec(cx),
+            PaletteCommand::CycleReplayKeyframes => self.cycle_replay_keyframes(cx),
+            PaletteCommand::CycleReplayAudio => self.cycle_replay_audio(cx),
+            PaletteCommand::DiscardPendingClip => self.request_discard_pending(cx),
             PaletteCommand::Quit => cx.quit(),
         }
     }
@@ -1127,6 +1210,10 @@ impl AppState {
             self.close_overlay(window, cx);
             return;
         }
+        if self.replay_screen.is_some() {
+            self.close_replay_top(cx);
+            return;
+        }
         if self.player.is_some() {
             self.close_player(cx);
             return;
@@ -1156,6 +1243,10 @@ impl AppState {
             return;
         }
         if self.overlay.is_some() {
+            return;
+        }
+        if self.replay_screen.is_some() {
+            self.on_replay_primary(cx);
             return;
         }
         if self.player.is_some() {
@@ -1262,6 +1353,10 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.overlay.is_none() && self.replay_screen.is_some() {
+            self.request_discard_pending(cx);
+            return;
+        }
         if self.overlay.is_none() && self.player.is_none() && self.section == Section::Library {
             self.request_delete_selected(cx);
         }
@@ -1279,6 +1374,10 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.overlay.is_none() && self.replay_screen.is_some() {
+            self.close_replay_top(cx);
+            return;
+        }
         if self.player.is_some() && self.overlay.is_none() {
             self.close_player(cx);
         }
@@ -1296,19 +1395,31 @@ impl AppState {
 
     fn on_step_back(&mut self, _: &StepBack, _window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_none() {
-            self.step_player(-100, cx);
+            if self.replay_screen.is_some() {
+                self.replay_step(-1, cx);
+            } else {
+                self.step_player(-100, cx);
+            }
         }
     }
 
     fn on_step_forward(&mut self, _: &StepForward, _window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_none() {
-            self.step_player(100, cx);
+            if self.replay_screen.is_some() {
+                self.replay_step(1, cx);
+            } else {
+                self.step_player(100, cx);
+            }
         }
     }
 
     fn on_big_step_back(&mut self, _: &BigStepBack, _window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_none() {
-            self.step_player(-1000, cx);
+            if self.replay_screen.is_some() {
+                self.replay_nudge_ms(-1000, cx);
+            } else {
+                self.step_player(-1000, cx);
+            }
         }
     }
 
@@ -1319,7 +1430,11 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if self.overlay.is_none() {
-            self.step_player(1000, cx);
+            if self.replay_screen.is_some() {
+                self.replay_nudge_ms(1000, cx);
+            } else {
+                self.step_player(1000, cx);
+            }
         }
     }
 
@@ -1975,7 +2090,7 @@ impl AppState {
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
-                    .child("↑↓ select · Enter open · / search · I import · S sort · Delete remove · ⌘K commands"),
+                    .child("↑↓ select · Enter open · R replay · / search · I import · S sort · Delete remove · ⌘K commands"),
             )
     }
 
@@ -2917,7 +3032,8 @@ impl AppState {
                                     .has_replay
                                     .then(|| pill("Replay saved", theme::CYAN, rgba(0x2638bdf8))),
                             ),
-                    ),
+                    )
+                    .child(self.render_player_replay_actions(player, cx)),
             )
             .child(
                 div()
@@ -3533,7 +3649,9 @@ impl Render for AppState {
         self.palette_field
             .update(cx, |field, _| field.set_tab_stop(show_palette));
 
-        let content = if let Some(player) = self.player.as_ref() {
+        let content = if self.replay_screen.is_some() {
+            self.render_replay_screen(cx)
+        } else if let Some(player) = self.player.as_ref() {
             self.render_player(player, cx)
         } else {
             match self.section {
@@ -3576,7 +3694,22 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_cycle_speed))
             .on_action(cx.listener(Self::on_record_connect))
             .on_action(cx.listener(Self::on_record_capture))
+            .on_action(cx.listener(Self::on_replay_import))
+            .on_action(cx.listener(Self::on_replay_retry))
+            .on_action(cx.listener(Self::on_replay_manual))
+            .on_action(cx.listener(Self::on_replay_review))
+            .on_action(cx.listener(Self::on_replay_advanced))
+            .on_action(cx.listener(Self::on_replay_preset))
+            .on_action(cx.listener(Self::on_replay_resolution))
+            .on_action(cx.listener(Self::on_replay_codec))
+            .on_action(cx.listener(Self::on_replay_keyframes))
+            .on_action(cx.listener(Self::on_replay_audio))
+            .on_action(cx.listener(Self::on_replay_discard))
+            .on_action(cx.listener(Self::on_replay_save))
             .on_action(cx.listener(Self::on_quit))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_dropped_paths(paths, window, cx)
+            }))
             .relative()
             .flex()
             .size_full()
@@ -4003,6 +4136,53 @@ fn bind_keys(cx: &mut App) {
             Box::new(RecordCapture),
             Some("Shell && !TextInput"),
         ),
+        load_binding(cx, "r", Box::new(ReplayImport), Some("Shell && !TextInput")),
+        load_binding(cx, "t", Box::new(ReplayRetry), Some("Shell && !TextInput")),
+        load_binding(cx, "m", Box::new(ReplayManual), Some("Shell && !TextInput")),
+        load_binding(cx, "f", Box::new(ReplayReview), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "a",
+            Box::new(ReplayAdvanced),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "p",
+            Box::new(ReplayPresetNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "1",
+            Box::new(ReplayResolutionNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "2",
+            Box::new(ReplayCodecNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "3",
+            Box::new(ReplayKeyframesNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "4",
+            Box::new(ReplayAudioNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "d",
+            Box::new(ReplayDiscard),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "secondary-s", Box::new(ReplaySave), Some("Shell")),
         load_binding(cx, "secondary-q", Box::new(Quit), Some("Shell")),
         load_binding(cx, "backspace", Box::new(Backspace), Some("TextInput")),
         load_binding(cx, "delete", Box::new(Delete), Some("TextInput")),
@@ -4061,7 +4241,9 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use lapcraft_domain::Sample;
-    use lapcraft_formats::LapRecord;
+    use lapcraft_formats::{
+        LapRecord, ReplayAudio, ReplayCodec, ReplayKeyframes, ReplayPreset, ReplayResolution,
+    };
     use lapcraft_storage::LapStore;
     use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -4290,6 +4472,247 @@ mod tests {
             let saved = Settings::load(&config_path);
             assert_eq!(saved.ps5_ip, "192.168.1.50");
             assert!(saved.imperial_units);
+        });
+    }
+
+    #[test]
+    fn palette_lists_replay_commands() {
+        let replay = filter_palette("replay");
+        assert_eq!(replay.len(), 14);
+        assert!(replay.contains(&PaletteCommand::OpenReplay));
+        assert!(replay.contains(&PaletteCommand::SaveReplayClip));
+        assert!(replay.contains(&PaletteCommand::DiscardPendingClip));
+    }
+
+    #[test]
+    fn replay_state_gates_save_and_handles_manual_frames() {
+        use crate::replay_state::{AutoSyncState, ReplayScreenState};
+        use lapcraft_domain::clip::SyncCheck;
+
+        let mut record = LapRecord::new("2026-11-22T10:00:00Z", 1000);
+        record.start_tick_nanos = 0;
+        record.end_tick_nanos = 1_000_000_000;
+        let samples = vec![sample_at(0, 10.0), sample_at(1000, 20.0)];
+        let settings = Settings::default();
+        let mut state = ReplayScreenState::new("lap-1", record, samples, false, &settings);
+        assert!(!state.save_enabled());
+        state.on_source_prepared(
+            2000,
+            33_333,
+            (0..61).map(|index| index * 33_333).collect(),
+            false,
+        );
+        assert_eq!(state.auto_sync, AutoSyncState::Reading);
+        assert!(!state.save_enabled());
+        state.set_start_ms(500);
+        assert_eq!(state.auto_sync, AutoSyncState::Manual);
+        assert_eq!(state.lap_start_ms, Some(500));
+        let range = state.trim_range().unwrap();
+        assert_eq!(range.start_ms, 500);
+        assert_eq!(range.end_ms, 1500);
+        assert_eq!(state.sync_check(), Some(SyncCheck::Ok));
+        assert!(state.save_enabled());
+        state.step_frames(1);
+        assert_eq!(state.lap_start_ms, Some(533));
+        state.on_source_prepared(
+            900,
+            33_333,
+            (0..28).map(|index| index * 33_333).collect(),
+            false,
+        );
+        state.set_start_ms(0);
+        assert!(state.trim_range().is_none());
+        assert!(!state.save_enabled());
+        assert!(
+            state
+                .sync_message()
+                .unwrap()
+                .contains("shorter than the lap")
+        );
+        state.cycle_preset();
+        assert_eq!(state.replay_preset, ReplayPreset::Compact);
+        state.toggle_resolution();
+        assert_eq!(state.replay_resolution, ReplayResolution::Hd);
+        state.toggle_codec();
+        assert_eq!(state.replay_codec, ReplayCodec::H264);
+        state.cycle_keyframes();
+        assert_eq!(state.replay_keyframes, ReplayKeyframes::Fast);
+        state.cycle_audio();
+        assert_eq!(state.replay_audio, ReplayAudio::Mono);
+        let (estimated, original) = state.estimates(1_000_000);
+        assert!(estimated > 0);
+        assert!(original > 0);
+    }
+
+    #[test]
+    fn replay_events_update_screen_and_close_on_save() {
+        use crate::replay_state::{AutoSyncState, ReplayScreenState};
+        use lapcraft_app::{HudSyncOutcome, ReplayEvent, ReplaySaveOutcome};
+
+        let paths = temp_paths("replay-events");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, cx| {
+                let record = app.store.load("lap-1").unwrap();
+                let samples = app.store.read_samples("lap-1").unwrap();
+                app.replay_screen = Some(ReplayScreenState::new(
+                    "lap-1",
+                    record,
+                    samples,
+                    false,
+                    &app.settings,
+                ));
+                app.handle_replay_event(
+                    ReplayEvent::SourcePrepared {
+                        lap_id: "lap-1".to_owned(),
+                        duration_ms: 2000,
+                        frame_duration_us: 33_333,
+                        frame_times: (0..61).map(|index| index * 33_333).collect(),
+                        had_clip: false,
+                    },
+                    cx,
+                );
+                assert!(app.replay_screen.as_ref().unwrap().source_ready);
+                app.handle_replay_event(
+                    ReplayEvent::SyncProgress {
+                        lap_id: "lap-1".to_owned(),
+                        done: 1,
+                        total: 20,
+                    },
+                    cx,
+                );
+                app.handle_replay_event(
+                    ReplayEvent::SyncFinished {
+                        lap_id: "lap-1".to_owned(),
+                        outcome: Some(HudSyncOutcome {
+                            start_ms: 500,
+                            inliers: 5,
+                            total: 6,
+                            rms_ms: 2.0,
+                            keyframes: false,
+                        }),
+                    },
+                    cx,
+                );
+                let screen = app.replay_screen.as_ref().unwrap();
+                assert_eq!(screen.lap_start_ms, Some(500));
+                assert!(matches!(screen.auto_sync, AutoSyncState::Hud(_)));
+                assert_eq!(screen.sync_done, 1);
+                assert_eq!(screen.sync_total, 20);
+                app.handle_replay_event(
+                    ReplayEvent::SaveFinished {
+                        lap_id: "lap-1".to_owned(),
+                        outcome: ReplaySaveOutcome::Saved {
+                            compact_failed: true,
+                        },
+                    },
+                    cx,
+                );
+                assert!(app.replay_screen.is_none());
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .unwrap()
+                        .text
+                        .contains("Compaction failed")
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn replay_shortcuts_step_quality_discard_and_back() {
+        use crate::replay_state::{AutoSyncState, ReplayScreenState};
+
+        let paths = temp_paths("replay-keys");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, _| {
+                let record = app.store.load("lap-1").unwrap();
+                let samples = app.store.read_samples("lap-1").unwrap();
+                let mut screen =
+                    ReplayScreenState::new("lap-1", record, samples, false, &app.settings);
+                screen.on_source_prepared(
+                    2000,
+                    33_333,
+                    (0..61).map(|index| index * 33_333).collect(),
+                    false,
+                );
+                screen.start_manual();
+                app.replay_screen = Some(screen);
+            });
+            cx.simulate_keystrokes("right");
+            entity.read_with(cx, |app, _| {
+                let screen = app.replay_screen.as_ref().unwrap();
+                assert!(matches!(screen.auto_sync, AutoSyncState::Manual));
+                assert_eq!(screen.lap_start_ms, Some(33));
+            });
+            cx.simulate_keystrokes("p");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.replay_screen.as_ref().unwrap().replay_preset,
+                    ReplayPreset::Compact
+                );
+            });
+            cx.simulate_keystrokes("a");
+            entity.read_with(cx, |app, _| {
+                assert!(app.replay_screen.as_ref().unwrap().quality_expanded);
+            });
+            cx.simulate_keystrokes("d");
+            entity.read_with(cx, |app, _| {
+                assert!(app.replay_screen.as_ref().unwrap().confirming_discard);
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.replay_screen.as_ref().unwrap().confirming_discard);
+            });
+            cx.simulate_keystrokes("d");
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| assert!(app.replay_screen.is_none()));
+        });
+    }
+
+    #[test]
+    fn replay_key_resumes_pending_clip_from_library() {
+        let paths = temp_paths("replay-resume");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        fs::write(
+            LapStore::new(&paths.data_dir)
+                .lap_dir("lap-1")
+                .unwrap()
+                .join("source.mp4"),
+            b"not-a-video",
+        )
+        .unwrap();
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("r");
+            entity.read_with(cx, |app, _| {
+                let screen = app.replay_screen.as_ref().expect("replay screen opens");
+                assert_eq!(screen.lap_id, "lap-1");
+                assert!(app.replay_job.is_some());
+            });
+            entity.update(cx, |app, _| app.close_replay_screen());
         });
     }
 

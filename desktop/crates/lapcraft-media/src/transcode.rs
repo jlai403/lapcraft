@@ -110,18 +110,20 @@ fn transcode_inner(
         video_encoder.set_flags(CodecFlags::GLOBAL_HEADER);
     }
     let mut options = Dictionary::new();
-    options.set("preset", "veryfast");
-    match profile.codec {
-        VideoCodec::H264 => {
+    match video_codec.name() {
+        "libx264" => {
+            options.set("preset", "veryfast");
             options.set("g", &gop.to_string());
             options.set("keyint_min", &gop.to_string());
             options.set("sc_threshold", "0");
         }
-        VideoCodec::Hevc => {
+        "libx265" => {
+            options.set("preset", "veryfast");
             options.set("keyint", &gop.to_string());
             options.set("min-keyint", &gop.to_string());
             options.set("scenecut", "0");
         }
+        _ => {}
     }
     let mut video_encoder = video_encoder
         .open_as_with(video_codec, options)
