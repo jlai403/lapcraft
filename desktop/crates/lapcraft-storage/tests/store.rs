@@ -502,3 +502,52 @@ fn recovery_restores_backup_and_cleans_scrub_artifacts() {
     assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"current-clip");
     assert!(!dir.join("replay.mp4.bak").exists());
 }
+
+#[test]
+fn compare_requires_same_track_and_matching_event_when_tagged() {
+    use lapcraft_formats::{EventKind, EventTag};
+    let root = temp_root("compare-scope");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-a");
+    save_empty(&store, "lap-b");
+    let summaries = store.summaries();
+    let mut primary = summaries[0].clone();
+    let mut candidate = summaries[1].clone();
+    primary.track_id = "suzuka".to_owned();
+    primary.track_label = "Suzuka".to_owned();
+    candidate.track_id = "suzuka".to_owned();
+    candidate.track_label = "Suzuka".to_owned();
+    assert!(candidate.can_compare_with(&primary));
+    candidate.track_id = "monza".to_owned();
+    assert!(!candidate.can_compare_with(&primary));
+    candidate.track_id = "suzuka".to_owned();
+    primary.event = Some(EventTag {
+        id: "daily-1".to_owned(),
+        kind: EventKind::Daily,
+        label: "Daily Race A".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: true,
+        start_ms: None,
+        end_ms: None,
+    });
+    assert!(!candidate.can_compare_with(&primary));
+    candidate.event = Some(EventTag {
+        id: "manual-Daily  Race A".to_owned(),
+        kind: EventKind::Daily,
+        label: "Daily Race A".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: false,
+        start_ms: None,
+        end_ms: None,
+    });
+    assert_ne!(
+        candidate.event.as_ref().unwrap().match_key(),
+        primary.event.as_ref().unwrap().match_key()
+    );
+    candidate.event = primary.event.clone();
+    assert!(candidate.can_compare_with(&primary));
+}

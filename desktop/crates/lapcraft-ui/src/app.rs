@@ -8,17 +8,21 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Action, App, AppContext as _, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle,
-    FontWeight, KeyBinding, KeyBindingContextPredicate, PathBuilder, QuitMode, Render,
-    SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    actions, canvas, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    FontWeight, ImageSource, KeyBinding, KeyBindingContextPredicate, ObjectFit, PathBuilder,
+    QuitMode, Render, RenderImage, SharedString, Subscription, Task, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, actions, canvas, div, fill, img, point, prelude::*, px, relative,
+    rgb, rgba, size,
 };
 use lapcraft_app::{
-    CaptureConfig, CaptureEvent, CaptureHandle, Catalog, LapStats, LibrarySort, PlaybackClock,
-    ReplayHandle, TelemetryUiState, fastest_per_track, format_lap_time, interpolate_sample,
-    lap_stats_line, sort_summaries, speed_unit, speed_value, start_capture, stats_at,
+    CaptureConfig, CaptureEvent, CaptureHandle, Catalog, LapEvent, LapEventType, LapStats,
+    LibrarySort, PlaybackClock, ReplayHandle, TelemetryUiState, fastest_per_track, format_lap_time,
+    interpolate_sample, lap_events, lap_stats_line, sort_summaries, speed_unit, speed_value,
+    start_capture, stats_at,
 };
 use lapcraft_domain::Sample;
+use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
 use lapcraft_formats::{LapRecord, setup_label};
+use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
     AppPaths, ImportReport, LapStore, LapSummary, Settings, default_paths, import_archive,
 };
@@ -62,6 +66,14 @@ actions!(
         SeekStart,
         SeekEnd,
         CycleSpeed,
+        ToggleLoop,
+        PreviousBrake,
+        NextBrake,
+        ToggleHeader,
+        ToggleGhost,
+        CycleRulerZoom,
+        ResetMapView,
+        CompareLibrary,
         RecordConnect,
         RecordCapture,
         ReplayImport,
@@ -150,6 +162,14 @@ enum PaletteCommand {
     SeekStart,
     SeekEnd,
     CycleSpeed,
+    ToggleLoop,
+    PreviousBrake,
+    NextBrake,
+    ToggleHeader,
+    ToggleGhost,
+    CycleRulerZoom,
+    ResetMapView,
+    CompareLaps,
     BackToLibrary,
     ToggleUnits,
     ToggleHud,
@@ -179,7 +199,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 46] = [
+    const ALL: [Self; 54] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -200,6 +220,14 @@ impl PaletteCommand {
         Self::SeekStart,
         Self::SeekEnd,
         Self::CycleSpeed,
+        Self::ToggleLoop,
+        Self::PreviousBrake,
+        Self::NextBrake,
+        Self::ToggleHeader,
+        Self::ToggleGhost,
+        Self::CycleRulerZoom,
+        Self::ResetMapView,
+        Self::CompareLaps,
         Self::BackToLibrary,
         Self::ToggleUnits,
         Self::ToggleHud,
@@ -250,6 +278,14 @@ impl PaletteCommand {
             Self::SeekStart => "Go to lap start",
             Self::SeekEnd => "Go to lap end",
             Self::CycleSpeed => "Cycle playback speed",
+            Self::ToggleLoop => "Toggle playback loop",
+            Self::PreviousBrake => "Jump to previous brake point",
+            Self::NextBrake => "Jump to next brake point",
+            Self::ToggleHeader => "Collapse or expand lap header",
+            Self::ToggleGhost => "Toggle fastest lap ghost",
+            Self::CycleRulerZoom => "Cycle ruler zoom",
+            Self::ResetMapView => "Reset map view",
+            Self::CompareLaps => "Compare laps",
             Self::BackToLibrary => "Back to library",
             Self::ToggleUnits => "Toggle imperial units",
             Self::ToggleHud => "Toggle telemetry HUD",
@@ -293,8 +329,14 @@ struct PlayerVisuals {
     throttle: Vec<(f32, f32)>,
     brake: Vec<(f32, f32)>,
     track: Vec<(f32, f32)>,
+    track_pedal: Vec<u32>,
     track_center: (f32, f32),
     track_span: f32,
+}
+
+struct GhostLap {
+    lap_time_ms: i32,
+    track: Vec<(f32, f32)>,
 }
 
 struct PlayerState {
@@ -306,12 +348,59 @@ struct PlayerState {
     clock: PlaybackClock,
     stats: Option<LapStats>,
     visuals: PlayerVisuals,
+    events: Vec<LapEvent>,
+    ghost: Option<GhostLap>,
     last_tick: Instant,
     has_replay: bool,
+    replay_path: Option<PathBuf>,
+    replay: Option<PlaybackEngine>,
+    replay_frame: Option<Arc<RenderImage>>,
+    replay_error: Option<String>,
+    lap_clock: LapClock,
+    looping: bool,
+    header_expanded: bool,
+    show_ghost: bool,
+    ruler_zoom: u8,
+    map_follow: bool,
 }
 
 impl PlayerState {
+    #[cfg(test)]
     fn load(lap_id: &str, record: LapRecord, raw_samples: Vec<Sample>, has_replay: bool) -> Self {
+        Self::load_with_replay(lap_id, record, raw_samples, has_replay, None)
+    }
+
+    fn load_with_replay(
+        lap_id: &str,
+        record: LapRecord,
+        raw_samples: Vec<Sample>,
+        has_replay: bool,
+        replay_path: Option<PathBuf>,
+    ) -> Self {
+        Self::load_internal(lap_id, record, raw_samples, has_replay, replay_path, true)
+    }
+
+    fn load_compare(
+        lap_id: &str,
+        record: LapRecord,
+        raw_samples: Vec<Sample>,
+        has_replay: bool,
+        replay_path: Option<PathBuf>,
+    ) -> Self {
+        let mut player =
+            Self::load_internal(lap_id, record, raw_samples, has_replay, replay_path, false);
+        player.pause();
+        player
+    }
+
+    fn load_internal(
+        lap_id: &str,
+        record: LapRecord,
+        raw_samples: Vec<Sample>,
+        has_replay: bool,
+        replay_path: Option<PathBuf>,
+        audio: bool,
+    ) -> Self {
         let mut start = record.start_tick_nanos;
         let mut end = record.end_tick_nanos;
         if end <= start && !raw_samples.is_empty() {
@@ -339,6 +428,30 @@ impl PlayerState {
         };
         let stats = stats_at(&samples, start, record.lap_time_ms);
         let visuals = build_visuals(&samples, start, end, record.lap_time_ms);
+        let events = lap_events(&samples, start);
+        let lap_clock = LapClock::for_trimmed_lap(
+            record.lead_in_ms.max(0),
+            record.lap_time_ms,
+            duration_ms.max(1),
+        );
+        let mut replay_error = None;
+        let replay = if has_replay {
+            match replay_path.as_deref() {
+                Some(path) => match open_player_replay(path, &lap_clock, duration_ms, audio) {
+                    Ok(engine) => Some(engine),
+                    Err(error) => {
+                        replay_error = Some(format!("Replay could not be opened: {error}"));
+                        None
+                    }
+                },
+                None => {
+                    replay_error = Some("Replay clip is not available".to_owned());
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Self {
             lap_id: lap_id.to_owned(),
             record,
@@ -348,27 +461,299 @@ impl PlayerState {
             clock: PlaybackClock::new(duration_ms.max(1)),
             stats,
             visuals,
+            events,
+            ghost: None,
             last_tick: Instant::now(),
             has_replay,
+            replay_path,
+            replay,
+            replay_frame: None,
+            replay_error,
+            lap_clock,
+            looping: false,
+            header_expanded: true,
+            show_ghost: true,
+            ruler_zoom: 0,
+            map_follow: false,
         }
     }
 
+    fn update_record(&mut self, record: LapRecord) {
+        self.record = record;
+        self.lap_clock = LapClock::for_trimmed_lap(
+            self.record.lead_in_ms.max(0),
+            self.record.lap_time_ms,
+            self.duration_ms.max(1),
+        );
+    }
+
+    fn attach_replay(&mut self, path: PathBuf) {
+        self.has_replay = true;
+        self.replay_path = Some(path);
+        self.reload_replay();
+    }
+
+    fn clear_replay(&mut self) {
+        self.has_replay = false;
+        self.replay = None;
+        self.replay_frame = None;
+        self.replay_error = None;
+        self.replay_path = None;
+    }
+
+    fn attach_ghost(&mut self, store: &LapStore, library: &[LapSummary]) {
+        let track_key = track_key_of(&self.record);
+        let Some(best) = library
+            .iter()
+            .filter(|summary| summary.lap_id != self.lap_id && summary.track_key() == track_key)
+            .min_by_key(|summary| summary.lap_time_ms)
+            .cloned()
+        else {
+            self.ghost = None;
+            return;
+        };
+        let Some(record) = store.load(&best.lap_id) else {
+            self.ghost = None;
+            return;
+        };
+        let mut samples = store.read_samples(&best.lap_id).unwrap_or_default();
+        samples.sort_by_key(|sample| sample.time_nanos);
+        let mut start = record.start_tick_nanos;
+        let mut end = record.end_tick_nanos;
+        if end <= start && !samples.is_empty() {
+            start = samples.first().map_or(0, |sample| sample.time_nanos);
+            end = samples.last().map_or(start, |sample| sample.time_nanos);
+        }
+        if end > start {
+            samples.retain(|sample| sample.time_nanos >= start && sample.time_nanos <= end);
+        }
+        if samples.is_empty() {
+            self.ghost = None;
+            return;
+        }
+        let (center_x, center_z) = self.visuals.track_center;
+        let span = self.visuals.track_span.max(1.0);
+        let step = (samples.len() / 900).max(1);
+        let mut track = Vec::new();
+        let mut push = |sample: &Sample| {
+            track.push((
+                ((sample.position_x - center_x) / span + 0.5).clamp(0.0, 1.0),
+                ((sample.position_z - center_z) / span + 0.5).clamp(0.0, 1.0),
+            ));
+        };
+        for sample in samples.iter().step_by(step) {
+            push(sample);
+        }
+        if samples.len() > 1
+            && !(samples.len() - 1).is_multiple_of(step)
+            && let Some(last) = samples.last()
+        {
+            push(last);
+        }
+        self.ghost = Some(GhostLap {
+            lap_time_ms: record.lap_time_ms,
+            track,
+        });
+    }
+
+    fn reload_replay(&mut self) {
+        self.replay = None;
+        self.replay_frame = None;
+        self.replay_error = None;
+        let Some(path) = self.replay_path.as_deref() else {
+            self.replay_error = Some("Replay clip is not available".to_owned());
+            return;
+        };
+        match open_player_replay(path, &self.lap_clock, self.duration_ms, true) {
+            Ok(engine) => self.replay = Some(engine),
+            Err(error) => {
+                self.replay_error = Some(format!("Replay could not be opened: {error}"));
+            }
+        }
+    }
+
+    fn clip_ms(&self) -> i64 {
+        self.replay.as_ref().map_or_else(
+            || self.lap_clock.clip_ms(self.clock.lap_time_ms),
+            |replay| replay.position().as_millis().min(i64::MAX as u128) as i64,
+        )
+    }
+
+    fn telemetry_ms(&self) -> i32 {
+        self.lap_clock
+            .telemetry_ms(self.clip_ms())
+            .clamp(0, self.duration_ms)
+    }
+
+    fn display_lap_ms(&self) -> i32 {
+        self.lap_clock
+            .lap_ms(self.clip_ms())
+            .clamp(0, self.record.lap_time_ms.max(0))
+    }
+
     fn current_sample(&self) -> Option<Sample> {
-        interpolate_sample(&self.samples, self.start_nanos, self.clock.lap_time_ms)
+        self.sample_at(self.telemetry_ms())
+    }
+
+    fn sample_at(&self, time_ms: i32) -> Option<Sample> {
+        interpolate_sample(&self.samples, self.start_nanos, time_ms)
+    }
+
+    fn track_point_of(&self, sample: &Sample) -> (f32, f32) {
+        let (center_x, center_z) = self.visuals.track_center;
+        let span = self.visuals.track_span.max(1.0);
+        (
+            ((sample.position_x - center_x) / span + 0.5).clamp(0.0, 1.0),
+            ((sample.position_z - center_z) / span + 0.5).clamp(0.0, 1.0),
+        )
     }
 
     fn cursor_fraction(&self) -> f32 {
-        (self.clock.lap_time_ms as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
+        (self.telemetry_ms() as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
     }
 
     fn current_track_point(&self) -> Option<(f32, f32)> {
         let sample = self.current_sample()?;
-        let (center_x, center_z) = self.visuals.track_center;
-        let span = self.visuals.track_span.max(1.0);
-        let x = ((sample.position_x - center_x) / span + 0.5).clamp(0.0, 1.0);
-        let y = ((sample.position_z - center_z) / span + 0.5).clamp(0.0, 1.0);
-        Some((x, y))
+        Some(self.track_point_of(&sample))
     }
+
+    fn has_steering(&self) -> bool {
+        self.samples.iter().any(|sample| sample.steering.is_some())
+    }
+
+    fn toggle_play(&mut self) {
+        if let Some(replay) = self.replay.as_mut() {
+            replay.toggle();
+            self.clock.playing = replay.is_playing();
+        } else {
+            self.clock.toggle_play();
+        }
+        self.last_tick = Instant::now();
+    }
+
+    fn pause(&mut self) {
+        if let Some(replay) = self.replay.as_mut() {
+            replay.pause();
+        }
+        self.clock.pause();
+    }
+
+    fn seek_telemetry(&mut self, target_ms: i32) {
+        let target = target_ms.clamp(0, self.duration_ms);
+        if let Some(replay) = self.replay.as_mut() {
+            let clip_ms = self.lap_clock.clip_ms(target).max(0) as u64;
+            replay.seek(Duration::from_millis(clip_ms));
+            self.clock.lap_time_ms = target;
+        } else {
+            self.clock.seek(target);
+        }
+        self.last_tick = Instant::now();
+    }
+
+    fn step_ms(&mut self, delta_ms: i32) {
+        let target = self.telemetry_ms().saturating_add(delta_ms);
+        self.pause();
+        self.seek_telemetry(target);
+    }
+
+    fn step_frames(&mut self, delta: i8) {
+        if let Some(replay) = self.replay.as_mut() {
+            replay.step_frame(delta);
+            self.clock.playing = false;
+            self.last_tick = Instant::now();
+        }
+    }
+
+    fn set_speed(&mut self, speed: f32) {
+        self.clock.speed = speed;
+        if let Some(replay) = self.replay.as_mut() {
+            replay.set_speed(speed);
+        }
+    }
+
+    fn toggle_loop(&mut self) {
+        self.looping = !self.looping;
+        if let Some(replay) = self.replay.as_mut() {
+            replay.set_looping(self.looping);
+        }
+    }
+
+    fn tick_playback(&mut self) -> bool {
+        let mut changed = false;
+        let mut error = None;
+        if let Some(replay) = self.replay.as_mut() {
+            let tick = replay.tick(Instant::now());
+            let had_frame = tick.frame.is_some();
+            if let Some(frame) = tick.frame
+                && let Some(image) = playback_frame_to_image(frame)
+            {
+                self.replay_frame = Some(image);
+                changed = true;
+            }
+            self.clock.lap_time_ms = self
+                .lap_clock
+                .telemetry_ms(tick.position.as_millis().min(i64::MAX as u128) as i64)
+                .clamp(0, self.duration_ms);
+            self.clock.playing = replay.is_playing();
+            self.clock.speed = replay.speed();
+            if tick.looped || had_frame || tick.ended {
+                changed = true;
+            }
+            if let Some(message) = tick.error {
+                error = Some(message);
+            }
+        } else {
+            let elapsed_ms = self.last_tick.elapsed().as_secs_f32() * 1000.0;
+            if elapsed_ms > 0.0 {
+                self.last_tick = Instant::now();
+            }
+            if self.clock.playing {
+                self.clock.tick(elapsed_ms);
+                if self.clock.lap_time_ms >= self.duration_ms {
+                    if self.looping {
+                        self.clock.lap_time_ms = 0;
+                        self.clock.playing = true;
+                    } else {
+                        self.clock.lap_time_ms = self.duration_ms;
+                        self.clock.playing = false;
+                    }
+                }
+                changed = true;
+            }
+        }
+        if let Some(message) = error {
+            self.replay_error = Some(format!("Playback stopped: {message}"));
+            self.replay = None;
+            self.replay_frame = None;
+            self.clock.playing = false;
+        }
+        changed
+    }
+}
+
+fn open_player_replay(
+    path: &std::path::Path,
+    lap_clock: &LapClock,
+    duration_ms: i32,
+    audio: bool,
+) -> Result<PlaybackEngine, lapcraft_playback::PlaybackError> {
+    let start = lap_clock.start_frame_ms.max(0) as u64;
+    let end = start.saturating_add(duration_ms.max(1) as u64);
+    PlaybackEngine::open(
+        path,
+        PlaybackOptions {
+            start: Duration::from_millis(start),
+            end: Some(Duration::from_millis(end)),
+            audio,
+            speed: 1.0,
+            looping: false,
+        },
+    )
+}
+
+fn playback_frame_to_image(frame: lapcraft_playback::PlaybackFrame) -> Option<Arc<RenderImage>> {
+    let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.data)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
 fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> PlayerVisuals {
@@ -432,11 +817,19 @@ fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> 
     };
     let track_step = (samples.len() / 1400).max(1);
     let mut track = Vec::new();
+    let mut track_pedal = Vec::new();
     let mut push_track = |sample: &Sample| {
         track.push((
             ((sample.position_x - center_x) / track_span + 0.5).clamp(0.0, 1.0),
             ((sample.position_z - center_z) / track_span + 0.5).clamp(0.0, 1.0),
         ));
+        track_pedal.push(if sample.brake > 24 {
+            theme::RED
+        } else if sample.throttle > 48 {
+            theme::CYAN
+        } else {
+            theme::MUTED_DIM
+        });
     };
     for sample in samples.iter().step_by(track_step) {
         push_track(sample);
@@ -452,9 +845,73 @@ fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> 
         throttle,
         brake,
         track,
+        track_pedal,
         track_center: (center_x, center_z),
         track_span,
     }
+}
+
+struct CompareState {
+    primary: PlayerState,
+    reference: PlayerState,
+    primary_table: Option<TrackProgressTable>,
+    reference_table: Option<TrackProgressTable>,
+    alignment: Option<TrackAlignment>,
+    reference_track: Vec<(f32, f32)>,
+    reference_cursor_ms: i32,
+    last_reference_seek_ms: Option<i32>,
+}
+
+impl CompareState {
+    fn sync_reference(&mut self) -> bool {
+        let primary_ms = self.primary.telemetry_ms();
+        let reference_ms = compare_reference_cursor(
+            self.primary_table.as_ref(),
+            primary_ms,
+            self.reference_table.as_ref(),
+            self.reference.duration_ms,
+            self.alignment.as_ref(),
+        );
+        self.reference_cursor_ms = reference_ms;
+        let clip_ms = self
+            .reference
+            .lap_clock
+            .clip_ms(reference_ms)
+            .clamp(0, i64::from(i32::MAX)) as i32;
+        let mut changed = false;
+        if self.last_reference_seek_ms != Some(clip_ms) {
+            if let Some(replay) = self.reference.replay.as_mut() {
+                replay.pause();
+                replay.seek(Duration::from_millis(clip_ms.max(0) as u64));
+            }
+            self.last_reference_seek_ms = Some(clip_ms);
+            changed = true;
+        }
+        changed |= self.reference.tick_playback();
+        changed
+    }
+
+    fn tick(&mut self) -> bool {
+        let mut changed = self.primary.tick_playback();
+        changed |= self.sync_reference();
+        changed
+    }
+}
+
+fn compare_reference_cursor(
+    primary_table: Option<&TrackProgressTable>,
+    primary_cursor_ms: i32,
+    reference_table: Option<&TrackProgressTable>,
+    reference_lap_time_ms: i32,
+    alignment: Option<&TrackAlignment>,
+) -> i32 {
+    let percent = primary_table.map_or(0.0, |table| table.percent_at(primary_cursor_ms));
+    alignment
+        .map(|alignment| alignment.reference_time_at(percent, reference_lap_time_ms))
+        .or_else(|| {
+            reference_table.map(|table| table.time_at_percent(percent, reference_lap_time_ms))
+        })
+        .unwrap_or(0)
 }
 
 struct AppState {
@@ -468,6 +925,9 @@ struct AppState {
     library_selected: usize,
     sort: LibrarySort,
     player: Option<PlayerState>,
+    compare: Option<CompareState>,
+    compare_mode: bool,
+    compare_primary_id: Option<String>,
     capture: Option<CaptureHandle>,
     capture_state: TelemetryUiState,
     notice: Option<Notice>,
@@ -550,6 +1010,9 @@ impl AppState {
             library_selected: 0,
             sort: LibrarySort::Newest,
             player: None,
+            compare: None,
+            compare_mode: false,
+            compare_primary_id: None,
             capture: None,
             capture_state: TelemetryUiState::default(),
             notice: None,
@@ -577,14 +1040,10 @@ impl AppState {
     fn tick(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
         if let Some(player) = self.player.as_mut() {
-            let elapsed_ms = player.last_tick.elapsed().as_secs_f32() * 1000.0;
-            if elapsed_ms > 0.0 {
-                player.last_tick = Instant::now();
-            }
-            if player.clock.playing {
-                player.clock.tick(elapsed_ms);
-                changed = true;
-            }
+            changed |= player.tick_playback();
+        }
+        if let Some(compare) = self.compare.as_mut() {
+            changed |= compare.tick();
         }
         let mut capture_events = Vec::new();
         if let Some(handle) = self.capture.as_ref() {
@@ -737,6 +1196,21 @@ impl AppState {
             .cloned()
             .collect();
         let sorted = sort_summaries(&filtered, self.sort);
+        let sorted = if self.compare_mode
+            && let Some(primary) = self
+                .compare_primary_id
+                .as_ref()
+                .and_then(|id| self.library.iter().find(|summary| &summary.lap_id == id))
+        {
+            sorted
+                .into_iter()
+                .filter(|summary| {
+                    summary.lap_id != primary.lap_id && summary.can_compare_with(primary)
+                })
+                .collect()
+        } else {
+            sorted
+        };
         if self.sort == LibrarySort::Track {
             return sorted;
         }
@@ -778,22 +1252,163 @@ impl AppState {
     fn open_lap_by_selected(&mut self, cx: &mut Context<Self>) -> Option<()> {
         let rows = self.library_rows(cx);
         let summary = rows.get(self.library_selected)?.clone();
-        self.open_lap(&summary.lap_id, cx);
+        self.activate_library_row(&summary.lap_id, cx);
         Some(())
     }
 
-    fn open_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
-        let Some(record) = self.store.load(lap_id) else {
-            self.set_notice("Could not read lap metadata", NoticeKind::Error);
+    fn activate_library_row(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        if self.compare_mode {
+            self.pick_compare_lap(lap_id, cx);
+        } else {
+            self.open_lap(lap_id, cx);
+        }
+    }
+
+    fn pick_compare_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        let Some(summary) = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .cloned()
+        else {
             return;
         };
+        let Some(primary_id) = self.compare_primary_id.clone() else {
+            self.compare_primary_id = Some(lap_id.to_owned());
+            self.library_selected = 0;
+            self.set_notice(
+                format!(
+                    "Primary selected: {}. Pick a compare lap.",
+                    format_lap_time(summary.lap_time_ms)
+                ),
+                NoticeKind::Info,
+            );
+            cx.notify();
+            return;
+        };
+        if primary_id == lap_id {
+            self.set_notice("Pick another lap to compare", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let Some(primary) = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == primary_id)
+            .cloned()
+        else {
+            self.compare_primary_id = None;
+            return;
+        };
+        if !summary.can_compare_with(&primary) {
+            let message = if let Some(event) = primary.event.as_ref() {
+                format!("Pick another lap in {}", event.label)
+            } else {
+                format!("Pick another lap on {}", primary.track_label)
+            };
+            self.set_notice(message, NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        self.open_compare(&primary_id, lap_id, cx);
+    }
+
+    fn build_player(&self, lap_id: &str, audio: bool) -> Option<PlayerState> {
+        let record = self.store.load(lap_id)?;
         let samples = self.store.read_samples(lap_id).unwrap_or_default();
         let has_replay = self
             .library
             .iter()
             .find(|summary| summary.lap_id == lap_id)
             .is_some_and(|summary| summary.has_replay);
-        self.player = Some(PlayerState::load(lap_id, record, samples, has_replay));
+        let replay_path = has_replay
+            .then(|| {
+                self.store
+                    .lap_dir(lap_id)
+                    .ok()
+                    .map(|dir| dir.join("replay.mp4"))
+            })
+            .flatten();
+        Some(if audio {
+            PlayerState::load_with_replay(lap_id, record, samples, has_replay, replay_path)
+        } else {
+            PlayerState::load_compare(lap_id, record, samples, has_replay, replay_path)
+        })
+    }
+
+    fn open_compare(&mut self, primary_id: &str, reference_id: &str, cx: &mut Context<Self>) {
+        let Some(mut primary) = self.build_player(primary_id, true) else {
+            self.set_notice("Could not read primary lap", NoticeKind::Error);
+            return;
+        };
+        let Some(mut reference) = self.build_player(reference_id, false) else {
+            self.set_notice("Could not read reference lap", NoticeKind::Error);
+            return;
+        };
+        primary.pause();
+        reference.pause();
+        let primary_table = TrackProgress::table(&primary.samples, primary.start_nanos);
+        let reference_table = TrackProgress::table(&reference.samples, reference.start_nanos);
+        let alignment =
+            TrackProgress::align(&primary.samples, &reference.samples, reference.start_nanos);
+        let step = (reference.samples.len() / 900).max(1);
+        let mut reference_track = Vec::new();
+        for sample in reference.samples.iter().step_by(step) {
+            reference_track.push(primary.track_point_of(sample));
+        }
+        if reference.samples.len() > 1
+            && !(reference.samples.len() - 1).is_multiple_of(step)
+            && let Some(last) = reference.samples.last()
+        {
+            reference_track.push(primary.track_point_of(last));
+        }
+        let mut compare = CompareState {
+            primary,
+            reference,
+            primary_table,
+            reference_table,
+            alignment,
+            reference_track,
+            reference_cursor_ms: 0,
+            last_reference_seek_ms: None,
+        };
+        compare.sync_reference();
+        self.compare = Some(compare);
+        self.player = None;
+        self.compare_mode = false;
+        self.compare_primary_id = None;
+        self.overlay = None;
+        cx.notify();
+    }
+
+    fn start_compare_from_player(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        let primary_id = player.lap_id.clone();
+        self.player = None;
+        self.compare_mode = true;
+        self.compare_primary_id = Some(primary_id);
+        self.section = Section::Library;
+        self.library_selected = 0;
+        self.refresh_library();
+        self.set_notice("Primary selected. Pick a compare lap.", NoticeKind::Info);
+        cx.notify();
+    }
+
+    fn close_compare(&mut self, cx: &mut Context<Self>) {
+        self.compare = None;
+        cx.notify();
+    }
+
+    fn open_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        let Some(mut player) = self.build_player(lap_id, true) else {
+            self.set_notice("Could not read lap metadata", NoticeKind::Error);
+            return;
+        };
+        player.attach_ghost(&self.store, &self.library);
+        self.player = Some(player);
+        self.compare = None;
         self.overlay = None;
         cx.notify();
     }
@@ -1111,13 +1726,12 @@ impl AppState {
             }
             PaletteCommand::TogglePlay => {
                 if let Some(player) = self.player.as_mut() {
-                    player.clock.toggle_play();
-                    player.last_tick = Instant::now();
+                    player.toggle_play();
                     cx.notify();
                 }
             }
-            PaletteCommand::StepBack => self.step_player(-100, cx),
-            PaletteCommand::StepForward => self.step_player(100, cx),
+            PaletteCommand::StepBack => self.step_player_step(-1, cx),
+            PaletteCommand::StepForward => self.step_player_step(1, cx),
             PaletteCommand::BigStepBack => self.step_player(-1000, cx),
             PaletteCommand::BigStepForward => self.step_player(1000, cx),
             PaletteCommand::SeekStart => self.seek_player(0, cx),
@@ -1130,6 +1744,21 @@ impl AppState {
                 self.seek_player(duration, cx);
             }
             PaletteCommand::CycleSpeed => self.cycle_speed(cx),
+            PaletteCommand::ToggleLoop => self.toggle_loop(cx),
+            PaletteCommand::PreviousBrake => self.seek_brake(-1, cx),
+            PaletteCommand::NextBrake => self.seek_brake(1, cx),
+            PaletteCommand::ToggleHeader => self.toggle_player_header(cx),
+            PaletteCommand::ToggleGhost => self.toggle_player_ghost(cx),
+            PaletteCommand::CycleRulerZoom => self.cycle_ruler_zoom(cx),
+            PaletteCommand::ResetMapView => self.reset_map_view(cx),
+            PaletteCommand::CompareLaps => {
+                if self.section == Section::Library
+                    && self.player.is_none()
+                    && self.compare.is_none()
+                {
+                    self.toggle_compare_mode(cx);
+                }
+            }
             PaletteCommand::BackToLibrary => self.close_player(cx),
             PaletteCommand::ToggleUnits => self.toggle_units(cx),
             PaletteCommand::ToggleHud => self.toggle_hud(cx),
@@ -1160,31 +1789,167 @@ impl AppState {
     }
 
     fn step_player(&mut self, delta_ms: i32, cx: &mut Context<Self>) {
-        if let Some(player) = self.player.as_mut() {
-            player.clock.step(delta_ms);
-            player.last_tick = Instant::now();
+        if let Some(compare) = self.compare.as_mut() {
+            compare.primary.step_ms(delta_ms);
+            compare.sync_reference();
+            cx.notify();
+        } else if let Some(player) = self.player.as_mut() {
+            player.step_ms(delta_ms);
+            cx.notify();
+        }
+    }
+
+    fn step_player_step(&mut self, direction: i8, cx: &mut Context<Self>) {
+        let has_replay = self
+            .compare
+            .as_ref()
+            .map(|compare| compare.primary.replay.is_some())
+            .or_else(|| self.player.as_ref().map(|player| player.replay.is_some()));
+        if has_replay == Some(true) {
+            self.step_frames(direction, cx);
+        } else if has_replay == Some(false) {
+            self.step_player(i32::from(direction) * 100, cx);
+        }
+    }
+
+    fn step_frames(&mut self, delta: i8, cx: &mut Context<Self>) {
+        if let Some(compare) = self.compare.as_mut() {
+            if compare.primary.replay.is_some() {
+                compare.primary.step_frames(delta);
+                compare.sync_reference();
+                cx.notify();
+            }
+        } else if let Some(player) = self.player.as_mut()
+            && player.replay.is_some()
+        {
+            player.step_frames(delta);
             cx.notify();
         }
     }
 
     fn seek_player(&mut self, time_ms: i32, cx: &mut Context<Self>) {
-        if let Some(player) = self.player.as_mut() {
-            player.clock.seek(time_ms);
-            player.last_tick = Instant::now();
+        if let Some(compare) = self.compare.as_mut() {
+            compare.primary.seek_telemetry(time_ms);
+            compare.sync_reference();
+            cx.notify();
+        } else if let Some(player) = self.player.as_mut() {
+            player.seek_telemetry(time_ms);
             cx.notify();
         }
     }
 
     fn cycle_speed(&mut self, cx: &mut Context<Self>) {
-        if let Some(player) = self.player.as_mut() {
-            player.clock.speed = match player.clock.speed {
+        let player = self
+            .compare
+            .as_mut()
+            .map(|compare| &mut compare.primary)
+            .or(self.player.as_mut());
+        if let Some(player) = player {
+            let speed = match player.clock.speed {
                 speed if speed < 0.75 => 1.0,
                 speed if speed < 1.25 => 1.5,
                 speed if speed < 1.75 => 2.0,
                 _ => 0.5,
             };
-            let speed = player.clock.speed;
+            player.set_speed(speed);
+            if let Some(compare) = self.compare.as_mut() {
+                compare.sync_reference();
+            }
             self.set_notice(format!("Playback speed {speed}×"), NoticeKind::Info);
+            cx.notify();
+        }
+    }
+
+    fn toggle_compare_mode(&mut self, cx: &mut Context<Self>) {
+        self.compare_mode = !self.compare_mode;
+        self.compare_primary_id = None;
+        self.library_selected = 0;
+        self.refresh_library();
+        cx.notify();
+    }
+
+    fn toggle_loop(&mut self, cx: &mut Context<Self>) {
+        let player = self
+            .compare
+            .as_mut()
+            .map(|compare| &mut compare.primary)
+            .or(self.player.as_mut());
+        if let Some(player) = player {
+            player.toggle_loop();
+            let looping = player.looping;
+            self.set_notice(
+                if looping { "Loop on" } else { "Loop off" },
+                NoticeKind::Info,
+            );
+            cx.notify();
+        }
+    }
+
+    fn seek_brake(&mut self, direction: i8, cx: &mut Context<Self>) {
+        let player = self
+            .compare
+            .as_mut()
+            .map(|compare| &mut compare.primary)
+            .or(self.player.as_mut());
+        let Some(player) = player else {
+            return;
+        };
+        let cursor = player.telemetry_ms();
+        let target = if direction > 0 {
+            player
+                .events
+                .iter()
+                .filter(|event| event.kind == LapEventType::Brake)
+                .map(|event| event.time_ms)
+                .find(|time| *time > cursor + 200)
+        } else {
+            player
+                .events
+                .iter()
+                .filter(|event| event.kind == LapEventType::Brake)
+                .map(|event| event.time_ms)
+                .rev()
+                .find(|time| *time < cursor - 200)
+        };
+        if let Some(target) = target {
+            player.pause();
+            player.seek_telemetry(target);
+            if let Some(compare) = self.compare.as_mut() {
+                compare.sync_reference();
+            }
+            cx.notify();
+        }
+    }
+
+    fn toggle_player_header(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.header_expanded = !player.header_expanded;
+            cx.notify();
+        }
+    }
+
+    fn toggle_player_ghost(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.show_ghost = !player.show_ghost;
+            cx.notify();
+        }
+    }
+
+    fn cycle_ruler_zoom(&mut self, cx: &mut Context<Self>) {
+        let player = self
+            .compare
+            .as_mut()
+            .map(|compare| &mut compare.primary)
+            .or(self.player.as_mut());
+        if let Some(player) = player {
+            player.ruler_zoom = (player.ruler_zoom + 1) % 3;
+            cx.notify();
+        }
+    }
+
+    fn reset_map_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.map_follow = false;
             cx.notify();
         }
     }
@@ -1234,8 +1999,18 @@ impl AppState {
             self.close_replay_top(cx);
             return;
         }
+        if self.compare.is_some() {
+            self.close_compare(cx);
+            return;
+        }
         if self.player.is_some() {
             self.close_player(cx);
+            return;
+        }
+        if self.compare_mode {
+            self.compare_mode = false;
+            self.compare_primary_id = None;
+            cx.notify();
             return;
         }
         if self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing
@@ -1269,10 +2044,16 @@ impl AppState {
             self.on_replay_primary(cx);
             return;
         }
+        if self.compare.is_some() {
+            if let Some(compare) = self.compare.as_mut() {
+                compare.primary.toggle_play();
+                cx.notify();
+            }
+            return;
+        }
         if self.player.is_some() {
             if let Some(player) = self.player.as_mut() {
-                player.clock.toggle_play();
-                player.last_tick = Instant::now();
+                player.toggle_play();
                 cx.notify();
             }
             return;
@@ -1398,17 +2179,24 @@ impl AppState {
             self.close_replay_top(cx);
             return;
         }
+        if self.compare.is_some() && self.overlay.is_none() {
+            self.close_compare(cx);
+            return;
+        }
         if self.player.is_some() && self.overlay.is_none() {
             self.close_player(cx);
         }
     }
 
     fn on_toggle_play(&mut self, _: &TogglePlay, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_none()
-            && let Some(player) = self.player.as_mut()
-        {
-            player.clock.toggle_play();
-            player.last_tick = Instant::now();
+        if self.overlay.is_some() {
+            return;
+        }
+        if let Some(compare) = self.compare.as_mut() {
+            compare.primary.toggle_play();
+            cx.notify();
+        } else if let Some(player) = self.player.as_mut() {
+            player.toggle_play();
             cx.notify();
         }
     }
@@ -1418,7 +2206,7 @@ impl AppState {
             if self.replay_screen.is_some() {
                 self.replay_step(-1, cx);
             } else {
-                self.step_player(-100, cx);
+                self.step_player_step(-1, cx);
             }
         }
     }
@@ -1428,7 +2216,7 @@ impl AppState {
             if self.replay_screen.is_some() {
                 self.replay_step(1, cx);
             } else {
-                self.step_player(100, cx);
+                self.step_player_step(1, cx);
             }
         }
     }
@@ -1478,6 +2266,78 @@ impl AppState {
     fn on_cycle_speed(&mut self, _: &CycleSpeed, _window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.is_none() && self.player.is_some() {
             self.cycle_speed(cx);
+        }
+    }
+
+    fn on_toggle_loop(&mut self, _: &ToggleLoop, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() && self.player.is_some() {
+            self.toggle_loop(cx);
+        }
+    }
+
+    fn on_previous_brake(
+        &mut self,
+        _: &PreviousBrake,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_none() && self.player.is_some() {
+            self.seek_brake(-1, cx);
+        }
+    }
+
+    fn on_next_brake(&mut self, _: &NextBrake, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() && self.player.is_some() {
+            self.seek_brake(1, cx);
+        }
+    }
+
+    fn on_toggle_header(&mut self, _: &ToggleHeader, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() && self.player.is_some() {
+            self.toggle_player_header(cx);
+        }
+    }
+
+    fn on_toggle_ghost(&mut self, _: &ToggleGhost, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() && self.player.is_some() {
+            self.toggle_player_ghost(cx);
+        }
+    }
+
+    fn on_cycle_ruler_zoom(
+        &mut self,
+        _: &CycleRulerZoom,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_none() && self.player.is_some() {
+            self.cycle_ruler_zoom(cx);
+        }
+    }
+
+    fn on_reset_map_view(
+        &mut self,
+        _: &ResetMapView,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_none() && self.player.is_some() {
+            self.reset_map_view(cx);
+        }
+    }
+
+    fn on_compare_library(
+        &mut self,
+        _: &CompareLibrary,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_none()
+            && self.section == Section::Library
+            && self.player.is_none()
+            && self.compare.is_none()
+        {
+            self.toggle_compare_mode(cx);
         }
     }
 
@@ -1805,12 +2665,66 @@ impl AppState {
                         .on_click(cx.listener(|this, _, _window, cx| this.cycle_sort(cx))),
                     )
                     .child(
+                        action_button(
+                            "compare-button-toolbar",
+                            if self.compare_mode {
+                                "Compare on"
+                            } else {
+                                "Compare"
+                            },
+                            "K",
+                            self.compare_mode,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| this.toggle_compare_mode(cx))),
+                    )
+                    .child(
                         action_button("import-button-toolbar", "Import backup", "I", false)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_overlay(Overlay::ImportArchive, window, cx)
                             })),
                     ),
             );
+        let compare_banner = if self.compare_mode {
+            let text = self
+                .compare_primary_id
+                .as_ref()
+                .and_then(|id| self.library.iter().find(|summary| &summary.lap_id == id))
+                .map(|primary| {
+                    format!(
+                        "Primary: {} · {} · {}. Pick a lap on the same track{}.",
+                        primary.track_label,
+                        format_lap_time(primary.lap_time_ms),
+                        primary.driver_psn_id.as_deref().unwrap_or("No driver"),
+                        primary
+                            .event
+                            .as_ref()
+                            .map(|event| format!(" and event {}", event.label))
+                            .unwrap_or_default()
+                    )
+                })
+                .unwrap_or_else(|| "Compare: pick a primary lap".to_owned());
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded_md()
+                .bg(rgba(0x2638bdf8))
+                .text_size(px(12.))
+                .text_color(rgb(theme::CYAN))
+                .child(text)
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .font_family(theme::MONO)
+                        .text_color(rgb(theme::MUTED))
+                        .child("Enter pick · Esc cancel"),
+                )
+        } else {
+            div()
+        };
 
         let body = if total == 0 {
             div()
@@ -1981,6 +2895,11 @@ impl AppState {
                         rgb(theme::TEXT)
                     };
                     let mut badges = div().flex().items_center().gap(px(6.));
+                    if self.compare_mode
+                        && self.compare_primary_id.as_deref() == Some(summary.lap_id.as_str())
+                    {
+                        badges = badges.child(pill("Primary", theme::MINT, rgba(0x2634d399)));
+                    }
                     if is_fastest {
                         badges = badges.child(pill("Fastest", theme::AMBER, rgba(0x33fbbf24)));
                     }
@@ -2040,7 +2959,7 @@ impl AppState {
                         .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.library_selected = index;
-                            this.open_lap(&lap_id, cx);
+                            this.activate_library_row(&lap_id, cx);
                         }))
                         .child(div().w(px(4.)).h(px(36.)).rounded_md().bg(if is_selected {
                             rgb(theme::MINT)
@@ -2105,12 +3024,13 @@ impl AppState {
             .p(px(24.))
             .gap(px(14.))
             .child(toolbar)
+            .child(compare_banner)
             .child(body)
             .child(
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
-                    .child("↑↓ select · Enter open · R replay · / search · I import · S sort · Delete remove · ⌘K commands"),
+                    .child("↑↓ select · Enter open · R replay · K compare · / search · I import · S sort · Delete remove · ⌘K commands"),
             )
     }
 
@@ -2925,13 +3845,380 @@ fn segment_button(id: &'static str, label: &'static str, active: bool) -> gpui::
 }
 
 impl AppState {
+    fn render_compare(&self, compare: &CompareState, cx: &mut Context<Self>) -> Div {
+        let primary = &compare.primary;
+        let reference = &compare.reference;
+        let primary_ms = primary.telemetry_ms();
+        let reference_ms = compare.reference_cursor_ms;
+        let delta_ms = primary_ms - reference_ms;
+        let delta_color = if delta_ms <= 0 {
+            theme::MINT
+        } else {
+            theme::RED
+        };
+        let looping = primary
+            .replay
+            .as_ref()
+            .map(|replay| replay.is_looping())
+            .unwrap_or(primary.looping);
+        let track_title = if primary.record.track_label.trim().is_empty() {
+            "Unknown track".to_owned()
+        } else {
+            primary.record.track_label.clone()
+        };
+        let header = div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        action_button("compare-back", "← Library", "Esc", false)
+                            .on_click(cx.listener(|this, _, _window, cx| this.close_compare(cx))),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(px(26.))
+                            .line_height(px(32.))
+                            .child("Compare"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme::MUTED))
+                            .child(format!("{track_title} · primary owns the clock")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(px(34.))
+                            .text_color(rgb(delta_color))
+                            .child(format!("Δ {:+.3} s", delta_ms as f32 / 1000.0)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child(if compare.alignment.is_some() {
+                                "Reference aligned by driven path"
+                            } else {
+                                "Reference aligned by lap progress"
+                            }),
+                    ),
+            );
+        let panes = div()
+            .flex()
+            .gap(px(10.))
+            .child(compare_lap_pane(
+                "PRIMARY",
+                primary,
+                primary_ms,
+                theme::MINT,
+                self.settings.imperial_units,
+            ))
+            .child(compare_lap_pane(
+                "REFERENCE",
+                reference,
+                reference_ms,
+                theme::AMBER,
+                self.settings.imperial_units,
+            ));
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                action_button(
+                    "compare-play",
+                    if primary.clock.playing {
+                        "Pause"
+                    } else {
+                        "Play"
+                    },
+                    "Space",
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    if let Some(compare) = this.compare.as_mut() {
+                        compare.primary.toggle_play();
+                        cx.notify();
+                    }
+                })),
+            )
+            .child(
+                action_button("compare-prev-brake", "Brake −", "⇧N", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(-1, cx))),
+            )
+            .child(
+                action_button("compare-next-brake", "Brake +", "N", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(1, cx))),
+            );
+        if primary.replay.is_some() {
+            controls = controls
+                .child(
+                    action_button("compare-step-back", "Frame −", "←", false)
+                        .on_click(cx.listener(|this, _, _window, cx| this.step_frames(-1, cx))),
+                )
+                .child(
+                    action_button("compare-step-forward", "Frame +", "→", false)
+                        .on_click(cx.listener(|this, _, _window, cx| this.step_frames(1, cx))),
+                );
+        }
+        controls = controls
+            .child(
+                action_button("compare-big-back", "−1s", "⇧←", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.step_player(-1000, cx))),
+            )
+            .child(
+                action_button("compare-big-forward", "+1s", "⇧→", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.step_player(1000, cx))),
+            )
+            .child(
+                action_button("compare-start", "Start", "Home", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.seek_player(0, cx))),
+            )
+            .child(
+                action_button("compare-end", "End", "End", false).on_click(cx.listener(
+                    |this, _, _window, cx| {
+                        let duration = this
+                            .compare
+                            .as_ref()
+                            .map(|compare| compare.primary.duration_ms)
+                            .unwrap_or(0);
+                        this.seek_player(duration, cx);
+                    },
+                )),
+            )
+            .child(
+                action_button(
+                    "compare-loop",
+                    if looping { "Loop on" } else { "Loop" },
+                    "O",
+                    looping,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.toggle_loop(cx))),
+            )
+            .child(
+                action_button(
+                    "compare-speed",
+                    format!("{:.1}×", primary.clock.speed),
+                    "V",
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.cycle_speed(cx))),
+            )
+            .child(
+                action_button(
+                    "compare-ruler-zoom",
+                    format!("Ruler {:.0}×", 1u32 << primary.ruler_zoom.min(2)),
+                    "Z",
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.cycle_ruler_zoom(cx))),
+            );
+        let transport = panel()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(controls)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme::MINT))
+                                    .child(format!(
+                                        "Lap {} / {}",
+                                        format_lap_time(primary.display_lap_ms()),
+                                        format_lap_time(primary.record.lap_time_ms)
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child(format!(
+                                        "Reference {} · Δ {:+.3} s",
+                                        format_clock(reference_ms),
+                                        delta_ms as f32 / 1000.0
+                                    )),
+                            ),
+                    ),
+            )
+            .child(player_ruler(primary));
+        let primary_chart = panel()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.))
+                            .child("Primary speed"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED))
+                            .child(format_clock(primary_ms)),
+                    ),
+            )
+            .child(if !primary.samples.is_empty() {
+                chart_panel(
+                    primary.visuals.speed.clone(),
+                    primary.cursor_fraction(),
+                    theme::MINT,
+                    true,
+                )
+            } else {
+                empty_chart("No telemetry samples stored for this lap")
+            });
+        let reference_chart = panel()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.))
+                            .child("Reference speed"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED))
+                            .child(format_clock(reference_ms)),
+                    ),
+            )
+            .child(if !reference.samples.is_empty() {
+                let cursor =
+                    (reference_ms as f32 / reference.duration_ms.max(1) as f32).clamp(0.0, 1.0);
+                chart_panel(reference.visuals.speed.clone(), cursor, theme::AMBER, true)
+            } else {
+                empty_chart("No telemetry samples stored for this lap")
+            });
+        let reference_cursor_point = reference
+            .sample_at(reference_ms)
+            .map(|sample| primary.track_point_of(&sample));
+        let map = panel()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(13.))
+                    .child("Track map"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(div().flex_1().child(track_map_view(
+                        primary.visuals.track.clone(),
+                        primary.visuals.track_pedal.clone(),
+                        compare.reference_track.clone(),
+                        primary.current_track_point(),
+                        reference_cursor_point,
+                        false,
+                        true,
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.))
+                            .w(px(64.))
+                            .child(map_legend("Throttle", theme::CYAN))
+                            .child(map_legend("Brake", theme::RED))
+                            .child(map_legend("Reference", theme::MUTED)),
+                    ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .min_h(px(0.))
+            .child(
+                div()
+                    .id("compare-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(18.))
+                    .overflow_y_scroll()
+                    .child(header)
+                    .child(panes)
+                    .child(transport)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.))
+                                    .child(primary_chart)
+                                    .child(reference_chart),
+                            )
+                            .child(div().w(px(330.)).child(map)),
+                    ),
+            )
+    }
+
     fn render_player(&self, player: &PlayerState, cx: &mut Context<Self>) -> Div {
         let record = &player.record;
-        let clock = &player.clock;
         let current = player.current_sample();
         let imperial = self.settings.imperial_units;
         let cursor = player.cursor_fraction();
         let track_cursor = player.current_track_point();
+        let lap_ms = player.display_lap_ms();
         let speed_text = current
             .as_ref()
             .map(|sample| format!("{:.0}", speed_value(sample.speed_mps, imperial)))
@@ -2958,234 +4245,382 @@ impl AppState {
             .map(|summary| summary.lap_time_ms)
             .min()
             .unwrap_or(record.lap_time_ms);
-
-        let header = div()
-            .flex()
-            .items_start()
-            .justify_between()
-            .gap(px(16.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("back-to-library")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .w(px(132.))
-                            .h(px(30.))
-                            .px(px(10.))
-                            .rounded_md()
-                            .bg(rgb(theme::PANEL_RAISED))
-                            .border_1()
-                            .border_color(rgb(theme::HAIRLINE))
-                            .cursor_pointer()
-                            .hover(|style| style.border_color(rgb(theme::MINT)))
-                            .text_color(rgb(theme::MUTED))
-                            .text_size(px(12.))
-                            .on_click(cx.listener(|this, _, _window, cx| this.close_player(cx)))
-                            .child("← Library")
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .text_size(px(10.))
-                                    .font_family(theme::MONO)
-                                    .text_color(rgb(theme::MUTED_DIM))
-                                    .child("Esc"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BLACK)
-                            .text_size(px(26.))
-                            .line_height(px(32.))
-                            .text_color(rgb(theme::TEXT))
-                            .child(if record.track_label.trim().is_empty() {
-                                "Unknown track".to_owned()
-                            } else {
-                                record.track_label.clone()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_size(px(12.))
-                            .text_color(rgb(theme::MUTED))
-                            .child(if record.car_name.trim().is_empty() {
-                                format!("Car #{}", record.car_code)
-                            } else {
-                                record.car_name.clone()
-                            })
-                            .child("·")
-                            .child(
-                                record
-                                    .driver_psn_id
-                                    .clone()
-                                    .unwrap_or_else(|| "No driver".to_owned()),
-                            )
-                            .child("·")
-                            .child(format_date(&record.captured_at)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .children(record.tyre.map(|tyre| {
-                                pill(
-                                    tyre.label(),
-                                    theme::TYRE_COLORS[tyre as usize % theme::TYRE_COLORS.len()],
-                                    rgba(0x1a1a2226),
-                                )
-                            }))
-                            .children(
-                                setup.map(|text| {
-                                    pill(&text, theme::MUTED, rgb(theme::PANEL_RAISED))
-                                }),
-                            )
-                            .children(
-                                player
-                                    .has_replay
-                                    .then(|| pill("Replay saved", theme::CYAN, rgba(0x2638bdf8))),
-                            ),
-                    )
-                    .child(self.render_player_replay_actions(player, cx)),
+        let ghost_summary = player.ghost.as_ref().map(|ghost| {
+            let delta = record.lap_time_ms - ghost.lap_time_ms;
+            format!(
+                "Ghost {} {}{:.3}",
+                format_lap_time(ghost.lap_time_ms),
+                if delta >= 0 { "+" } else { "-" },
+                delta.abs() as f32 / 1000.0
             )
+        });
+        let back_button = div()
+            .id("back-to-library")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .px(px(10.))
+            .rounded_md()
+            .bg(rgb(theme::PANEL_RAISED))
+            .border_1()
+            .border_color(rgb(theme::HAIRLINE))
+            .cursor_pointer()
+            .hover(|style| style.border_color(rgb(theme::MINT)))
+            .text_color(rgb(theme::MUTED))
+            .text_size(px(12.))
+            .on_click(cx.listener(|this, _, _window, cx| this.close_player(cx)))
+            .child("← Library")
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .font_weight(FontWeight::BLACK)
-                            .text_size(px(38.))
-                            .line_height(px(42.))
-                            .text_color(rgb(theme::TEXT))
-                            .child(format_lap_time(record.lap_time_ms)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme::MUTED))
-                            .child(
-                                player
-                                    .stats
-                                    .as_ref()
-                                    .map(|stats| lap_stats_line(stats, imperial))
-                                    .unwrap_or_else(|| "No telemetry stats".to_owned()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_family(theme::MONO)
-                            .text_color(if record.lap_time_ms <= fastest_here {
-                                rgb(theme::MINT)
-                            } else {
-                                rgb(theme::MUTED_DIM)
-                            })
-                            .child(format!("track best {}", format_lap_time(fastest_here))),
-                    ),
+                    .ml_auto()
+                    .text_size(px(10.))
+                    .font_family(theme::MONO)
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("Esc"),
             );
-
-        let transport =
+        let header_toggle = action_button(
+            "player-header-toggle",
+            if player.header_expanded {
+                "Collapse"
+            } else {
+                "Expand"
+            },
+            "H",
+            false,
+        )
+        .on_click(cx.listener(|this, _, _window, cx| this.toggle_player_header(cx)));
+        let pills = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .children(record.tyre.map(|tyre| {
+                pill(
+                    tyre.label(),
+                    theme::TYRE_COLORS[tyre as usize % theme::TYRE_COLORS.len()],
+                    rgba(0x1a1a2226),
+                )
+            }))
+            .children(setup.map(|text| pill(&text, theme::MUTED, rgb(theme::PANEL_RAISED))))
+            .children(
+                player
+                    .has_replay
+                    .then(|| pill("Replay saved", theme::CYAN, rgba(0x2638bdf8))),
+            )
+            .children(
+                player
+                    .replay
+                    .as_ref()
+                    .map(|replay| replay.is_looping())
+                    .unwrap_or(player.looping)
+                    .then(|| pill("Loop", theme::AMBER, rgba(0x26fbbf24))),
+            )
+            .children(
+                ghost_summary
+                    .as_deref()
+                    .map(|text| pill(text, theme::MUTED, rgb(theme::PANEL_RAISED))),
+            );
+        let title = if record.track_label.trim().is_empty() {
+            "Unknown track".to_owned()
+        } else {
+            record.track_label.clone()
+        };
+        let car = if record.car_name.trim().is_empty() {
+            format!("Car #{}", record.car_code)
+        } else {
+            record.car_name.clone()
+        };
+        let driver = record
+            .driver_psn_id
+            .clone()
+            .unwrap_or_else(|| "No driver".to_owned());
+        let header = if player.header_expanded {
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(back_button)
+                                .child(header_toggle),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BLACK)
+                                .text_size(px(26.))
+                                .line_height(px(32.))
+                                .text_color(rgb(theme::TEXT))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(car)
+                                .child("·")
+                                .child(driver)
+                                .child("·")
+                                .child(format_date(&record.captured_at)),
+                        )
+                        .child(pills)
+                        .child(self.render_player_replay_actions(player, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .font_weight(FontWeight::BLACK)
+                                .text_size(px(38.))
+                                .line_height(px(42.))
+                                .text_color(rgb(theme::TEXT))
+                                .child(format_lap_time(record.lap_time_ms)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(
+                                    player
+                                        .stats
+                                        .as_ref()
+                                        .map(|stats| lap_stats_line(stats, imperial))
+                                        .unwrap_or_else(|| "No telemetry stats".to_owned()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_family(theme::MONO)
+                                .text_color(if record.lap_time_ms <= fastest_here {
+                                    rgb(theme::MINT)
+                                } else {
+                                    rgb(theme::MUTED_DIM)
+                                })
+                                .child(format!("track best {}", format_lap_time(fastest_here))),
+                        ),
+                )
+        } else {
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(12.))
-                .px(px(14.))
-                .h(px(52.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            transport_button(
-                                "play-button",
-                                if clock.playing { "Pause" } else { "Play" },
-                                "Space",
-                                true,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, _window, cx| {
-                                    if let Some(player) = this.player.as_mut() {
-                                        player.clock.toggle_play();
-                                        player.last_tick = Instant::now();
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                        )
-                        .child(transport_button("step-back", "−", "←", false).on_click(
-                            cx.listener(|this, _, _window, cx| this.step_player(-100, cx)),
-                        ))
-                        .child(transport_button("step-forward", "+", "→", false).on_click(
-                            cx.listener(|this, _, _window, cx| this.step_player(100, cx)),
-                        ))
-                        .child(
-                            transport_button("big-step-back", "−1s", "⇧←", false).on_click(
-                                cx.listener(|this, _, _window, cx| this.step_player(-1000, cx)),
-                            ),
-                        )
-                        .child(
-                            transport_button("big-step-forward", "+1s", "⇧→", false).on_click(
-                                cx.listener(|this, _, _window, cx| this.step_player(1000, cx)),
-                            ),
-                        )
-                        .child(
-                            transport_button(
-                                "speed-button",
-                                format!("{:.1}×", clock.speed),
-                                "V",
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _window, cx| this.cycle_speed(cx))),
-                        ),
-                )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(10.))
+                        .min_w(px(0.))
+                        .child(back_button)
+                        .child(header_toggle)
                         .child(
                             div()
-                                .font_family(theme::MONO)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(15.))
-                                .text_color(rgb(theme::MINT))
-                                .child(format_clock(clock.lap_time_ms)),
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(17.))
+                                .child(format!(
+                                    "{title} · {}",
+                                    format_lap_time(record.lap_time_ms)
+                                )),
                         )
                         .child(
                             div()
-                                .font_family(theme::MONO)
-                                .text_size(px(12.))
-                                .text_color(rgb(theme::MUTED_DIM))
-                                .child(format!("/ {}", format_clock(player.duration_ms))),
-                        ),
+                                .text_size(px(11.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(format!("{car} · {driver}")),
+                        )
+                        .child(pills),
+                )
+                .child(self.render_player_replay_actions(player, cx))
+        };
+
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                transport_button(
+                    "play-button",
+                    if player.clock.playing {
+                        "Pause"
+                    } else {
+                        "Play"
+                    },
+                    "Space",
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| {
+                    if let Some(player) = this.player.as_mut() {
+                        player.toggle_play();
+                        cx.notify();
+                    }
+                })),
+            )
+            .child(
+                action_button("prev-brake", "Brake −", "⇧N", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(-1, cx))),
+            )
+            .child(
+                action_button("next-brake", "Brake +", "N", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(1, cx))),
+            );
+        if player.replay.is_some() {
+            controls = controls
+                .child(
+                    action_button("step-back", "Frame −", "←", false)
+                        .on_click(cx.listener(|this, _, _window, cx| this.step_frames(-1, cx))),
+                )
+                .child(
+                    action_button("step-forward", "Frame +", "→", false)
+                        .on_click(cx.listener(|this, _, _window, cx| this.step_frames(1, cx))),
                 );
+        }
+        let looping = player
+            .replay
+            .as_ref()
+            .map(|replay| replay.is_looping())
+            .unwrap_or(player.looping);
+        controls = controls
+            .child(
+                action_button("big-step-back", "−1s", "⇧←", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.step_player(-1000, cx))),
+            )
+            .child(
+                action_button("big-step-forward", "+1s", "⇧→", false)
+                    .on_click(cx.listener(|this, _, _window, cx| this.step_player(1000, cx))),
+            )
+            .child(
+                action_button(
+                    "loop-button",
+                    if looping { "Loop on" } else { "Loop" },
+                    "O",
+                    looping,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.toggle_loop(cx))),
+            )
+            .child(
+                action_button(
+                    "speed-button",
+                    format!("{:.1}×", player.clock.speed),
+                    "V",
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.cycle_speed(cx))),
+            )
+            .child(
+                action_button(
+                    "ruler-zoom",
+                    format!("Ruler {:.0}×", 1u32 << player.ruler_zoom.min(2)),
+                    "Z",
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.cycle_ruler_zoom(cx))),
+            );
+        let mut times = div().flex().flex_col().items_end().gap(px(2.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .font_family(theme::MONO)
+                        .text_color(rgb(theme::MUTED_DIM))
+                        .child("LAP"),
+                )
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(14.))
+                        .text_color(rgb(theme::MINT))
+                        .child(format_clock(lap_ms)),
+                )
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .text_size(px(11.))
+                        .text_color(rgb(theme::MUTED_DIM))
+                        .child(format!("/ {}", format_clock(record.lap_time_ms))),
+                ),
+        );
+        if let Some(replay) = player.replay.as_ref() {
+            let clip_ms = player.clip_ms().clamp(0, i32::MAX as i64) as i32;
+            let clip_end = replay.bounds().1.as_millis().min(i32::MAX as u128) as i32;
+            times = times.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("CLIP"),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_size(px(12.))
+                            .text_color(rgb(theme::TEXT))
+                            .child(format_clock(clip_ms)),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child(format!("/ {}", format_clock(clip_end))),
+                    ),
+            );
+        }
+        let transport = panel()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(controls)
+                    .child(times),
+            )
+            .child(player_ruler(player));
+
+        let video = player_video_panel(player, &self.settings);
 
         let charts = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(10.))
             .flex_1()
             .min_w(px(0.))
             .child(
                 panel()
-                    .p(px(14.))
+                    .p(px(12.))
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .child(
                         div()
                             .flex()
@@ -3216,10 +4651,10 @@ impl AppState {
             )
             .child(
                 panel()
-                    .p(px(14.))
+                    .p(px(12.))
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .child(
                         div()
                             .flex()
@@ -3262,174 +4697,269 @@ impl AppState {
                     }),
             );
 
-        let side = div()
-            .w(px(310.))
-            .flex_none()
+        let mut readout = panel()
+            .p(px(12.))
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(10.))
             .child(
-                panel()
-                    .p(px(14.))
+                div()
                     .flex()
-                    .flex_col()
-                    .gap(px(12.))
+                    .items_end()
+                    .justify_between()
                     .child(
                         div()
                             .flex()
-                            .items_end()
-                            .justify_between()
+                            .flex_col()
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .font_family(theme::MONO)
-                                            .font_weight(FontWeight::BLACK)
-                                            .text_size(px(34.))
-                                            .line_height(px(38.))
-                                            .text_color(rgb(theme::TEXT))
-                                            .child(speed_text),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(theme::MUTED))
-                                            .child(speed_unit(imperial)),
-                                    ),
+                                    .font_family(theme::MONO)
+                                    .font_weight(FontWeight::BLACK)
+                                    .text_size(px(34.))
+                                    .line_height(px(38.))
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(speed_text),
                             )
                             .child(
                                 div()
-                                    .w(px(54.))
-                                    .h(px(54.))
-                                    .rounded_lg()
-                                    .bg(rgb(theme::PANEL_RAISED))
-                                    .border_1()
-                                    .border_color(rgb(theme::HAIRLINE))
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        div()
-                                            .font_family(theme::MONO)
-                                            .font_weight(FontWeight::BLACK)
-                                            .text_size(px(22.))
-                                            .text_color(rgb(theme::MINT))
-                                            .child(gear_text),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(9.))
-                                            .text_color(rgb(theme::MUTED_DIM))
-                                            .child("GEAR"),
-                                    ),
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::MUTED))
+                                    .child(speed_unit(imperial)),
                             ),
                     )
-                    .child(bar_row(
-                        "Throttle",
-                        throttle as f32 / 255.0,
-                        theme::CYAN,
-                        format!("{}%", throttle * 100 / 255),
-                    ))
-                    .child(bar_row(
-                        "Brake",
-                        brake as f32 / 255.0,
-                        theme::RED,
-                        format!("{}%", brake * 100 / 255),
-                    ))
-                    .child(bar_row(
-                        "RPM",
-                        (rpm / 9000.0).clamp(0.0, 1.0),
-                        theme::AMBER,
-                        format!("{rpm:.0}"),
-                    ))
-                    .child(
-                        div().flex().gap(px(8.)).children(
-                            [
-                                ("FL", current.as_ref().map_or(0.0, |s| s.tyre_temp_fl)),
-                                ("FR", current.as_ref().map_or(0.0, |s| s.tyre_temp_fr)),
-                                ("RL", current.as_ref().map_or(0.0, |s| s.tyre_temp_rl)),
-                                ("RR", current.as_ref().map_or(0.0, |s| s.tyre_temp_rr)),
-                            ]
-                            .into_iter()
-                            .map(|(label, temp)| {
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .py(px(6.))
-                                    .rounded_md()
-                                    .bg(rgb(theme::BACKGROUND))
-                                    .child(
-                                        div()
-                                            .text_size(px(9.))
-                                            .font_family(theme::MONO)
-                                            .text_color(rgb(theme::MUTED_DIM))
-                                            .child(label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .font_family(theme::MONO)
-                                            .text_color(rgb(theme::TEXT))
-                                            .child(format!("{temp:.0}°")),
-                                    )
-                            }),
-                        ),
-                    )
                     .child(
                         div()
+                            .w(px(54.))
+                            .h(px(54.))
+                            .rounded_lg()
+                            .bg(rgb(theme::PANEL_RAISED))
+                            .border_1()
+                            .border_color(rgb(theme::HAIRLINE))
                             .flex()
-                            .justify_between()
-                            .pt(px(4.))
-                            .border_t_1()
-                            .border_color(rgb(theme::BORDER_SOFT))
-                            .child(meta_item("LAP", record.lap_count.to_string()))
-                            .child(meta_item("TIME", format_lap_time(record.lap_time_ms)))
-                            .child(meta_item("SAMPLES", player.samples.len().to_string())),
-                    ),
-            )
-            .child(
-                panel()
-                    .p(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
+                            .flex_col()
                             .items_center()
+                            .justify_center()
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(13.))
-                                    .child("Track map"),
+                                    .font_family(theme::MONO)
+                                    .font_weight(FontWeight::BLACK)
+                                    .text_size(px(22.))
+                                    .text_color(rgb(theme::MINT))
+                                    .child(gear_text),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(9.))
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child("GEAR"),
+                            ),
+                    ),
+            )
+            .child(bar_row(
+                "Throttle",
+                throttle as f32 / 255.0,
+                theme::CYAN,
+                format!("{}%", throttle * 100 / 255),
+            ))
+            .child(bar_row(
+                "Brake",
+                brake as f32 / 255.0,
+                theme::RED,
+                format!("{}%", brake * 100 / 255),
+            ))
+            .child(bar_row(
+                "RPM",
+                (rpm / 9000.0).clamp(0.0, 1.0),
+                theme::AMBER,
+                format!("{rpm:.0}"),
+            ))
+            .child(
+                div().flex().gap(px(8.)).children(
+                    [
+                        ("FL", current.as_ref().map_or(0.0, |s| s.tyre_temp_fl)),
+                        ("FR", current.as_ref().map_or(0.0, |s| s.tyre_temp_fr)),
+                        ("RL", current.as_ref().map_or(0.0, |s| s.tyre_temp_rl)),
+                        ("RR", current.as_ref().map_or(0.0, |s| s.tyre_temp_rr)),
+                    ]
+                    .into_iter()
+                    .map(|(label, temp)| {
+                        let color = tyre_heat_color(temp);
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .py(px(6.))
+                            .rounded_md()
+                            .bg(rgb(theme::BACKGROUND))
+                            .border_1()
+                            .border_color(rgb(color))
+                            .child(
+                                div()
+                                    .text_size(px(9.))
+                                    .font_family(theme::MONO)
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child(label),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .font_family(theme::MONO)
-                                    .text_color(rgb(theme::MUTED_DIM))
-                                    .child("POSITION"),
-                            ),
-                    )
-                    .child(if has_samples {
-                        track_map_panel(player.visuals.track.clone(), track_cursor)
-                    } else {
-                        empty_chart("No position samples")
+                                    .text_color(rgb(color))
+                                    .child(format!("{temp:.0}°")),
+                            )
                     }),
+                ),
             );
+        if player.has_steering() {
+            readout = readout.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .pt(px(4.))
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER_SOFT))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("STEERING"),
+                    )
+                    .child(steering_wheel(
+                        current.as_ref().and_then(|sample| sample.steering),
+                    )),
+            );
+        }
+        readout = readout.child(
+            div()
+                .flex()
+                .justify_between()
+                .pt(px(4.))
+                .border_t_1()
+                .border_color(rgb(theme::BORDER_SOFT))
+                .child(meta_item("LAP", record.lap_count.to_string()))
+                .child(meta_item("TIME", format_lap_time(record.lap_time_ms)))
+                .child(meta_item("SAMPLES", player.samples.len().to_string())),
+        );
 
+        let ghost_path = player
+            .ghost
+            .as_ref()
+            .map(|ghost| ghost.track.clone())
+            .unwrap_or_default();
+        let map =
+            panel()
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.))
+                                .child("Track map"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(
+                                    action_button("map-follow", "Follow", "", player.map_follow)
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            if let Some(player) = this.player.as_mut() {
+                                                player.map_follow = !player.map_follow;
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    action_button(
+                                        "map-ghost",
+                                        "Ghost",
+                                        "",
+                                        player.show_ghost && !ghost_path.is_empty(),
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _window, cx| this.toggle_player_ghost(cx),
+                                    )),
+                                )
+                                .child(action_button("map-reset", "Reset", "", false).on_click(
+                                    cx.listener(|this, _, _window, cx| this.reset_map_view(cx)),
+                                )),
+                        ),
+                )
+                .child(if has_samples {
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(div().flex_1().child(track_map_view(
+                            player.visuals.track.clone(),
+                            player.visuals.track_pedal.clone(),
+                            ghost_path,
+                            track_cursor,
+                            None,
+                            player.map_follow,
+                            player.show_ghost,
+                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.))
+                                .w(px(64.))
+                                .child(map_legend("Throttle", theme::CYAN))
+                                .child(map_legend("Brake", theme::RED))
+                                .child(map_legend("Ghost", theme::MUTED)),
+                        )
+                } else {
+                    empty_chart("No position samples")
+                });
+
+        let mut side = div()
+            .w(px(330.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(readout)
+            .child(map);
+        if let Some(error) = player.replay_error.as_ref() {
+            side = side.child(
+                panel().p(px(10.)).child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme::AMBER))
+                        .child(error.clone()),
+                ),
+            );
+        }
+
+        let left = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .child(video)
+            .child(charts);
         let body = div()
             .flex()
-            .gap(px(14.))
+            .gap(px(12.))
             .flex_1()
             .min_h(px(0.))
-            .child(charts)
+            .child(left)
             .child(side);
 
         div()
@@ -3438,11 +4968,18 @@ impl AppState {
             .flex_1()
             .h_full()
             .min_h(px(0.))
-            .p(px(24.))
-            .gap(px(14.))
-            .child(header)
-            .child(transport)
-            .child(body)
+            .child(
+                div()
+                    .id("player-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(18.))
+                    .overflow_y_scroll()
+                    .child(header)
+                    .child(transport)
+                    .child(body),
+            )
     }
 
     fn render_palette(&self, cx: &mut Context<Self>) -> Div {
@@ -3545,14 +5082,25 @@ impl AppState {
                 "C  ·  L",
                 "Connect or disconnect, capture or cancel a lap",
             ))
-            .child(shortcut_row("Space  ·  ← →", "Play or pause, step 0.1 s"))
+            .child(shortcut_row(
+                "Space  ·  ← →",
+                "Play or pause, step one frame or 0.1 s",
+            ))
             .child(shortcut_row(
                 "Shift ← →  ·  Home / End",
                 "Step 1 s, jump to start or end",
             ))
             .child(shortcut_row(
-                "V  ·  B  ·  Esc",
-                "Playback speed, back to library, close",
+                "V  ·  O  ·  N / Shift-N",
+                "Playback speed, loop, next or previous brake point",
+            ))
+            .child(shortcut_row(
+                "H  ·  G  ·  Z  ·  X",
+                "Header, ghost, ruler zoom, reset map",
+            ))
+            .child(shortcut_row(
+                "K  ·  B  ·  Esc",
+                "Compare laps, back to library, close",
             ))
             .child(
                 div()
@@ -3672,6 +5220,8 @@ impl Render for AppState {
 
         let content = if self.replay_screen.is_some() {
             self.render_replay_screen(cx)
+        } else if let Some(compare) = self.compare.as_ref() {
+            self.render_compare(compare, cx)
         } else if let Some(player) = self.player.as_ref() {
             self.render_player(player, cx)
         } else {
@@ -3713,6 +5263,14 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_seek_start))
             .on_action(cx.listener(Self::on_seek_end))
             .on_action(cx.listener(Self::on_cycle_speed))
+            .on_action(cx.listener(Self::on_toggle_loop))
+            .on_action(cx.listener(Self::on_previous_brake))
+            .on_action(cx.listener(Self::on_next_brake))
+            .on_action(cx.listener(Self::on_toggle_header))
+            .on_action(cx.listener(Self::on_toggle_ghost))
+            .on_action(cx.listener(Self::on_cycle_ruler_zoom))
+            .on_action(cx.listener(Self::on_reset_map_view))
+            .on_action(cx.listener(Self::on_compare_library))
             .on_action(cx.listener(Self::on_record_connect))
             .on_action(cx.listener(Self::on_record_capture))
             .on_action(cx.listener(Self::on_replay_import))
@@ -3815,7 +5373,7 @@ fn chart_panel(series: Vec<(f32, f32)>, cursor: f32, color: u32, filled: bool) -
     };
     div()
         .w_full()
-        .h(px(if filled { 150. } else { 74. }))
+        .h(px(if filled { 104. } else { 58. }))
         .rounded_md()
         .bg(rgb(theme::BACKGROUND))
         .border_1()
@@ -3888,7 +5446,547 @@ fn chart_panel(series: Vec<(f32, f32)>, cursor: f32, color: u32, filled: bool) -
         )
 }
 
-fn track_map_panel(series: Vec<(f32, f32)>, cursor_point: Option<(f32, f32)>) -> Div {
+fn compare_lap_pane(
+    label: &'static str,
+    player: &PlayerState,
+    cursor_ms: i32,
+    accent: u32,
+    imperial: bool,
+) -> Div {
+    let sample = player.sample_at(cursor_ms);
+    let speed = sample
+        .as_ref()
+        .map(|sample| {
+            format!(
+                "{:.0} {}",
+                speed_value(sample.speed_mps, imperial),
+                speed_unit(imperial)
+            )
+        })
+        .unwrap_or_else(|| "-".to_owned());
+    let gear = sample
+        .as_ref()
+        .map(|sample| {
+            if sample.gear <= 0 {
+                "N".to_owned()
+            } else {
+                sample.gear.to_string()
+            }
+        })
+        .unwrap_or_else(|| "-".to_owned());
+    let throttle = sample.as_ref().map_or(0, |sample| sample.throttle);
+    let brake = sample.as_ref().map_or(0, |sample| sample.brake);
+    let clip_ms = player.lap_clock.clip_ms(cursor_ms);
+    let display_lap_ms = player
+        .lap_clock
+        .lap_ms(clip_ms)
+        .clamp(0, player.record.lap_time_ms.max(0));
+    let video = if let Some(image) = player.replay_frame.as_ref() {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(ImageSource::Render(Arc::clone(image)))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            )
+    } else if let Some(error) = player.replay_error.as_ref() {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .p(px(14.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::AMBER))
+                    .child("Replay unavailable"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(error.clone()),
+            )
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.))
+            .text_color(rgb(theme::MUTED))
+            .child(if player.has_replay {
+                "Loading replay"
+            } else {
+                "No replay clip"
+            })
+    };
+    panel()
+        .flex_1()
+        .min_w(px(0.))
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(pill(label, accent, rgba(0x1a1a2226)))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.))
+                                .child(
+                                    player
+                                        .record
+                                        .driver_psn_id
+                                        .clone()
+                                        .unwrap_or_else(|| "No driver".to_owned()),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(accent))
+                        .child(format_lap_time(player.record.lap_time_ms)),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(220.))
+                .rounded_md()
+                .bg(rgb(0x020406))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SOFT))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(video),
+        )
+        .child(
+            div()
+                .grid()
+                .grid_cols(4)
+                .gap(px(6.))
+                .child(compare_metric("LAP", format_clock(display_lap_ms), accent))
+                .child(compare_metric("SPEED", speed, theme::TEXT))
+                .child(compare_metric("GEAR", gear, theme::TEXT))
+                .child(compare_metric(
+                    "BRAKE",
+                    format!("{}%", brake * 100 / 255),
+                    theme::RED,
+                )),
+        )
+        .child(bar_row(
+            "Throttle",
+            throttle as f32 / 255.0,
+            theme::CYAN,
+            format!("{}%", throttle * 100 / 255),
+        ))
+        .child(bar_row(
+            "Brake",
+            brake as f32 / 255.0,
+            theme::RED,
+            format!("{}%", brake * 100 / 255),
+        ))
+}
+
+fn compare_metric(label: &'static str, value: String, color: u32) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .p(px(7.))
+        .rounded_md()
+        .bg(rgb(theme::BACKGROUND))
+        .child(
+            div()
+                .text_size(px(8.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::MUTED_DIM))
+                .child(label),
+        )
+        .child(
+            div()
+                .font_family(theme::MONO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(11.))
+                .text_color(rgb(color))
+                .child(value),
+        )
+}
+
+fn player_video_panel(player: &PlayerState, settings: &Settings) -> Div {
+    let content = if let Some(image) = player.replay_frame.as_ref() {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(ImageSource::Render(Arc::clone(image)))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            )
+    } else if let Some(error) = player.replay_error.as_ref() {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .p(px(20.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.))
+                    .text_color(rgb(theme::AMBER))
+                    .child("Replay unavailable"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(error.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("Telemetry playback still follows the lap clock."),
+            )
+    } else if player.has_replay {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(theme::MUTED))
+                    .child("Loading replay"),
+            )
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .p(px(20.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.))
+                    .text_color(rgb(theme::TEXT))
+                    .child("No replay clip attached"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::MUTED))
+                    .child("Telemetry playback follows the synthetic lap clock."),
+            )
+    };
+    let mut pane = div()
+        .relative()
+        .w_full()
+        .h(px(230.))
+        .flex_none()
+        .rounded_lg()
+        .bg(rgb(0x020406))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SOFT))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(content);
+    if settings.telemetry_hud && !player.samples.is_empty() {
+        let cursor = player.telemetry_ms();
+        let throttle = pedal_series(&player.samples, player.start_nanos, cursor, false);
+        let brake = pedal_series(&player.samples, player.start_nanos, cursor, true);
+        pane = pane.child(
+            div()
+                .absolute()
+                .bottom(px(10.))
+                .left(px(10.))
+                .w(px(220.))
+                .p(px(8.))
+                .rounded_md()
+                .bg(rgba(0xd905080a))
+                .border_1()
+                .border_color(rgb(theme::HAIRLINE))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(hud_pedal_preview("THROTTLE", throttle, theme::CYAN))
+                .child(hud_pedal_preview("BRAKE", brake, theme::RED)),
+        );
+    }
+    pane
+}
+
+fn pedal_series(
+    samples: &[Sample],
+    start_nanos: i64,
+    cursor_ms: i32,
+    brake: bool,
+) -> Vec<(f32, f32)> {
+    let from = cursor_ms - 2000;
+    let mut series = Vec::new();
+    for sample in samples {
+        let time_ms = ((sample.time_nanos - start_nanos) / 1_000_000) as i32;
+        if time_ms < from || time_ms > cursor_ms {
+            continue;
+        }
+        let x = ((time_ms - from) as f32 / 2000.0).clamp(0.0, 1.0);
+        let raw = if brake { sample.brake } else { sample.throttle };
+        series.push((x, (raw as f32 / 255.0).clamp(0.0, 1.0)));
+    }
+    series
+}
+
+fn hud_pedal_preview(label: &'static str, series: Vec<(f32, f32)>, color: u32) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(8.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::MUTED_DIM))
+                .child(label),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(22.))
+                .rounded_md()
+                .bg(rgb(theme::BACKGROUND))
+                .child(
+                    canvas(
+                        move |bounds, _window, _cx| (bounds, series, color),
+                        |_bounds, data, window, _cx| {
+                            let (bounds, series, color) = data;
+                            if series.len() < 2 {
+                                return;
+                            }
+                            let width = bounds.size.width.as_f32().max(1.0);
+                            let height = bounds.size.height.as_f32().max(1.0);
+                            let mut line = PathBuilder::stroke(px(1.5));
+                            for (index, (x, y)) in series.iter().enumerate() {
+                                let point = point(
+                                    bounds.left() + px(x * width),
+                                    bounds.bottom() - px(2.0 + y * (height - 4.0)),
+                                );
+                                if index == 0 {
+                                    line.move_to(point);
+                                } else {
+                                    line.line_to(point);
+                                }
+                            }
+                            if let Ok(path) = line.build() {
+                                window.paint_path(path, rgb(color));
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+}
+
+fn player_ruler(player: &PlayerState) -> Div {
+    let duration = player.duration_ms.max(1);
+    let cursor = player.telemetry_ms();
+    let zoom = player.ruler_zoom.min(2);
+    let span = (duration >> zoom).max(1);
+    let start = (cursor - span / 2).clamp(0, (duration - span).max(0));
+    let end = start + span;
+    let events: Vec<(i32, u32)> = player
+        .events
+        .iter()
+        .map(|event| {
+            let color = match event.kind {
+                LapEventType::Brake => theme::RED,
+                LapEventType::Throttle => theme::CYAN,
+                LapEventType::Apex => theme::AMBER,
+                LapEventType::Exit => theme::MINT,
+            };
+            (event.time_ms, color)
+        })
+        .collect();
+    div()
+        .w_full()
+        .h(px(42.))
+        .rounded_md()
+        .bg(rgb(theme::BACKGROUND))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SOFT))
+        .child(
+            canvas(
+                move |bounds, _window, _cx| (bounds, duration, start, end, cursor, events),
+                |_bounds, data, window, _cx| {
+                    let (bounds, duration, start, end, cursor, events) = data;
+                    let width = bounds.size.width.as_f32().max(1.0);
+                    let height = bounds.size.height.as_f32().max(1.0);
+                    let span = (end - start).max(1) as f32;
+                    for index in 0..=12 {
+                        let x = bounds.left() + px(width * index as f32 / 12.0);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(x, bounds.top() + px(4.)),
+                                size(px(1.), px(height - 8.)),
+                            ),
+                            rgb(theme::BORDER_SOFT),
+                        ));
+                    }
+                    for (time_ms, color) in events {
+                        if time_ms < start || time_ms > end {
+                            continue;
+                        }
+                        let x = bounds.left() + px(width * (time_ms - start) as f32 / span);
+                        window.paint_quad(fill(
+                            Bounds::new(point(x, bounds.top() + px(4.)), size(px(2.), px(12.))),
+                            rgb(color),
+                        ));
+                    }
+                    let cursor_x = bounds.left() + px(width * (cursor - start) as f32 / span);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(cursor_x, bounds.top() + px(2.)),
+                            size(px(2.), px(height - 4.)),
+                        ),
+                        rgb(theme::TEXT),
+                    ));
+                    let progress_end = bounds.left()
+                        + px(width
+                            * ((cursor.clamp(0, duration) - start) as f32 / span).clamp(0.0, 1.0));
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(bounds.left(), bounds.bottom() - px(2.)),
+                            size(px((progress_end - bounds.left()).as_f32().max(0.0)), px(2.)),
+                        ),
+                        rgb(theme::MINT),
+                    ));
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn steering_wheel(steering: Option<f32>) -> Div {
+    div()
+        .w(px(46.))
+        .h(px(46.))
+        .rounded_full()
+        .bg(rgb(theme::BACKGROUND))
+        .child(
+            canvas(
+                move |bounds, _window, _cx| (bounds, steering.unwrap_or(0.0)),
+                |_bounds, data, window, _cx| {
+                    let (bounds, steering) = data;
+                    let center_x = bounds.left() + bounds.size.width / 2.0;
+                    let center_y = bounds.top() + bounds.size.height / 2.0;
+                    let radius = bounds.size.width.min(bounds.size.height).as_f32() / 2.0 - 4.0;
+                    let mut circle = PathBuilder::stroke(px(2.));
+                    for step in 0..=24 {
+                        let angle = std::f32::consts::TAU * step as f32 / 24.0;
+                        let point = point(
+                            center_x + px(angle.cos() * radius),
+                            center_y + px(angle.sin() * radius),
+                        );
+                        if step == 0 {
+                            circle.move_to(point);
+                        } else {
+                            circle.line_to(point);
+                        }
+                    }
+                    if let Ok(path) = circle.build() {
+                        window.paint_path(path, rgb(theme::MUTED_DIM));
+                    }
+                    let angle = steering.clamp(-1.0, 1.0) * std::f32::consts::PI * 0.75;
+                    let mut spoke = PathBuilder::stroke(px(2.5));
+                    spoke.move_to(point(center_x, center_y));
+                    spoke.line_to(point(
+                        center_x + px(angle.sin() * radius),
+                        center_y - px(angle.cos() * radius),
+                    ));
+                    if let Ok(path) = spoke.build() {
+                        window.paint_path(path, rgb(theme::MINT));
+                    }
+                    let mut hub = PathBuilder::fill();
+                    hub.move_to(point(center_x - px(2.5), center_y));
+                    hub.line_to(point(center_x, center_y - px(2.5)));
+                    hub.line_to(point(center_x + px(2.5), center_y));
+                    hub.line_to(point(center_x, center_y + px(2.5)));
+                    hub.close();
+                    if let Ok(path) = hub.build() {
+                        window.paint_path(path, rgb(theme::TEXT));
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn tyre_heat_color(temp: f32) -> u32 {
+    if temp >= 105.0 {
+        theme::RED
+    } else if temp >= 85.0 {
+        theme::AMBER
+    } else if temp >= 60.0 {
+        theme::CYAN
+    } else {
+        theme::MUTED_DIM
+    }
+}
+
+fn map_legend(label: &'static str, color: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(color)))
+        .child(
+            div()
+                .text_size(px(9.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::MUTED))
+                .child(label),
+        )
+}
+
+fn track_map_view(
+    series: Vec<(f32, f32)>,
+    colors: Vec<u32>,
+    ghost: Vec<(f32, f32)>,
+    cursor_point: Option<(f32, f32)>,
+    second_cursor: Option<(f32, f32)>,
+    follow: bool,
+    show_ghost: bool,
+) -> Div {
     div()
         .w_full()
         .h(px(210.))
@@ -3898,40 +5996,102 @@ fn track_map_panel(series: Vec<(f32, f32)>, cursor_point: Option<(f32, f32)>) ->
         .border_color(rgb(theme::BORDER_SOFT))
         .child(
             canvas(
-                move |bounds, _window, _cx| (bounds, series, cursor_point),
+                move |bounds, _window, _cx| {
+                    (
+                        bounds,
+                        series,
+                        colors,
+                        ghost,
+                        cursor_point,
+                        second_cursor,
+                        follow,
+                        show_ghost,
+                    )
+                },
                 |_bounds, data, window, _cx| {
-                    let (bounds, series, cursor_point) = data;
+                    let (
+                        bounds,
+                        series,
+                        colors,
+                        ghost,
+                        cursor_point,
+                        second_cursor,
+                        follow,
+                        show_ghost,
+                    ) = data;
                     let width = bounds.size.width.as_f32();
                     let height = bounds.size.height.as_f32();
                     let pad = 14.0f32;
                     let draw_width = (width - pad * 2.0).max(1.0);
                     let draw_height = (height - pad * 2.0).max(1.0);
+                    let zoom = if follow && cursor_point.is_some() {
+                        2.0
+                    } else {
+                        1.0
+                    };
+                    let anchor = cursor_point.unwrap_or((0.5, 0.5));
+                    let map_point = |x: f32, y: f32| {
+                        let tx = 0.5 + (x - anchor.0) * zoom;
+                        let ty = 0.5 + (y - anchor.1) * zoom;
+                        point(
+                            bounds.left() + px(pad + tx * draw_width),
+                            bounds.bottom() - px(pad + ty * draw_height),
+                        )
+                    };
+                    if show_ghost && ghost.len() >= 2 {
+                        let mut dashes = PathBuilder::stroke(px(1.5));
+                        for (index, pair) in ghost.windows(2).enumerate() {
+                            if !index.is_multiple_of(2) {
+                                continue;
+                            }
+                            dashes.move_to(map_point(pair[0].0, pair[0].1));
+                            dashes.line_to(map_point(pair[1].0, pair[1].1));
+                        }
+                        if let Ok(path) = dashes.build() {
+                            window.paint_path(path, rgba(0x99a7b0ba));
+                        }
+                    }
                     if series.len() >= 2 {
-                        let mut base = PathBuilder::stroke(px(7.));
-                        let mut line = PathBuilder::stroke(px(2.));
+                        let mut base = PathBuilder::stroke(px(4.));
                         for (index, (x, y)) in series.iter().enumerate() {
-                            let point = point(
-                                bounds.left() + px(pad + x * draw_width),
-                                bounds.bottom() - px(pad + y * draw_height),
-                            );
+                            let point = map_point(*x, *y);
                             if index == 0 {
                                 base.move_to(point);
-                                line.move_to(point);
                             } else {
                                 base.line_to(point);
-                                line.line_to(point);
                             }
                         }
                         if let Ok(path) = base.build() {
-                            window.paint_path(path, rgba(0x4034d399));
+                            window.paint_path(path, rgb(theme::PANEL_RAISED));
                         }
-                        if let Ok(path) = line.build() {
-                            window.paint_path(path, rgb(theme::MINT));
+                        let mut throttle = PathBuilder::stroke(px(2.2));
+                        let mut brake = PathBuilder::stroke(px(2.2));
+                        for index in 0..series.len() - 1 {
+                            let color = colors.get(index).copied().unwrap_or(theme::MUTED_DIM);
+                            if color != theme::CYAN && color != theme::RED {
+                                continue;
+                            }
+                            let from = map_point(series[index].0, series[index].1);
+                            let to = map_point(series[index + 1].0, series[index + 1].1);
+                            let builder = if color == theme::CYAN {
+                                &mut throttle
+                            } else {
+                                &mut brake
+                            };
+                            builder.move_to(from);
+                            builder.line_to(to);
+                        }
+                        if let Ok(path) = throttle.build() {
+                            window.paint_path(path, rgb(theme::CYAN));
+                        }
+                        if let Ok(path) = brake.build() {
+                            window.paint_path(path, rgb(theme::RED));
                         }
                     }
                     if let Some((x, y)) = cursor_point {
-                        let cx = bounds.left() + px(pad + x * draw_width);
-                        let cy = bounds.bottom() - px(pad + y * draw_height);
+                        let center = map_point(x, y);
+                        let cx = center.x;
+                        let cy = center.y;
                         let mut dot = PathBuilder::fill();
                         for step in 0..=12 {
                             let angle = std::f32::consts::TAU * step as f32 / 12.0;
@@ -3961,6 +6121,26 @@ fn track_map_panel(series: Vec<(f32, f32)>, cursor_point: Option<(f32, f32)>) ->
                         ring.close();
                         if let Ok(path) = ring.build() {
                             window.paint_path(path, rgb(theme::AMBER));
+                        }
+                    }
+                    if let Some((x, y)) = second_cursor {
+                        let center = map_point(x, y);
+                        let cx = center.x;
+                        let cy = center.y;
+                        let mut dot = PathBuilder::fill();
+                        for step in 0..=12 {
+                            let angle = std::f32::consts::TAU * step as f32 / 12.0;
+                            let point =
+                                point(cx + px(angle.cos() * 5.0), cy + px(angle.sin() * 5.0));
+                            if step == 0 {
+                                dot.move_to(point);
+                            } else {
+                                dot.line_to(point);
+                            }
+                        }
+                        dot.close();
+                        if let Ok(path) = dot.build() {
+                            window.paint_path(path, rgb(theme::CYAN));
                         }
                     }
                 },
@@ -4145,6 +6325,29 @@ fn bind_keys(cx: &mut App) {
         load_binding(cx, "home", Box::new(SeekStart), Some("Shell && !TextInput")),
         load_binding(cx, "end", Box::new(SeekEnd), Some("Shell && !TextInput")),
         load_binding(cx, "v", Box::new(CycleSpeed), Some("Shell && !TextInput")),
+        load_binding(cx, "o", Box::new(ToggleLoop), Some("Shell && !TextInput")),
+        load_binding(cx, "n", Box::new(NextBrake), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "shift-n",
+            Box::new(PreviousBrake),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "h", Box::new(ToggleHeader), Some("Shell && !TextInput")),
+        load_binding(cx, "g", Box::new(ToggleGhost), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "z",
+            Box::new(CycleRulerZoom),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "x", Box::new(ResetMapView), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "k",
+            Box::new(CompareLibrary),
+            Some("Shell && !TextInput"),
+        ),
         load_binding(
             cx,
             "c",
@@ -4854,5 +7057,166 @@ mod tests {
         let player = PlayerState::load("lap-1", record, samples, false);
         assert_eq!(player.cursor_fraction(), 0.0);
         assert!((player.current_sample().unwrap().speed_mps - 10.0).abs() < 0.001);
+    }
+    #[test]
+    fn compare_reference_cursor_uses_lap_progress_without_alignment() {
+        let mut primary = Vec::new();
+        let mut reference = Vec::new();
+        for index in 0..=10 {
+            let mut left = Sample::test_sample(index * 100_000_000, 1, index as i32);
+            left.position_x = index as f32 * 10.0;
+            primary.push(left);
+            let mut right = Sample::test_sample(index * 90_000_000, 1, index as i32);
+            right.position_x = index as f32 * 10.0;
+            reference.push(right);
+        }
+        let primary_table = TrackProgress::table(&primary, 0);
+        let reference_table = TrackProgress::table(&reference, 0);
+        let cursor = compare_reference_cursor(
+            primary_table.as_ref(),
+            500,
+            reference_table.as_ref(),
+            900,
+            None,
+        );
+        assert!((cursor - 450).abs() <= 2);
+    }
+
+    #[test]
+    fn library_compare_mode_picks_primary_and_reference_in_scope() {
+        let paths = temp_paths("compare-pick");
+        for (index, (id, track, time)) in [
+            ("lap-newer", "Suzuka Circuit", 21_000i64),
+            ("lap-older", "Suzuka Circuit", 20_000i64),
+            ("lap-other", "Monza", 19_000i64),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let samples = vec![sample_at(0, 10.0), sample_at(time, 20.0)];
+            save_lap(
+                &paths,
+                id,
+                &format!("2026-11-2{}T10:00:00Z", index + 1),
+                1000,
+                track,
+                samples,
+            );
+        }
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("k");
+            entity.read_with(cx, |app, cx| {
+                assert!(app.compare_mode);
+                assert_eq!(app.library_rows(cx).len(), 3);
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.compare_primary_id.as_deref(), Some("lap-other"));
+                assert_eq!(app.library_rows(cx).len(), 0);
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.compare_mode);
+                assert!(app.compare_primary_id.is_none());
+            });
+            cx.simulate_keystrokes("k");
+            cx.simulate_keystrokes("down");
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.compare_primary_id.as_deref(), Some("lap-older"));
+                let rows = app.library_rows(cx);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].lap_id, "lap-newer");
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.compare_mode);
+                let compare = app.compare.as_ref().expect("compare should open");
+                assert_eq!(compare.primary.lap_id, "lap-older");
+                assert_eq!(compare.reference.lap_id, "lap-newer");
+                assert!(compare.reference.replay.is_none());
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| assert!(app.compare.is_none()));
+        });
+    }
+    #[test]
+    fn compare_uses_two_replay_decoders_and_mutes_the_reference() {
+        let paths = temp_paths("compare-replay");
+        for (id, x_offset) in [("lap-a", 0.0), ("lap-b", 0.0)] {
+            let mut samples = Vec::new();
+            for index in 0..=10 {
+                let mut sample = Sample::test_sample(index * 100_000_000, 1, index as i32);
+                sample.position_x = x_offset + index as f32 * 10.0;
+                sample.speed_mps = 20.0 + index as f32;
+                samples.push(sample);
+            }
+            save_lap(
+                &paths,
+                id,
+                "2026-11-22T10:00:00Z",
+                1000,
+                "Suzuka Circuit",
+                samples,
+            );
+            let store = LapStore::new(&paths.data_dir);
+            let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../lapcraft-media/tests/fixtures/color_bars_320x180_30fps.mp4");
+            store.attach_trimmed_clip(id, &fixture, 100).unwrap();
+        }
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, cx| {
+                app.open_compare("lap-a", "lap-b", cx);
+            });
+            cx.run_until_parked();
+            entity.read_with(cx, |app, _| {
+                let compare = app.compare.as_ref().expect("compare should open");
+                assert!(compare.primary.replay.is_some());
+                assert!(compare.reference.replay.is_some());
+                assert!(!compare.reference.replay.as_ref().unwrap().has_audio());
+                assert!(compare.primary_table.is_some());
+                assert!(compare.reference_table.is_some());
+                assert!(compare.alignment.is_some());
+                assert_eq!(compare.reference_cursor_ms, 0);
+            });
+        });
+    }
+    #[test]
+    fn corrupt_replay_falls_back_to_synthetic_playback() {
+        let paths = temp_paths("corrupt-replay");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        fs::write(paths.data_dir.join("laps/lap-1/replay.mp4"), b"not a video").unwrap();
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, cx| app.open_lap("lap-1", cx));
+            entity.read_with(cx, |app, _| {
+                let player = app.player.as_ref().expect("player should open");
+                assert!(player.has_replay);
+                assert!(player.replay.is_none());
+                assert!(
+                    player
+                        .replay_error
+                        .as_deref()
+                        .is_some_and(|message| message.contains("Replay could not be opened"))
+                );
+            });
+            cx.simulate_keystrokes("space");
+            entity.read_with(cx, |app, _| {
+                assert!(app.player.as_ref().unwrap().clock.playing);
+            });
+            cx.simulate_keystrokes("right");
+            entity.read_with(cx, |app, _| {
+                let player = app.player.as_ref().unwrap();
+                assert!(!player.clock.playing);
+                assert_eq!(player.clock.lap_time_ms, 100);
+            });
+        });
     }
 }

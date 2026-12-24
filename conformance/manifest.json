@@ -60,6 +60,12 @@
       "area": "replay",
       "path": "replay/hud-sync.json",
       "sha256": "8a25de5296958964fd9ebcbd940ff14c8728232e4fded4d0aadd5f8150d26cd4"
+    },
+    {
+      "id": "compare/alignment",
+      "area": "compare",
+      "path": "compare/alignment.json",
+      "sha256": "007d563aef55bc9a8f4995898c115d0883ca307fd300ba649d0a5657a80e0738"
     }
   ]
 }

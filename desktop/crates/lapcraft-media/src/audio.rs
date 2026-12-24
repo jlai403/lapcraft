@@ -295,6 +295,7 @@ struct AudioState {
     queue: VecDeque<f32>,
     queue_pts: Option<Duration>,
     video_pts: Duration,
+    rate: f32,
     buffer_started: bool,
     underruns: u64,
     dropped_frames: u64,
@@ -308,6 +309,7 @@ impl AudioState {
             queue: VecDeque::new(),
             queue_pts: None,
             video_pts: Duration::ZERO,
+            rate: 1.0,
             buffer_started: false,
             underruns: 0,
             dropped_frames: 0,
@@ -326,7 +328,7 @@ impl AudioState {
         if drift >= -40.0 {
             return;
         }
-        let catch_up = frames_between(queue_pts, self.video_pts, sample_rate);
+        let catch_up = media_frames_between(queue_pts, self.video_pts, sample_rate, self.rate);
         let queued_frames = self.queue.len() / 2;
         let drop_frames = catch_up.min(queued_frames);
         if drop_frames > 0 {
@@ -358,7 +360,8 @@ impl AudioState {
         }
         let left = self.queue.pop_front().unwrap_or(0.0);
         let right = self.queue.pop_front().unwrap_or(0.0);
-        let next_pts = self.queue_pts.unwrap_or_default() + samples_duration(1, sample_rate);
+        let next_pts = self.queue_pts.unwrap_or_default()
+            + Duration::from_secs_f64(f64::from(self.rate) / f64::from(sample_rate));
         self.queue_pts = if self.queue.len() < 2 {
             None
         } else {
@@ -470,6 +473,16 @@ impl AudioOutput {
     pub fn set_playing(&self, playing: bool) {
         if let Ok(mut state) = self.shared.state.lock() {
             state.playing = playing;
+        }
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        if let Ok(mut state) = self.shared.state.lock() {
+            state.rate = if speed.is_finite() && speed > 0.0 {
+                speed.clamp(0.25, 4.0)
+            } else {
+                1.0
+            };
         }
     }
 
@@ -597,6 +610,13 @@ fn samples_duration(frames: usize, sample_rate: u32) -> Duration {
     Duration::from_secs_f64(frames as f64 / f64::from(sample_rate))
 }
 
+fn media_frames_between(from: Duration, to: Duration, sample_rate: u32, rate: f32) -> usize {
+    let seconds = to.saturating_sub(from).as_secs_f64();
+    (seconds * f64::from(sample_rate) / f64::from(rate))
+        .round()
+        .max(0.0) as usize
+}
+
 fn frames_between(from: Duration, to: Duration, sample_rate: u32) -> usize {
     if to <= from {
         return 0;
@@ -672,5 +692,37 @@ mod tests {
         let mut state = AudioState::new();
         state.playing = true;
         assert_eq!(state.render_frame(1000), (0.0, 0.0, false));
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+
+    #[test]
+    fn speed_advances_queued_audio_timestamp_faster() {
+        let mut state = AudioState::new();
+        state.playing = true;
+        state.buffer_started = true;
+        state.rate = 2.0;
+        state.queue.extend(std::iter::repeat_n(0.5_f32, 8));
+        state.queue_pts = Some(Duration::ZERO);
+        let (left, right, starved) = state.render_frame(48_000);
+        assert_eq!((left, right, starved), (0.5, 0.5, false));
+        let pts = state.queue_pts.expect("queue clock should remain");
+        assert!(pts >= Duration::from_micros(40));
+        assert!(pts <= Duration::from_micros(43));
+    }
+
+    #[test]
+    fn media_frames_between_scales_with_playback_rate() {
+        assert_eq!(
+            media_frames_between(Duration::ZERO, Duration::from_millis(100), 48_000, 2.0),
+            2_400
+        );
+        assert_eq!(
+            media_frames_between(Duration::ZERO, Duration::from_millis(100), 48_000, 0.5),
+            9_600
+        );
     }
 }

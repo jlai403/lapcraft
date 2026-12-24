@@ -54,6 +54,12 @@ pub struct LapSummary {
 }
 
 impl LapSummary {
+    pub fn can_compare_with(&self, primary: &Self) -> bool {
+        self.track_key() == primary.track_key()
+            && self.event.as_ref().map(|event| event.match_key())
+                == primary.event.as_ref().map(|event| event.match_key())
+    }
+
     pub fn track_key(&self) -> String {
         if self.track_id.trim().is_empty() {
             self.track_label.trim().to_lowercase()
