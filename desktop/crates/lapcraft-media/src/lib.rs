@@ -20,7 +20,9 @@ pub use frame::{
 };
 pub use probe::{AudioInfo, ProbeResult, VideoInfo, probe};
 pub use timeline::{ClipProbe, frame_times_us, keyframe_times_ms, probe_clip};
-pub use transcode::{AudioMode, TranscodeProfile, VideoCodec, transcode};
+pub use transcode::{
+    AudioMode, TranscodeProfile, VideoCodec, has_software_video_encoder, transcode,
+};
 pub use trim::{TrimOutput, TrimWindow, trim_remux};
 pub use video::{PixelLayout, VideoDecoder, VideoFrame};
 

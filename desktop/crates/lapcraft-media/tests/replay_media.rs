@@ -66,7 +66,10 @@ fn extracts_the_frame_at_the_requested_time_with_scale_limits() {
 
 use std::sync::atomic::AtomicBool;
 
-use lapcraft_media::{AudioMode, TranscodeProfile, TrimWindow, VideoCodec, transcode, trim_remux};
+use lapcraft_media::{
+    AudioMode, TranscodeProfile, TrimWindow, VideoCodec, has_software_video_encoder, transcode,
+    trim_remux,
+};
 
 fn output_path(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("lapcraft-media-encode-{}", std::process::id()));
@@ -88,6 +91,9 @@ fn h264_profile(width: u32, height: u32) -> TranscodeProfile {
 
 #[test]
 fn transcode_h264_scales_and_keeps_stereo_audio() {
+    if !has_software_video_encoder(VideoCodec::H264) {
+        return;
+    }
     let output = output_path("transcode-h264.mp4");
     let profile = h264_profile(160, 90);
     let mut updates = Vec::new();
@@ -117,6 +123,9 @@ fn transcode_h264_scales_and_keeps_stereo_audio() {
 
 #[test]
 fn transcode_hevc_720p_and_mono_audio() {
+    if !has_software_video_encoder(VideoCodec::Hevc) {
+        return;
+    }
     let output = output_path("transcode-hevc.mp4");
     let profile = TranscodeProfile {
         width: 128,
@@ -148,6 +157,9 @@ fn transcode_hevc_720p_and_mono_audio() {
 
 #[test]
 fn transcode_removes_audio_and_cancels_cleanly() {
+    if !has_software_video_encoder(VideoCodec::H264) {
+        return;
+    }
     let output = output_path("transcode-remove.mp4");
     let profile = TranscodeProfile {
         width: 160,
@@ -186,6 +198,9 @@ fn transcode_removes_audio_and_cancels_cleanly() {
 
 #[test]
 fn trim_remux_starts_at_keyframe_and_reports_lead_in() {
+    if !has_software_video_encoder(VideoCodec::H264) {
+        return;
+    }
     let encoded = output_path("trim-source.mp4");
     let profile = h264_profile(160, 90);
     transcode(

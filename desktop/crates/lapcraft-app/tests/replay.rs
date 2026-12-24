@@ -179,6 +179,9 @@ fn save_with_original_profile_attaches_trimmed_clip_and_clears_source() {
 
 #[test]
 fn save_with_transcoding_profile_compacts_clip() {
+    if !lapcraft_media::has_software_video_encoder(lapcraft_media::VideoCodec::H264) {
+        return;
+    }
     let root = temp_root("save-compact");
     save_lap(&root, 500);
     let store = LapStore::new(&root);

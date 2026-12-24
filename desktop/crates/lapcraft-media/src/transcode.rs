@@ -318,6 +318,14 @@ fn transcode_inner(
     Ok(())
 }
 
+pub fn has_software_video_encoder(codec: VideoCodec) -> bool {
+    let name = match codec {
+        VideoCodec::H264 => "libx264",
+        VideoCodec::Hevc => "libx265",
+    };
+    encoder::find_by_name(name).is_some()
+}
+
 fn find_video_encoder(codec: VideoCodec) -> Result<ffmpeg::Codec, MediaError> {
     let name = match codec {
         VideoCodec::H264 => "libx264",
