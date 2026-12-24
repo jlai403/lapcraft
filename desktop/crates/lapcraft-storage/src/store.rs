@@ -1,0 +1,350 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use lapcraft_domain::Sample;
+use lapcraft_formats::{
+    BRAKE_BALANCE_LEVELS, LapOrigin, LapRecord, PublishedRef, TCS_LEVELS, TyreCompound,
+    decode_telemetry, encode_telemetry, validate_record,
+};
+use serde::Serialize;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum LapError {
+    #[error("invalid lap id")]
+    InvalidId,
+    #[error("io error: {0}")]
+    Io(#[from] io::Error),
+    #[error("invalid lap record: {0}")]
+    InvalidRecord(String),
+    #[error("invalid telemetry: {0}")]
+    InvalidTelemetry(String),
+    #[error("missing lap record")]
+    MissingRecord,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LapSummary {
+    pub lap_id: String,
+    pub lap_time_ms: i32,
+    pub created_at: String,
+    pub track_id: String,
+    pub track_label: String,
+    pub car_name: String,
+    pub car_code: i32,
+    pub has_replay: bool,
+    pub replay_pending: bool,
+    pub driver_psn_id: Option<String>,
+    pub driver_country: Option<String>,
+    pub event: Option<lapcraft_formats::EventTag>,
+    pub tyre: Option<TyreCompound>,
+    pub tcs: Option<i32>,
+    pub brake_balance: Option<i32>,
+    pub video_bytes: u64,
+    pub telemetry_bytes: u64,
+    pub pending_bytes: u64,
+    pub lap_count: i32,
+    pub origin: LapOrigin,
+    pub published: Option<PublishedRef>,
+}
+
+impl LapSummary {
+    pub fn track_key(&self) -> String {
+        if self.track_id.trim().is_empty() {
+            self.track_label.trim().to_lowercase()
+        } else {
+            self.track_id.clone()
+        }
+    }
+}
+
+pub struct LapStore {
+    root_dir: PathBuf,
+}
+
+impl LapStore {
+    pub fn new(root_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            root_dir: root_dir.into(),
+        }
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    pub fn laps_dir(&self) -> PathBuf {
+        self.root_dir.join("laps")
+    }
+
+    pub fn lap_dir(&self, id: &str) -> Result<PathBuf, LapError> {
+        if !valid_id(id) {
+            return Err(LapError::InvalidId);
+        }
+        Ok(self.laps_dir().join(id))
+    }
+
+    pub fn has_lap(&self, id: &str) -> bool {
+        self.lap_dir(id)
+            .is_ok_and(|dir| dir.join("lap.json").is_file())
+    }
+
+    pub fn list_ids(&self) -> Vec<String> {
+        let mut entries: Vec<String> = fs::read_dir(self.laps_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.') && valid_id(name))
+            .collect();
+        entries.sort_by(|left, right| {
+            let left_time = self
+                .load(left)
+                .map(|record| record.captured_at)
+                .unwrap_or_default();
+            let right_time = self
+                .load(right)
+                .map(|record| record.captured_at)
+                .unwrap_or_default();
+            right_time.cmp(&left_time).then_with(|| left.cmp(right))
+        });
+        entries
+    }
+
+    pub fn load(&self, id: &str) -> Option<LapRecord> {
+        let dir = self.lap_dir(id).ok()?;
+        let text = fs::read_to_string(dir.join("lap.json")).ok()?;
+        let record = LapRecord::from_json(&text).ok()?;
+        validate_record(&record).ok()?;
+        Some(record)
+    }
+
+    pub fn save(&self, id: &str, record: &LapRecord) -> Result<(), LapError> {
+        validate_record(record).map_err(LapError::InvalidRecord)?;
+        let dir = self.lap_dir(id)?;
+        fs::create_dir_all(&dir)?;
+        let mut stored = record.clone();
+        stored.schema_version = 3;
+        let text = stored
+            .to_json_pretty()
+            .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
+        write_atomic(&dir.join("lap.json"), text.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn read_samples(&self, id: &str) -> Result<Vec<Sample>, LapError> {
+        let dir = self.lap_dir(id)?;
+        let bytes = fs::read(dir.join("lap.gt7lap"))?;
+        decode_telemetry(&bytes).map_err(|error| LapError::InvalidTelemetry(error.to_string()))
+    }
+
+    pub fn write_samples(&self, id: &str, samples: &[Sample]) -> Result<(), LapError> {
+        let dir = self.lap_dir(id)?;
+        fs::create_dir_all(&dir)?;
+        write_atomic(&dir.join("lap.gt7lap"), &encode_telemetry(samples))?;
+        Ok(())
+    }
+
+    pub fn delete(&self, id: &str) -> bool {
+        let Ok(dir) = self.lap_dir(id) else {
+            return false;
+        };
+        if !dir.is_dir() {
+            return false;
+        }
+        fs::remove_dir_all(dir).is_ok()
+    }
+
+    pub fn set_tyre(
+        &self,
+        id: &str,
+        tyre: Option<TyreCompound>,
+    ) -> Result<Option<LapRecord>, LapError> {
+        self.update(id, |record| record.tyre = tyre)
+    }
+
+    pub fn set_tcs(&self, id: &str, tcs: Option<i32>) -> Result<Option<LapRecord>, LapError> {
+        self.update(id, |record| {
+            record.tcs = tcs.map(|value| value.clamp(*TCS_LEVELS.start(), *TCS_LEVELS.end()))
+        })
+    }
+
+    pub fn set_brake_balance(
+        &self,
+        id: &str,
+        balance: Option<i32>,
+    ) -> Result<Option<LapRecord>, LapError> {
+        self.update(id, |record| {
+            record.brake_balance = balance.map(|value| {
+                value.clamp(*BRAKE_BALANCE_LEVELS.start(), *BRAKE_BALANCE_LEVELS.end())
+            })
+        })
+    }
+
+    pub fn set_driver(
+        &self,
+        id: &str,
+        psn_id: Option<String>,
+    ) -> Result<Option<LapRecord>, LapError> {
+        self.update(id, |record| {
+            record.driver_psn_id = psn_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        })
+    }
+
+    pub fn rename_track(&self, id: &str, label: String) -> Result<Option<LapRecord>, LapError> {
+        self.update(id, |record| record.track_label = label)
+    }
+
+    pub fn attach_clip(&self, id: &str, lead_in_ms: i32) -> Result<Option<LapRecord>, LapError> {
+        let Some(updated) = self.update(id, |record| record.lead_in_ms = lead_in_ms)? else {
+            return Ok(None);
+        };
+        let dir = self.lap_dir(id)?;
+        let _ = fs::remove_file(dir.join("source.mp4"));
+        delete_scrub_artifacts(&dir);
+        Ok(Some(updated))
+    }
+
+    pub fn remove_replay(&self, id: &str) -> Result<bool, LapError> {
+        let dir = self.lap_dir(id)?;
+        if !dir.is_dir() {
+            return Ok(false);
+        }
+        let had_clip = ["replay.mp4", "source.mp4", "raw.mp4"]
+            .iter()
+            .any(|name| dir.join(name).is_file());
+        delete_replay_artifacts(&dir);
+        if let Some(record) = self.load(id) {
+            self.save(
+                id,
+                &LapRecord {
+                    lead_in_ms: 0,
+                    ..record
+                },
+            )?;
+        }
+        Ok(had_clip)
+    }
+
+    pub fn summaries(&self) -> Vec<LapSummary> {
+        let mut summaries: Vec<LapSummary> = self
+            .list_ids()
+            .into_iter()
+            .filter_map(|id| self.summary(&id))
+            .collect();
+        summaries.sort_by(|left, right| {
+            right
+                .created_at
+                .cmp(&left.created_at)
+                .then_with(|| left.lap_id.cmp(&right.lap_id))
+        });
+        summaries
+    }
+
+    pub fn summary(&self, id: &str) -> Option<LapSummary> {
+        let record = self.load(id)?;
+        let dir = self.lap_dir(id).ok()?;
+        let size = |name: &str| {
+            fs::metadata(dir.join(name))
+                .ok()
+                .filter(|meta| meta.is_file())
+                .map_or(0, |meta| meta.len())
+        };
+        let replay = dir.join("replay.mp4");
+        let pending = dir.join("source.mp4");
+        Some(LapSummary {
+            lap_id: id.to_owned(),
+            lap_time_ms: record.lap_time_ms,
+            created_at: record.captured_at,
+            track_id: record.track_id,
+            track_label: record.track_label,
+            car_name: record.car_name,
+            car_code: record.car_code,
+            has_replay: replay.is_file(),
+            replay_pending: pending.is_file(),
+            driver_psn_id: record.driver_psn_id,
+            driver_country: record.driver_country,
+            event: record.event,
+            tyre: record.tyre,
+            tcs: record.tcs,
+            brake_balance: record.brake_balance,
+            video_bytes: size("replay.mp4"),
+            telemetry_bytes: size("lap.gt7lap"),
+            pending_bytes: size("source.mp4"),
+            lap_count: record.lap_count,
+            origin: record.origin,
+            published: record.published,
+        })
+    }
+
+    fn update(
+        &self,
+        id: &str,
+        update: impl FnOnce(&mut LapRecord),
+    ) -> Result<Option<LapRecord>, LapError> {
+        let Some(mut record) = self.load(id) else {
+            return Ok(None);
+        };
+        update(&mut record);
+        self.save(id, &record)?;
+        Ok(Some(LapRecord {
+            schema_version: 3,
+            ..record
+        }))
+    }
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temp = path.with_file_name(format!("{file_name}.tmp"));
+    fs::write(&temp, bytes)?;
+    if fs::rename(&temp, path).is_err() {
+        let _ = fs::remove_file(path);
+        fs::rename(&temp, path)?;
+    }
+    Ok(())
+}
+
+fn valid_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let first = bytes[0];
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn delete_scrub_artifacts(dir: &Path) {
+    for suffix in [".tmp", ".bak", ".compact.mp4", ".reencode.mp4"] {
+        let _ = fs::remove_file(dir.join(format!("replay.mp4{suffix}")));
+        let _ = fs::remove_file(dir.join(format!("source.mp4{suffix}")));
+    }
+    let _ = fs::remove_dir_all(dir.join("replay.preview"));
+    let _ = fs::remove_dir_all(dir.join("replay.preview.tmp"));
+    let _ = fs::remove_dir_all(dir.join("source.preview"));
+    let _ = fs::remove_dir_all(dir.join("source.preview.tmp"));
+}
+
+fn delete_replay_artifacts(dir: &Path) {
+    for name in ["replay.mp4", "source.mp4", "raw.mp4"] {
+        let _ = fs::remove_file(dir.join(name));
+    }
+    delete_scrub_artifacts(dir);
+}

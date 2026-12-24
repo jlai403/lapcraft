@@ -220,6 +220,9 @@ name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
 
 [[package]]
 name = "arg_enum_proc_macro"
@@ -1326,6 +1329,17 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "derive_more"
@@ -3134,12 +3148,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "lapcraft-app"
+version = "0.1.0"
+dependencies = [
+ "lapcraft-domain",
+ "lapcraft-formats",
+ "lapcraft-storage",
+ "time",
+ "uuid",
+]
+
+[[package]]
 name = "lapcraft-conformance"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "lapcraft-domain"
+version = "0.1.0"
+dependencies = [
+ "lapcraft-conformance",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lapcraft-formats"
+version = "0.1.0"
+dependencies = [
+ "lapcraft-conformance",
+ "lapcraft-domain",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3151,13 +3196,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "lapcraft-storage"
+version = "0.1.0"
+dependencies = [
+ "lapcraft-conformance",
+ "lapcraft-domain",
+ "lapcraft-formats",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "zip",
+]
+
+[[package]]
 name = "lapcraft-ui"
 version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "lapcraft-app",
+ "lapcraft-domain",
+ "lapcraft-formats",
  "lapcraft-media",
+ "lapcraft-storage",
 ]
 
 [[package]]
@@ -5632,6 +5694,7 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
+ "time-macros",
 ]
 
 [[package]]
@@ -5639,6 +5702,16 @@ name = "time-core"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
+
+[[package]]
+name = "time-macros"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
+dependencies = [
+ "num-conv",
+ "time-core",
+]
 
 [[package]]
 name = "tiny-keccak"
@@ -7433,6 +7506,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
+ "indexmap",
+ "memchr",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7452,6 +7540,18 @@ checksum = "5c1011bb7a399425406a26c6f596feccb54832e0aa26faec7281561a5c514cc1"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
 ]
 
 [[package]]

@@ -2,8 +2,12 @@
 resolver = "3"
 members = [
   "crates/lapcraft",
+  "crates/lapcraft-app",
   "crates/lapcraft-conformance",
+  "crates/lapcraft-domain",
+  "crates/lapcraft-formats",
   "crates/lapcraft-media",
+  "crates/lapcraft-storage",
   "crates/lapcraft-ui",
 ]
 

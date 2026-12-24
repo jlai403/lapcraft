@@ -6,6 +6,24 @@
       "area": "protocol",
       "path": "protocol/packet-a-basic.json",
       "sha256": "4dc0449e68d3cfebdaca8e5dfdd2e33d68590e1b8a177c464dc7fc3eb0193162"
+    },
+    {
+      "id": "records/lap-record-v3",
+      "area": "records",
+      "path": "records/lap-record-v3.json",
+      "sha256": "57bda2279cd29e7bd8da18e7e798fc478f7209a77feda1bde7b66fbd5903768a"
+    },
+    {
+      "id": "telemetry/lap-telemetry-v2",
+      "area": "telemetry",
+      "path": "telemetry/lap-telemetry-v2.json",
+      "sha256": "937790fcc660bac18134e72a6631f1d31c383af5c87b47348b9f6367187844bd"
+    },
+    {
+      "id": "archive/library-format2",
+      "area": "archive",
+      "path": "archive/library-format2.zip",
+      "sha256": "e42b2051f6fb6ea42dcbb43ec0611c41444ad10c3ad305fd804d88ad09251302"
     }
   ]
 }
