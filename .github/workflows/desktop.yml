@@ -87,16 +87,32 @@ jobs:
   check-windows:
     name: desktop-check-windows
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    env:
+      VCPKG_DEFAULT_TRIPLET: x64-windows-release
+      VCPKGRS_TRIPLET: x64-windows-release
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite
     defaults:
       run:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v7
+      - name: Compute vcpkg cache key
+        id: vcpkg_cache
+        shell: pwsh
+        run: |
+          $version = (& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" version) -join "`n"
+          $bytes = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($version))
+          $hash = [BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant()
+          "key=$hash" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache@v4
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ steps.vcpkg_cache.outputs.key }}-${{ hashFiles('desktop/Cargo.lock', '.github/workflows/desktop.yml') }}
       - name: Install FFmpeg
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install ffmpeg:x64-windows
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install ffmpeg:x64-windows-release --clean-after-build
           Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT"
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
