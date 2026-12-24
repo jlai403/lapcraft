@@ -25,7 +25,7 @@ concurrency:
 jobs:
   package-macos:
     name: desktop-package-macos
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -33,21 +33,25 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Check Apple Silicon runner
-        run: test "$(uname -m)" = "arm64"
+      - name: Check Intel runner
+        run: test "$(uname -m)" = "x86_64"
       - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
       - name: Build release app
         working-directory: desktop
-        run: cargo build --release -p lapcraft
+        run: cargo build --release --target aarch64-apple-darwin -p lapcraft
+      - name: Check app architecture
+        run: lipo -archs desktop/target/aarch64-apple-darwin/release/lapcraft | grep -qx arm64
       - name: Package preview DMG
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/crates/lapcraft/Cargo.toml | head -1)
           build=$(git rev-list --count HEAD)
           ./desktop/scripts/package-macos.sh \
-            desktop/target/release/lapcraft \
+            desktop/target/aarch64-apple-darwin/release/lapcraft \
             "$version" \
             "$build" \
             desktop/dist \
