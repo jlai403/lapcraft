@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/lapcraft", "crates/lapcraft-conformance"]
+members = [
+  "crates/lapcraft",
+  "crates/lapcraft-conformance",
+  "crates/lapcraft-ui",
+]
 
 [workspace.package]
 edition = "2024"

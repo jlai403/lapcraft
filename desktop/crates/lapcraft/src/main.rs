@@ -1,3 +1,6 @@
 fn main() {
-    println!("lapcraft {}", env!("CARGO_PKG_VERSION"));
+    if let Err(error) = lapcraft_ui::run_shell() {
+        eprintln!("lapcraft failed: {error}");
+        std::process::exit(1);
+    }
 }
