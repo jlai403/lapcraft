@@ -24,6 +24,42 @@
       "area": "archive",
       "path": "archive/library-format2.zip",
       "sha256": "e42b2051f6fb6ea42dcbb43ec0611c41444ad10c3ad305fd804d88ad09251302"
+    },
+    {
+      "id": "hud/atlas",
+      "area": "hud",
+      "path": "hud/atlas-v2.bin",
+      "sha256": "099d4bb441f0db18768588c7dc350a8c4a967b27102e3cd473a5c88321e25237"
+    },
+    {
+      "id": "hud/frames",
+      "area": "hud",
+      "path": "hud/frames.json",
+      "sha256": "0b782c38c080c3eb2cd72484947ae3a5c92e40d6fe4a5ebf5a614d4fc6b354b2"
+    },
+    {
+      "id": "hud/conformance",
+      "area": "hud",
+      "path": "hud/conformance.json",
+      "sha256": "395dbb62abc4e2b186600da236900510a2d9cbf0609e8643d04b9215d6270bc2"
+    },
+    {
+      "id": "hud1080/frames",
+      "area": "hud",
+      "path": "hud1080/frames.json",
+      "sha256": "2e72062186bebca079dc3c4fb2aca0e74cbe45fc88247ec68c60697ed9916c18"
+    },
+    {
+      "id": "replay/clip-rules",
+      "area": "replay",
+      "path": "replay/clip-rules.json",
+      "sha256": "e99a32882e3f09fa0bbe9c2c8aaeb5ca0e45bbd7aa6b831808a7dcf04bf46751"
+    },
+    {
+      "id": "replay/hud-sync",
+      "area": "replay",
+      "path": "replay/hud-sync.json",
+      "sha256": "8a25de5296958964fd9ebcbd940ff14c8728232e4fded4d0aadd5f8150d26cd4"
     }
   ]
 }

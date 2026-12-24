@@ -1,0 +1,749 @@
+{
+    "implied_start": [
+        {
+            "clip_ms": 30000,
+            "timer_ms": 10000,
+            "lap_time_ms": 90000,
+            "span_ms": 91000,
+            "expected": 19889
+        },
+        {
+            "clip_ms": 50000,
+            "timer_ms": 0,
+            "lap_time_ms": 95842,
+            "span_ms": 95931,
+            "expected": 50000
+        }
+    ],
+    "keyframe_probes": [
+        {
+            "positions": [
+                10100,
+                33400,
+                52900,
+                88800
+            ],
+            "keyframes": [
+                0,
+                2000,
+                4000,
+                6000,
+                8000,
+                10000,
+                12000,
+                14000,
+                16000,
+                18000,
+                20000,
+                22000,
+                24000,
+                26000,
+                28000,
+                30000,
+                32000,
+                34000,
+                36000,
+                38000,
+                40000,
+                42000,
+                44000,
+                46000,
+                48000,
+                50000,
+                52000,
+                54000,
+                56000,
+                58000,
+                60000,
+                62000,
+                64000,
+                66000,
+                68000,
+                70000,
+                72000,
+                74000,
+                76000,
+                78000,
+                80000,
+                82000,
+                84000,
+                86000,
+                88000,
+                90000,
+                92000,
+                94000,
+                96000,
+                98000,
+                100000,
+                102000,
+                104000,
+                106000,
+                108000,
+                110000,
+                112000,
+                114000,
+                116000,
+                118000,
+                120000
+            ],
+            "lap_start_ms": 10000,
+            "lap_end_ms": 110000,
+            "min_probes": 3,
+            "expected": [
+                10000,
+                34000,
+                52000,
+                88000
+            ]
+        },
+        {
+            "positions": [
+                50200,
+                30100,
+                10100,
+                10200
+            ],
+            "keyframes": [
+                0,
+                2000,
+                4000,
+                6000,
+                8000,
+                10000,
+                12000,
+                14000,
+                16000,
+                18000,
+                20000,
+                22000,
+                24000,
+                26000,
+                28000,
+                30000,
+                32000,
+                34000,
+                36000,
+                38000,
+                40000,
+                42000,
+                44000,
+                46000,
+                48000,
+                50000,
+                52000,
+                54000,
+                56000,
+                58000,
+                60000,
+                62000,
+                64000,
+                66000,
+                68000,
+                70000,
+                72000,
+                74000,
+                76000,
+                78000,
+                80000,
+                82000,
+                84000,
+                86000,
+                88000,
+                90000,
+                92000,
+                94000,
+                96000,
+                98000,
+                100000,
+                102000,
+                104000,
+                106000,
+                108000,
+                110000,
+                112000,
+                114000,
+                116000,
+                118000,
+                120000
+            ],
+            "lap_start_ms": 10000,
+            "lap_end_ms": 110000,
+            "min_probes": 3,
+            "expected": [
+                10000,
+                30000,
+                50000
+            ]
+        },
+        {
+            "positions": [
+                10000,
+                20000,
+                30000
+            ],
+            "keyframes": [
+                0,
+                2000,
+                4000,
+                6000,
+                8000,
+                10000,
+                12000,
+                14000,
+                16000,
+                18000,
+                20000,
+                22000,
+                24000,
+                26000,
+                28000,
+                30000,
+                32000,
+                34000,
+                36000,
+                38000,
+                40000,
+                42000,
+                44000,
+                46000,
+                48000,
+                50000,
+                52000,
+                54000,
+                56000,
+                58000,
+                60000,
+                62000,
+                64000,
+                66000,
+                68000,
+                70000,
+                72000,
+                74000,
+                76000,
+                78000,
+                80000,
+                82000,
+                84000,
+                86000,
+                88000,
+                90000,
+                92000,
+                94000,
+                96000,
+                98000,
+                100000,
+                102000,
+                104000,
+                106000,
+                108000,
+                110000,
+                112000,
+                114000,
+                116000,
+                118000,
+                120000
+            ],
+            "lap_start_ms": 10000,
+            "lap_end_ms": 110000,
+            "min_probes": 3,
+            "expected": [
+                10000,
+                20000,
+                30000
+            ]
+        },
+        {
+            "positions": [
+                10000,
+                20000,
+                30000
+            ],
+            "keyframes": [
+                0,
+                2000,
+                4000,
+                120000
+            ],
+            "lap_start_ms": 10000,
+            "lap_end_ms": 110000,
+            "min_probes": 3,
+            "expected": []
+        }
+    ],
+    "fit": [
+        {
+            "reads": [
+                {
+                    "clip_ms": 24784,
+                    "timer_ms": 23961,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 36775,
+                    "timer_ms": 35941,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 48767,
+                    "timer_ms": 47921,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 60758,
+                    "timer_ms": 59901,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 72749,
+                    "timer_ms": 71881,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 95842,
+            "span_ms": 95931,
+            "frame_ms": 16.666666666666668,
+            "expected": {
+                "start_ms": 800,
+                "slope": 0.9990576499212384,
+                "rms_residual_ms": 0.24471814661798172
+            }
+        },
+        {
+            "reads": [
+                {
+                    "clip_ms": 24855,
+                    "timer_ms": 24049,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 36882,
+                    "timer_ms": 36033,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 48909,
+                    "timer_ms": 48082,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 60935,
+                    "timer_ms": 60066,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 72962,
+                    "timer_ms": 72114,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 96131,
+            "span_ms": 96215,
+            "frame_ms": 16.666666666666668,
+            "expected": {
+                "start_ms": 798,
+                "slope": 0.9991352616722893,
+                "rms_residual_ms": 15.679354087500522
+            }
+        },
+        {
+            "reads": [
+                {
+                    "clip_ms": 1000,
+                    "timer_ms": 500,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 2000,
+                    "timer_ms": 1500,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 95842,
+            "span_ms": 95931,
+            "frame_ms": 16.666666666666668,
+            "expected": null
+        },
+        {
+            "reads": [
+                {
+                    "clip_ms": 10000,
+                    "timer_ms": 5000,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 20000,
+                    "timer_ms": 10000,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 30000,
+                    "timer_ms": 15000,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 90000,
+            "span_ms": 90000,
+            "frame_ms": 16.666666666666668,
+            "expected": null
+        }
+    ],
+    "vote": [
+        {
+            "reads": [
+                {
+                    "clip_ms": 22865,
+                    "timer_ms": 22445,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 39173,
+                    "timer_ms": 38328,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 45889,
+                    "timer_ms": 45054,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 67953,
+                    "timer_ms": 67082,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 69871,
+                    "timer_ms": 69014,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 74668,
+                    "timer_ms": 73893,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 95842,
+            "span_ms": 95931,
+            "tolerance_ms": 40.0,
+            "step_ms": 5.0,
+            "start_min_ms": -1000.0,
+            "start_max_ms": null,
+            "min_margin": null,
+            "drop_stalled": true,
+            "expected": {
+                "start_ms": 801,
+                "inliers": 4,
+                "total": 6,
+                "rms_ms": 8.006866964074206,
+                "slope": 0.9990722498462437
+            }
+        },
+        {
+            "reads": [
+                {
+                    "clip_ms": 29580,
+                    "timer_ms": 28752,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 48767,
+                    "timer_ms": 47921,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 67953,
+                    "timer_ms": 67090,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 87139,
+                    "timer_ms": 86258,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 29580,
+                    "timer_ms": 26752,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 48767,
+                    "timer_ms": 45921,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 67953,
+                    "timer_ms": 65090,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 87139,
+                    "timer_ms": 84258,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 39173,
+                    "timer_ms": 36336,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 58360,
+                    "timer_ms": 55506,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 95842,
+            "span_ms": 95931,
+            "tolerance_ms": 40.0,
+            "step_ms": 5.0,
+            "start_min_ms": -1000.0,
+            "start_max_ms": null,
+            "min_margin": null,
+            "drop_stalled": true,
+            "expected": {
+                "start_ms": 2803,
+                "inliers": 6,
+                "total": 10,
+                "rms_ms": 0.3498389263621294,
+                "slope": 0.9990722498462437
+            }
+        },
+        {
+            "reads": [
+                {
+                    "clip_ms": 29580,
+                    "timer_ms": 28752,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 48767,
+                    "timer_ms": 47921,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 67953,
+                    "timer_ms": 67090,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 87139,
+                    "timer_ms": 86258,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 29580,
+                    "timer_ms": 26752,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 48767,
+                    "timer_ms": 45921,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 67953,
+                    "timer_ms": 65090,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 87139,
+                    "timer_ms": 84258,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 39173,
+                    "timer_ms": 36336,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 58360,
+                    "timer_ms": 55506,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 95842,
+            "span_ms": 95931,
+            "tolerance_ms": 40.0,
+            "step_ms": 5.0,
+            "start_min_ms": -1000.0,
+            "start_max_ms": 1200.0,
+            "min_margin": null,
+            "drop_stalled": true,
+            "expected": {
+                "start_ms": 801,
+                "inliers": 4,
+                "total": 4,
+                "rms_ms": 0.31622788509832106,
+                "slope": 0.9990722498462437
+            }
+        },
+        {
+            "reads": [
+                {
+                    "clip_ms": 2000,
+                    "timer_ms": 0,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 8000,
+                    "timer_ms": 5065,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 12000,
+                    "timer_ms": 9062,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 18000,
+                    "timer_ms": 15056,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 22000,
+                    "timer_ms": 19052,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 26000,
+                    "timer_ms": 23049,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 32000,
+                    "timer_ms": 29043,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 36000,
+                    "timer_ms": 33039,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 42000,
+                    "timer_ms": 39034,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 46000,
+                    "timer_ms": 43030,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 50000,
+                    "timer_ms": 47026,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 56000,
+                    "timer_ms": 53021,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 60000,
+                    "timer_ms": 57017,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 62000,
+                    "timer_ms": 59015,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 95842,
+            "span_ms": 95931,
+            "tolerance_ms": 40.0,
+            "step_ms": 5.0,
+            "start_min_ms": -1000.0,
+            "start_max_ms": 3000.0,
+            "min_margin": null,
+            "drop_stalled": true,
+            "expected": {
+                "start_ms": 2930,
+                "inliers": 13,
+                "total": 14,
+                "rms_ms": 0.2609438448919072,
+                "slope": 0.9990722498462437
+            }
+        },
+        {
+            "reads": [
+                {
+                    "clip_ms": 1000,
+                    "timer_ms": 500,
+                    "margin": 0.0,
+                    "score": 0.0
+                },
+                {
+                    "clip_ms": 2000,
+                    "timer_ms": 1500,
+                    "margin": 0.0,
+                    "score": 0.0
+                }
+            ],
+            "lap_time_ms": 95842,
+            "span_ms": 95931,
+            "tolerance_ms": 40.0,
+            "step_ms": 5.0,
+            "start_min_ms": -1000.0,
+            "start_max_ms": null,
+            "min_margin": null,
+            "drop_stalled": true,
+            "expected": null
+        }
+    ]
+}

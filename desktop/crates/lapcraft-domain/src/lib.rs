@@ -1,4 +1,6 @@
 pub mod capture;
+pub mod clip;
+pub mod hud;
 pub mod lap;
 pub mod model;
 pub mod network;

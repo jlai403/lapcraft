@@ -10,3 +10,4 @@ serde = { version = "1", features = ["derive"] }
 [dev-dependencies]
 lapcraft-conformance = { path = "../lapcraft-conformance" }
 serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
