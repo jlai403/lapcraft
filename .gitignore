@@ -37,3 +37,6 @@ web/blob-report/
 # api web assets
 api/assets/*
 !api/assets/.gitkeep
+
+/desktop/target/
+/desktop/.test-corpus/
