@@ -22,6 +22,10 @@ pub enum LapError {
     InvalidTelemetry(String),
     #[error("missing lap record")]
     MissingRecord,
+    #[error("missing replay source")]
+    MissingSource,
+    #[error("empty clip file")]
+    EmptyClip,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -201,6 +205,104 @@ impl LapStore {
         self.update(id, |record| record.track_label = label)
     }
 
+    pub fn copy_source(&self, id: &str, source: &Path) -> Result<PathBuf, LapError> {
+        let dir = self.lap_dir(id)?;
+        if !self.has_lap(id) {
+            return Err(LapError::MissingRecord);
+        }
+        if !source.is_file() {
+            return Err(LapError::MissingSource);
+        }
+        if fs::metadata(source).map_or(true, |meta| meta.len() == 0) {
+            return Err(LapError::EmptyClip);
+        }
+        fs::create_dir_all(&dir)?;
+        let destination = dir.join("source.mp4");
+        let temp = dir.join("source.mp4.tmp");
+        let _ = fs::remove_file(&temp);
+        if let Err(error) = copy_file(source, &temp) {
+            let _ = fs::remove_file(&temp);
+            return Err(error.into());
+        }
+        replace_file(&temp, &destination)?;
+        delete_scrub_artifacts(&dir);
+        Ok(destination)
+    }
+
+    pub fn discard_source(&self, id: &str) -> Result<bool, LapError> {
+        let dir = self.lap_dir(id)?;
+        let existed = dir.join("source.mp4").is_file();
+        let _ = fs::remove_file(dir.join("source.mp4"));
+        delete_scrub_artifacts(&dir);
+        Ok(existed)
+    }
+
+    pub fn attach_trimmed_clip(
+        &self,
+        id: &str,
+        trimmed: &Path,
+        lead_in_ms: i32,
+    ) -> Result<Option<LapRecord>, LapError> {
+        let dir = self.lap_dir(id)?;
+        let Some(record) = self.load(id) else {
+            return Ok(None);
+        };
+        if !trimmed.is_file() {
+            return Err(LapError::MissingSource);
+        }
+        if fs::metadata(trimmed).map_or(true, |meta| meta.len() == 0) {
+            return Err(LapError::EmptyClip);
+        }
+        fs::create_dir_all(&dir)?;
+        let stage = dir.join("replay.mp4.tmp");
+        if trimmed != stage {
+            let _ = fs::remove_file(&stage);
+            copy_file(trimmed, &stage)?;
+        }
+        let destination = dir.join("replay.mp4");
+        let backup = dir.join("replay.mp4.bak");
+        let _ = fs::remove_file(&backup);
+        let had_clip = destination.is_file();
+        if had_clip {
+            fs::rename(&destination, &backup)?;
+        }
+        if let Err(error) = fs::rename(&stage, &destination) {
+            if had_clip {
+                let _ = fs::rename(&backup, &destination);
+            }
+            return Err(error.into());
+        }
+        let updated = LapRecord {
+            lead_in_ms,
+            ..record
+        };
+        if let Err(error) = self.save(id, &updated) {
+            let _ = fs::remove_file(&destination);
+            if had_clip {
+                let _ = fs::rename(&backup, &destination);
+            }
+            return Err(error);
+        }
+        let _ = fs::remove_file(&backup);
+        let _ = fs::remove_file(dir.join("source.mp4"));
+        delete_scrub_artifacts(&dir);
+        Ok(Some(updated))
+    }
+
+    pub fn recover_replay_artifacts(&self, id: &str) -> Result<(), LapError> {
+        let dir = self.lap_dir(id)?;
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let destination = dir.join("replay.mp4");
+        let backup = dir.join("replay.mp4.bak");
+        if !destination.is_file() && backup.is_file() {
+            fs::rename(&backup, &destination)?;
+        }
+        delete_scrub_artifacts(&dir);
+        Ok(())
+    }
+
     pub fn attach_clip(&self, id: &str, lead_in_ms: i32) -> Result<Option<LapRecord>, LapError> {
         let Some(updated) = self.update(id, |record| record.lead_in_ms = lead_in_ms)? else {
             return Ok(None);
@@ -236,7 +338,10 @@ impl LapStore {
         let mut summaries: Vec<LapSummary> = self
             .list_ids()
             .into_iter()
-            .filter_map(|id| self.summary(&id))
+            .filter_map(|id| {
+                let _ = self.recover_replay_artifacts(&id);
+                self.summary(&id)
+            })
             .collect();
         summaries.sort_by(|left, right| {
             right
@@ -297,6 +402,24 @@ impl LapStore {
             schema_version: 3,
             ..record
         }))
+    }
+}
+
+fn copy_file(source: &Path, destination: &Path) -> io::Result<()> {
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::File::create(destination)?;
+    io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
+    Ok(())
+}
+
+fn replace_file(temp: &Path, destination: &Path) -> io::Result<()> {
+    match fs::rename(temp, destination) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let _ = fs::remove_file(destination);
+            fs::rename(temp, destination)
+        }
     }
 }
 

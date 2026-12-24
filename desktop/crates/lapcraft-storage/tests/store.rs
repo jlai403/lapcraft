@@ -344,3 +344,161 @@ fn android_library_archive_fixture_imports_with_metadata_and_clip() {
     assert_eq!(second.skipped, 1);
     assert_eq!(second.failed, 0);
 }
+
+#[test]
+fn copy_source_writes_pending_file_without_touching_replay() {
+    let root = temp_root("copy-source");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"old-clip").unwrap();
+    let incoming = root.join("incoming.mp4");
+    fs::write(&incoming, b"new-source").unwrap();
+
+    let destination = store.copy_source("lap-1", &incoming).unwrap();
+    assert_eq!(destination, dir.join("source.mp4"));
+    assert_eq!(fs::read(dir.join("source.mp4")).unwrap(), b"new-source");
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"old-clip");
+    assert!(!dir.join("source.mp4.tmp").exists());
+
+    let summary = store.summary("lap-1").unwrap();
+    assert!(summary.has_replay);
+    assert!(summary.replay_pending);
+    assert_eq!(summary.video_bytes, 8);
+    assert_eq!(summary.pending_bytes, 10);
+
+    fs::write(&incoming, b"replacement").unwrap();
+    store.copy_source("lap-1", &incoming).unwrap();
+    assert_eq!(fs::read(dir.join("source.mp4")).unwrap(), b"replacement");
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"old-clip");
+    assert!(!dir.join("source.mp4.tmp").exists());
+}
+
+#[test]
+fn copy_source_rejects_missing_empty_and_missing_lap() {
+    let root = temp_root("bad-source");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    assert!(matches!(
+        store.copy_source("lap-1", &root.join("missing.mp4")),
+        Err(lapcraft_storage::LapError::MissingSource)
+    ));
+    let empty = root.join("empty.mp4");
+    fs::write(&empty, b"").unwrap();
+    assert!(matches!(
+        store.copy_source("lap-1", &empty),
+        Err(lapcraft_storage::LapError::EmptyClip)
+    ));
+    assert!(!dir.join("source.mp4").exists());
+    assert!(matches!(
+        store.copy_source("missing-lap", &empty),
+        Err(lapcraft_storage::LapError::MissingRecord)
+    ));
+}
+
+#[test]
+fn discard_source_deletes_pending_file_and_temporaries() {
+    let root = temp_root("discard-source");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"clip").unwrap();
+    fs::write(dir.join("source.mp4"), b"pending").unwrap();
+    fs::write(dir.join("source.mp4.tmp"), b"temp").unwrap();
+    assert!(store.discard_source("lap-1").unwrap());
+    assert!(!dir.join("source.mp4").exists());
+    assert!(!dir.join("source.mp4.tmp").exists());
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"clip");
+    assert!(!store.discard_source("lap-1").unwrap());
+}
+
+#[test]
+fn attach_trimmed_clip_replaces_replay_and_clears_source() {
+    let root = temp_root("attach-trimmed");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"old-clip").unwrap();
+    fs::write(dir.join("replay.mp4.bak"), b"stale-backup").unwrap();
+    fs::write(dir.join("source.mp4"), b"source").unwrap();
+    fs::write(dir.join("source.mp4.tmp"), b"temp").unwrap();
+    let trimmed = root.join("trimmed.mp4");
+    fs::write(&trimmed, b"new-trimmed-clip").unwrap();
+
+    let updated = store
+        .attach_trimmed_clip("lap-1", &trimmed, 250)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.lead_in_ms, 250);
+    assert_eq!(store.load("lap-1").unwrap().lead_in_ms, 250);
+    assert_eq!(
+        fs::read(dir.join("replay.mp4")).unwrap(),
+        b"new-trimmed-clip"
+    );
+    assert!(!dir.join("replay.mp4.bak").exists());
+    assert!(!dir.join("replay.mp4.tmp").exists());
+    assert!(!dir.join("source.mp4").exists());
+    assert!(!dir.join("source.mp4.tmp").exists());
+    let summary = store.summary("lap-1").unwrap();
+    assert!(summary.has_replay);
+    assert!(!summary.replay_pending);
+    assert_eq!(summary.video_bytes, 16);
+}
+
+#[test]
+fn attach_trimmed_clip_keeps_old_replay_when_input_is_missing() {
+    let root = temp_root("attach-bad");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"old-clip").unwrap();
+    let error = store
+        .attach_trimmed_clip("lap-1", &root.join("missing.mp4"), 100)
+        .unwrap_err();
+    assert!(matches!(error, lapcraft_storage::LapError::MissingSource));
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"old-clip");
+    assert_eq!(store.load("lap-1").unwrap().lead_in_ms, 0);
+}
+
+#[test]
+fn attach_trimmed_clip_accepts_a_staged_output() {
+    let root = temp_root("attach-stage");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    let staged = dir.join("replay.mp4.tmp");
+    fs::write(&staged, b"staged-clip").unwrap();
+    store.attach_trimmed_clip("lap-1", &staged, 0).unwrap();
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"staged-clip");
+    assert!(!staged.exists());
+    assert!(matches!(
+        store.attach_trimmed_clip("missing-lap", &staged, 0),
+        Ok(None)
+    ));
+}
+
+#[test]
+fn recovery_restores_backup_and_cleans_scrub_artifacts() {
+    let root = temp_root("recover");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4.bak"), b"previous-clip").unwrap();
+    fs::write(dir.join("replay.mp4.tmp"), b"partial").unwrap();
+    fs::write(dir.join("replay.mp4.compact.mp4"), b"compact").unwrap();
+    fs::create_dir_all(dir.join("replay.preview")).unwrap();
+    fs::write(dir.join("replay.preview/frame.bin"), b"x").unwrap();
+    store.recover_replay_artifacts("lap-1").unwrap();
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"previous-clip");
+    assert!(!dir.join("replay.mp4.bak").exists());
+    assert!(!dir.join("replay.mp4.tmp").exists());
+    assert!(!dir.join("replay.mp4.compact.mp4").exists());
+    assert!(!dir.join("replay.preview").exists());
+
+    fs::write(dir.join("replay.mp4"), b"current-clip").unwrap();
+    fs::write(dir.join("replay.mp4.bak"), b"stale").unwrap();
+    store.recover_replay_artifacts("lap-1").unwrap();
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"current-clip");
+    assert!(!dir.join("replay.mp4.bak").exists());
+}
