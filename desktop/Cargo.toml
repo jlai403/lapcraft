@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "crates/lapcraft",
   "crates/lapcraft-conformance",
+  "crates/lapcraft-media",
   "crates/lapcraft-ui",
 ]
 

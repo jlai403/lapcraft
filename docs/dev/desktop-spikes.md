@@ -95,3 +95,125 @@ claiming the gate passed.
 Status: not run locally. The Windows job in
 `.github/workflows/desktop.yml` runs `cargo check --workspace --all-targets`.
 Windows does not launch the app in M0.
+
+## Task 5: FFmpeg decode and playback spike
+
+### What the spike contains
+
+`desktop/crates/lapcraft-media` owns FFmpeg and audio output. It exposes:
+
+- `probe(path) -> Result<ProbeResult, MediaError>` with duration, video codec,
+  width, height, pixel format, frame rate if reported, and optional audio
+  codec, sample rate and channels. Failures are typed: missing file, invalid
+  UTF-8 path, unsupported stream, or FFmpeg error.
+- `VideoDecoder` producing timestamped packed BGRA frames, exact frame seeking
+  by presentation timestamp, and `frame_before` for backward stepping.
+- `AudioDecoder` with FFmpeg resampling to stereo `f32` at the requested
+  output sample rate, timestamped chunks and exact seeking.
+- `AudioOutput` using `cpal`, with a bounded queue, underrun and drop counters,
+  buffer depth, drift estimate, and wait-or-drop correction against the primary
+  video timestamp clock.
+
+`desktop/crates/lapcraft-ui/examples/media_spike.rs` opens the GPUI shell with
+two views side by side and drives decode workers off the UI thread over bounded
+channels:
+
+- Space toggles primary playback.
+- Left and Right seek primary by one second. Seeks carry a generation; the
+  worker applies the latest pending target and superseded frame replies are
+  discarded.
+- Comma and Period pause and step primary one frame using real timestamps:
+  forward seeks past the current timestamp, backward uses `frame_before`.
+- R toggles reference playback.
+- Escape closes and prints the final summary.
+
+The primary view timestamp is the clock. The audio output is reset and resynced
+to it on play, pause, seek, step and loop. Both streams loop at the end so a
+short clip can run for the full `--seconds` measurement. Every second and on
+exit the spike prints frames presented, dropped or late frames, decode
+p50/p95, image-upload construction p50/p95, seek request-to-frame latency,
+audio underruns, audio dropped frames, buffer depth and estimated drift.
+
+The media ADR (`docs/adr/0013-desktop-media-stack.md`) records the binding,
+FFmpeg version, license implications and bundled distribution method.
+
+### Committed media fixtures
+
+Two small synthetic fixtures generated with FFmpeg and safe to commit:
+
+- `desktop/crates/lapcraft-media/tests/fixtures/color_bars_320x180_30fps.mp4`:
+  2 seconds, 320x180, 30 fps H.264 yuv420p, stereo 48 kHz AAC, 122 KB.
+- `desktop/crates/lapcraft-media/tests/fixtures/tone_only.m4a`: 0.5 seconds,
+  stereo 48 kHz AAC with no video stream, 4 KB.
+
+They prove probing, typed missing and unsupported-stream errors, sequential
+frame timestamps, exact seek and backward frame step, audio resample to 48 kHz
+and 24 kHz, audio seek, non-ASCII paths with spaces, and the no-device audio
+error path. They do not replace the 1080p acceptance corpus.
+
+### Automated verification on the virtualized Debian host
+
+Date: 2026-12-23.
+
+Host: virtualized Debian 13 with no owner hardware, no display server, no
+audio device and no macOS host. Installed build packages: FFmpeg 7.1.6
+development libraries (`libavcodec-dev`, `libavformat-dev`, `libavutil-dev`,
+`libswresample-dev`, `libswscale-dev`), `libasound2-dev`, `clang`,
+`libclang-dev` and `pkg-config`.
+
+- `cargo test -p lapcraft-media`: passed, 5 unit tests and 9 integration tests.
+  The corpus test printed
+  `acceptance corpus missing: /root/development/lapcraft/desktop/crates/lapcraft-media/../../.test-corpus/seed-laps-1080p`
+  and returned; no acceptance clip is present.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`:
+  passed.
+- `cargo fmt --all --check`: passed.
+- Headless smoke run with the 2 second synthetic fixture for both streams:
+  `target/debug/examples/media_spike --primary .../color_bars_320x180_30fps.mp4 --reference .../color_bars_320x180_30fps.mp4 --seconds 3`.
+  Both streams presented 89 frames over 3 seconds, including the loop at 2
+  seconds, with 0 dropped or late frames, decode p50 0.14 ms and p95 0.27 ms,
+  image construction p50 and p95 0.00 ms, and loop seek p95 4.28 ms. Audio
+  reported `audio output unavailable` with a typed no-device error and the
+  window continued at 30 fps per stream. This is a channel, timing and loop
+  smoke on a 320x180 fixture, not a 1080p60 performance result.
+
+The ALSA library prints its own missing-card diagnostics while probing with no
+audio device. CI installs the same Linux packages plus FFmpeg and LLVM for
+macOS through Homebrew and FFmpeg through vcpkg on Windows; those CI jobs have
+not run from this host. Console CI uses only the committed fixtures; the
+acceptance corpus test skips with its explicit message when the corpus is
+absent.
+
+### Manual 1080p60 two-stream pass: awaiting Task 4 and owner hardware
+
+Status: not run. Requires the public-safe 1080p seed clips from Task 4 and both
+reference machines (Apple Silicon M5 Pro, 24 GB; T2 Intel Mac, 16 GB Omarchy
+with the AMD GPU disabled). Do not claim this pass from the synthetic fixture.
+
+Run on each machine:
+
+```sh
+cd desktop
+cargo run --release -p lapcraft-ui --example media_spike -- \
+  --primary ../.test-corpus/seed-laps-1080p/<clip-a> \
+  --reference ../.test-corpus/seed-laps-1080p/<clip-a> \
+  --seconds 60
+```
+
+While it plays, press Space to pause, Left/Right ten times in quick succession,
+Comma and Period to step, Space to resume, and R to pause and resume reference.
+Record the machine, date, display server and compositor, GPU details, clip
+identity and the one-second and final summaries in `docs/dev/desktop-spikes.md`.
+Pass condition: both views stay real time over the run, rapid seeks leave only
+the latest target pending, and primary audio stays continuous and audibly
+aligned. If software decode misses on the T2 machine, test hardware decode and
+record whether it fixes timing without changing behavior. This pass is a
+blocking M0 gate item and is currently open.
+
+### Manual encode baseline: awaiting Task 4 and owner hardware
+
+Status: not run. Requires a representative 1080p corpus clip on both reference
+machines. Measure wall time from the chosen FFmpeg path to the default desktop
+replay preset: 1080p HEVC at about 5 Mbps, 0.1 second keyframes, stereo AAC.
+Record wall time and whether hardware acceleration was used. This is a
+baseline measurement, not a preset change, and is currently open.
