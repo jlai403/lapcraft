@@ -1,3 +1,7 @@
+use lapcraft_formats::{
+    ReplayAudio, ReplayCodec, ReplayKeyframes, ReplayPreset, ReplayProfile, ReplayResolution,
+    replay_profile,
+};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -16,6 +20,11 @@ pub struct Settings {
     pub current_tcs: Option<i32>,
     pub current_brake_balance: Option<i32>,
     pub developer_tools: bool,
+    pub replay_preset: ReplayPreset,
+    pub replay_keyframes: ReplayKeyframes,
+    pub replay_audio: ReplayAudio,
+    pub replay_resolution: ReplayResolution,
+    pub replay_codec: ReplayCodec,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +49,11 @@ impl Default for Settings {
             current_tcs: None,
             current_brake_balance: None,
             developer_tools: false,
+            replay_preset: ReplayPreset::Balanced,
+            replay_keyframes: ReplayKeyframes::Frame,
+            replay_audio: ReplayAudio::Stereo,
+            replay_resolution: ReplayResolution::FullHd,
+            replay_codec: ReplayCodec::Hevc,
         }
     }
 }
@@ -63,6 +77,16 @@ impl Settings {
         self.chart_window_seconds = self.chart_window_seconds.clamp(2, 10);
         self.version = 1;
         self
+    }
+
+    pub fn replay_profile(&self) -> ReplayProfile {
+        replay_profile(
+            self.replay_preset,
+            self.replay_keyframes,
+            self.replay_audio,
+            self.replay_resolution,
+            self.replay_codec,
+        )
     }
 
     pub fn set_ps5_ip(&mut self, raw: &str) -> bool {

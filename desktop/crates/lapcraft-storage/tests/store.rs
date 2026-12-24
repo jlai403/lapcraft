@@ -278,10 +278,29 @@ fn settings_round_trip_with_safe_defaults() {
     assert!(settings.set_ps5_ip(" 192.168.1.50 "));
     assert_eq!(settings.ps5_ip, "192.168.1.50");
     settings.chart_window_seconds = 50;
+    settings.replay_preset = lapcraft_formats::ReplayPreset::Compact;
+    settings.replay_keyframes = lapcraft_formats::ReplayKeyframes::Sparse;
+    settings.replay_audio = lapcraft_formats::ReplayAudio::Mono;
+    settings.replay_resolution = lapcraft_formats::ReplayResolution::Hd;
+    settings.replay_codec = lapcraft_formats::ReplayCodec::H264;
     settings.save(&path).unwrap();
     let loaded = Settings::load(&path);
     assert_eq!(loaded.ps5_ip, "192.168.1.50");
     assert_eq!(loaded.chart_window_seconds, 10);
+    assert_eq!(
+        loaded.replay_preset,
+        lapcraft_formats::ReplayPreset::Compact
+    );
+    assert_eq!(
+        loaded.replay_keyframes,
+        lapcraft_formats::ReplayKeyframes::Sparse
+    );
+    assert_eq!(loaded.replay_audio, lapcraft_formats::ReplayAudio::Mono);
+    assert_eq!(
+        loaded.replay_resolution,
+        lapcraft_formats::ReplayResolution::Hd
+    );
+    assert_eq!(loaded.replay_codec, lapcraft_formats::ReplayCodec::H264);
     fs::write(&path, b"corrupt").unwrap();
     assert_eq!(Settings::load(&path), Settings::default());
 }
