@@ -1,0 +1,71 @@
+name: Desktop package
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'docs/branding/launcher-icon-master.jpg'
+      - '.github/workflows/desktop-package.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'desktop/**'
+      - 'docs/branding/launcher-icon-master.jpg'
+      - '.github/workflows/desktop-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-macos:
+    name: desktop-package-macos
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check Apple Silicon runner
+        run: test "$(uname -m)" = "arm64"
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Build release app
+        working-directory: desktop
+        run: cargo build --release -p lapcraft
+      - name: Package preview DMG
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/crates/lapcraft/Cargo.toml | head -1)
+          build=$(git rev-list --count HEAD)
+          ./desktop/scripts/package-macos.sh \
+            desktop/target/release/lapcraft \
+            "$version" \
+            "$build" \
+            desktop/dist \
+            docs/branding/launcher-icon-master.jpg
+      - name: Upload preview DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: LapCraft-Preview-unsigned-dmg
+          path: desktop/dist/LapCraft-Preview-unsigned.dmg
+          if-no-files-found: error
+          retention-days: 14
+      - name: Write download instructions
+        run: |
+          {
+            echo "### LapCraft Preview DMG"
+            echo
+            echo "Download the artifact named LapCraft-Preview-unsigned-dmg from this run."
+            echo
+            echo "Extract the zip, open the DMG, and drag LapCraft Preview to Applications."
+            echo "This build is ad-hoc signed and not notarized. On first launch, allow it in System Settings > Privacy & Security, then open it again."
+          } >> "$GITHUB_STEP_SUMMARY"
