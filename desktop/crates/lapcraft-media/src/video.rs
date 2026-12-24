@@ -42,6 +42,14 @@ unsafe impl Send for VideoDecoder {}
 
 impl VideoDecoder {
     pub fn open(path: &Path) -> Result<Self, MediaError> {
+        Self::open_with_limits(path, None, None)
+    }
+
+    pub fn open_with_limits(
+        path: &Path,
+        max_width: Option<u32>,
+        max_height: Option<u32>,
+    ) -> Result<Self, MediaError> {
         ensure_ffmpeg_initialized()?;
         let input = open_input(path)?;
         let stream = input
@@ -61,13 +69,24 @@ impl VideoDecoder {
             .decoder()
             .video()
             .map_err(|error| MediaError::Ffmpeg(format!("video decoder: {error}")))?;
+        let source_width = decoder.width();
+        let source_height = decoder.height();
+        let scale = [
+            max_width.map(|limit| f64::from(limit) / f64::from(source_width)),
+            max_height.map(|limit| f64::from(limit) / f64::from(source_height)),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(1.0f64, f64::min);
+        let output_width = ((f64::from(source_width) * scale).round() as u32).max(1);
+        let output_height = ((f64::from(source_height) * scale).round() as u32).max(1);
         let scaler = ScalingContext::get(
             decoder.format(),
-            decoder.width(),
-            decoder.height(),
+            source_width,
+            source_height,
             Pixel::RGBA,
-            decoder.width(),
-            decoder.height(),
+            output_width,
+            output_height,
             Flags::BILINEAR,
         )
         .map_err(|error| MediaError::Ffmpeg(format!("video scaler: {error}")))?;

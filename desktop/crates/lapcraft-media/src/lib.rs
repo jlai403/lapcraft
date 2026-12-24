@@ -1,7 +1,11 @@
 use ffmpeg_next as ffmpeg;
 
 mod audio;
+mod frame;
 mod probe;
+mod timeline;
+mod transcode;
+mod trim;
 mod video;
 
 use std::fmt;
@@ -10,7 +14,14 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 pub use audio::{AudioChunk, AudioDecoder, AudioOutput, AudioOutputStats};
+pub use frame::{
+    FrameImage, HUD_READ_MAX_HEIGHT, HUD_READ_MAX_WIDTH, extract_frame_at, extract_hud_frame,
+    frame_rgba, frame_scales,
+};
 pub use probe::{AudioInfo, ProbeResult, VideoInfo, probe};
+pub use timeline::{ClipProbe, frame_times_us, keyframe_times_ms, probe_clip};
+pub use transcode::{AudioMode, TranscodeProfile, VideoCodec, transcode};
+pub use trim::{TrimOutput, TrimWindow, trim_remux};
 pub use video::{PixelLayout, VideoDecoder, VideoFrame};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +31,9 @@ pub enum MediaError {
     UnsupportedStream(String),
     Ffmpeg(String),
     Audio(String),
+    NoKeyframe,
+    Cancelled,
+    UnsupportedCodec(String),
 }
 
 impl fmt::Display for MediaError {
@@ -30,6 +44,9 @@ impl fmt::Display for MediaError {
             Self::UnsupportedStream(message) => write!(f, "unsupported stream: {message}"),
             Self::Ffmpeg(message) => write!(f, "ffmpeg error: {message}"),
             Self::Audio(message) => write!(f, "audio error: {message}"),
+            Self::NoKeyframe => write!(f, "no usable keyframe in the trim range"),
+            Self::Cancelled => write!(f, "media job cancelled"),
+            Self::UnsupportedCodec(name) => write!(f, "unsupported codec: {name}"),
         }
     }
 }
