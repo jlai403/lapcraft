@@ -8,6 +8,7 @@ members = [
   "crates/lapcraft-formats",
   "crates/lapcraft-media",
   "crates/lapcraft-playback",
+  "crates/lapcraft-platform",
   "crates/lapcraft-storage",
   "crates/lapcraft-ui",
 ]

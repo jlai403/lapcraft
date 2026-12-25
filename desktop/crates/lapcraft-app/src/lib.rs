@@ -4,6 +4,7 @@ mod library;
 mod player;
 mod reencode;
 mod replay;
+pub mod secrets;
 
 pub use capture::{
     CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState, capture_save_lap, start_capture,
