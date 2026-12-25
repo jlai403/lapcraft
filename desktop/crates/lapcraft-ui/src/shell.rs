@@ -319,6 +319,16 @@ fn store_pending_notice(slot: &Mutex<Option<PendingNotice>>, notice: PendingNoti
     *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(notice);
 }
 
+fn take_pending_files(slot: &Mutex<Vec<PathBuf>>) -> Vec<PathBuf> {
+    std::mem::take(&mut *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+fn store_pending_files(slot: &Mutex<Vec<PathBuf>>, paths: Vec<PathBuf>) {
+    slot.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .extend(paths);
+}
+
 pub(crate) struct Shell {
     services: Arc<AppServices>,
     instance: Option<Box<dyn InstanceSource>>,
@@ -327,6 +337,7 @@ pub(crate) struct Shell {
     last_status: Option<MenuState>,
     pending_notice: Arc<Mutex<Option<PendingNotice>>>,
     pending_warning: Arc<Mutex<Option<QuitWarningKind>>>,
+    pending_files: Arc<Mutex<Vec<PathBuf>>>,
     settings: Arc<Mutex<SettingsCache>>,
 }
 
@@ -362,6 +373,7 @@ impl Shell {
             last_status: None,
             pending_notice,
             pending_warning: Arc::new(Mutex::new(None)),
+            pending_files: Arc::new(Mutex::new(Vec::new())),
             settings,
         }
     }
@@ -376,6 +388,7 @@ impl Shell {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
+        let pending_files = take_pending_files(&self.pending_files);
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         let task = cx.open_window(
             WindowOptions {
@@ -409,9 +422,14 @@ impl Shell {
             if let Ok(handle) = task.await {
                 let _ = handle.update(cx, |app, window, cx| {
                     window.activate_window();
-                    let has_updates = pending_notice.is_some() || pending_warning.is_some();
+                    let has_updates = pending_notice.is_some()
+                        || pending_warning.is_some()
+                        || !pending_files.is_empty();
                     if let Some((text, kind)) = pending_notice {
                         app.set_notice(text, kind);
+                    }
+                    if !pending_files.is_empty() {
+                        app.open_paths(&pending_files, window, cx);
                     }
                     if let Some(kind) = pending_warning {
                         app.open_quit_warning(kind, window, cx);
@@ -461,7 +479,7 @@ impl Shell {
         match command {
             ShellCommand::OpenWindow => self.open_window(cx),
             ShellCommand::FocusWindow => self.focus_or_open(cx),
-            ShellCommand::OpenFiles(_paths) => self.focus_or_open(cx),
+            ShellCommand::OpenFiles(paths) => self.open_files(paths, cx),
             ShellCommand::QuitRequested => self.request_quit(cx),
             ShellCommand::CloseRequested => self.request_close(cx),
             ShellCommand::Connect => self.connect(cx),
@@ -469,6 +487,28 @@ impl Shell {
             ShellCommand::CaptureLap => self.capture_lap(cx),
             ShellCommand::CancelCapture => self.cancel_capture(cx),
         }
+    }
+
+    fn open_files(&mut self, paths: Vec<PathBuf>, cx: &mut App) {
+        if paths.is_empty() {
+            self.focus_or_open(cx);
+            return;
+        }
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |app, window, cx| {
+                app.open_paths(&paths, window, cx);
+                window.activate_window();
+            });
+            cx.activate(true);
+            return;
+        }
+        store_pending_files(&self.pending_files, paths);
+        self.open_window(cx);
     }
 
     fn request_quit(&mut self, cx: &mut App) {

@@ -17,13 +17,14 @@ use gpui::{
 use lapcraft_app::secrets::MemorySecretStore;
 use lapcraft_app::secrets::{GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
-    CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, GridStatsClient,
-    HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort, PS5_ADDRESS_NOTICE,
-    PlaybackClock, ProfileError, ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle,
-    UreqTransport, auto_tag_lap, capture_config_from_settings, event_suggestions,
-    fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
-    merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
-    speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode, stats_at,
+    CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, FileRoute,
+    GridStatsClient, HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort,
+    PS5_ADDRESS_NOTICE, PlaybackClock, ProfileError, ReencodeEvent, ReencodeHandle, RefreshResult,
+    ReplayHandle, UreqTransport, auto_tag_lap, capture_config_from_settings, classify_path,
+    classify_urls, event_suggestions, fastest_per_track, format_lap_time, interpolate_sample,
+    lap_events, lap_stats_line, merge_imported_profiles, refresh_events, refresh_profiles,
+    repair_daily_tags, sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture,
+    start_reencode, stats_at,
 };
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
@@ -2276,6 +2277,61 @@ impl AppState {
             Overlay::EditLap => {}
         }
         cx.notify();
+    }
+
+    pub(crate) fn open_paths(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for path in paths {
+            changed = true;
+            match classify_path(path) {
+                FileRoute::Archive(path) => {
+                    self.open_overlay(Overlay::ImportArchive, window, cx);
+                    let text = path.to_string_lossy().into_owned();
+                    self.import_field
+                        .update(cx, |field, cx| field.set_text(&text, window, cx));
+                }
+                FileRoute::ReplayVideo(path) => {
+                    if let Some(lap_id) = self.replay_target_lap(cx) {
+                        self.start_replay_import_with_screen(&lap_id, path, cx);
+                    } else {
+                        self.set_notice(
+                            "Select a lap before importing a replay clip",
+                            NoticeKind::Error,
+                        );
+                    }
+                }
+                FileRoute::Unsupported(path) => {
+                    self.set_notice(
+                        format!("Cannot open {}: unsupported file type", path.display()),
+                        NoticeKind::Error,
+                    );
+                }
+                FileRoute::Missing(path) => {
+                    self.set_notice(
+                        format!("Cannot open {}: file not found", path.display()),
+                        NoticeKind::Error,
+                    );
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn handle_dropped_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = paths.paths().to_vec();
+        self.open_paths(&paths, window, cx);
     }
 
     pub(crate) fn open_quit_warning(
@@ -11089,35 +11145,72 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
         }
     };
     let bridge = InstanceBridge::bind(instance_bridge_path(&paths)).ok();
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::Default)
-        .run(move |cx: &mut App| {
-            let services = Arc::new(AppServices::system(paths, secrets));
-            let fonts: Vec<Cow<'static, [u8]>> = vec![
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_medium.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_semibold.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_bold.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_black.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_regular.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_semibold.ttf")),
-            ];
-            if let Err(error) = cx.text_system().add_fonts(fonts) {
-                eprintln!("font load failed: {error}");
-            }
-            bind_keys(cx);
-            register_app_quit(cx, &services);
-            register_system_menu(cx, &services);
-            let shell = Shell::new(
-                services.clone(),
-                bridge.map(|bridge| Box::new(bridge) as Box<dyn InstanceSource>),
-                ShellOs::current(),
-                Some(lock),
-            );
-            shell.open_window(cx);
-            shell.spawn_command_loop(cx).detach();
-            cx.activate(true);
-        });
+    let queued_open_paths = Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+    let open_url_commands = Arc::new(std::sync::Mutex::new(None::<Sender<ShellCommand>>));
+    let callback_paths = queued_open_paths.clone();
+    let callback_commands = open_url_commands.clone();
+    let application = gpui_platform::application().with_quit_mode(QuitMode::Default);
+    application.on_open_urls(move |urls| {
+        let paths: Vec<PathBuf> = classify_urls(&urls)
+            .into_iter()
+            .map(FileRoute::into_path)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let sender = callback_commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(sender) = sender {
+            let _ = sender.send(ShellCommand::OpenFiles(paths));
+        } else {
+            callback_paths
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(paths);
+        }
+    });
+    application.run(move |cx: &mut App| {
+        let services = Arc::new(AppServices::system(paths, secrets));
+        *open_url_commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(services.commands.clone());
+        let queued_paths = std::mem::take(
+            &mut *queued_open_paths
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        if !queued_paths.is_empty() {
+            let _ = services
+                .commands
+                .send(ShellCommand::OpenFiles(queued_paths));
+        }
+        let fonts: Vec<Cow<'static, [u8]>> = vec![
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_medium.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_semibold.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_bold.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_black.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_regular.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_semibold.ttf")),
+        ];
+        if let Err(error) = cx.text_system().add_fonts(fonts) {
+            eprintln!("font load failed: {error}");
+        }
+        bind_keys(cx);
+        register_app_quit(cx, &services);
+        register_system_menu(cx, &services);
+        let shell = Shell::new(
+            services.clone(),
+            bridge.map(|bridge| Box::new(bridge) as Box<dyn InstanceSource>),
+            ShellOs::current(),
+            Some(lock),
+        );
+        shell.open_window(cx);
+        shell.spawn_command_loop(cx).detach();
+        cx.activate(true);
+    });
     Ok(())
 }
 
@@ -14857,5 +14950,299 @@ mod tests {
             assert_eq!(saved.profile("driver_test").unwrap().nickname, "Driver One");
             assert_eq!(saved.profile("driver_two").unwrap().nickname, "Driver Two");
         });
+    }
+
+    #[test]
+    fn file_route_opened_archive_prefills_archive_import_overlay() {
+        let paths = temp_paths("open-archive");
+        let archive = paths.cache_dir.join("Backup.ZIP");
+        fs::write(&archive, b"not a real archive").unwrap();
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&archive), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert_eq!(
+                    app.import_field.read(cx).content(),
+                    archive.display().to_string()
+                );
+                assert!(!app.capture.is_running());
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_opened_video_starts_replay_import_for_selected_lap() {
+        let paths = temp_paths("open-video");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let clip = paths.cache_dir.join("clip.MOV");
+        fs::write(&clip, b"not a real clip").unwrap();
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&clip), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                let screen = app.replay_screen.as_ref().expect("replay screen opens");
+                assert_eq!(screen.lap_id, "lap-1");
+                assert!(app.replay_job.is_some());
+                assert!(!app.capture.is_running());
+            });
+            entity.update(cx, |app, _| app.close_replay_screen());
+        });
+    }
+
+    #[test]
+    fn file_route_opened_video_without_selected_lap_prompts_and_leaves_state_unchanged() {
+        let paths = temp_paths("open-video-no-lap");
+        let clip = paths.cache_dir.join("clip.mp4");
+        fs::write(&clip, b"not a real clip").unwrap();
+        let settings_before = paths.config_dir.join("settings.json");
+        with_app(paths.clone(), |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings, Settings::default());
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&clip), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.replay_screen.is_none());
+                assert!(app.overlay.is_none());
+                assert!(!app.capture.is_running());
+                assert_eq!(app.settings, Settings::default());
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Select a lap"))
+                );
+            });
+            assert!(!settings_before.exists());
+        });
+    }
+
+    #[test]
+    fn file_route_unsupported_and_missing_paths_show_notices_without_changing_state() {
+        let paths = temp_paths("open-invalid");
+        let unsupported = paths.cache_dir.join("notes.txt");
+        fs::write(&unsupported, b"text").unwrap();
+        let missing = paths.cache_dir.join("missing.zip");
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&unsupported), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert!(app.replay_screen.is_none());
+                assert!(!app.capture.is_running());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains(&unsupported.display().to_string())
+                        && notice.text.contains("unsupported")
+                }));
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&missing), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert!(app.replay_screen.is_none());
+                assert!(!app.capture.is_running());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains(&missing.display().to_string())
+                        && notice.text.contains("not found")
+                }));
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_dropping_multiple_paths_processes_supported_files_without_panic() {
+        let paths = temp_paths("drop-multiple");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let archive = paths.cache_dir.join("backup.zip");
+        let clip = paths.cache_dir.join("clip.mp4");
+        let unsupported = paths.cache_dir.join("notes.txt");
+        let missing = paths.cache_dir.join("missing.m4v");
+        for path in [&archive, &clip, &unsupported] {
+            fs::write(path, b"fixture").unwrap();
+        }
+        with_app(paths, |entity, cx| {
+            let first_drop =
+                ExternalPaths([unsupported.clone(), archive.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&first_drop, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert_eq!(
+                    app.import_field.read(cx).content(),
+                    archive.display().to_string()
+                );
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("notes.txt"))
+                );
+            });
+
+            let second_drop = ExternalPaths([missing.clone(), clip.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&second_drop, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.replay_screen
+                        .as_ref()
+                        .map(|screen| screen.lap_id.as_str()),
+                    Some("lap-1")
+                );
+                assert!(app.replay_job.is_some());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains(&missing.display().to_string())
+                }));
+                assert!(!app.capture.is_running());
+            });
+            entity.update(cx, |app, _| app.close_replay_screen());
+        });
+    }
+
+    #[test]
+    fn file_route_shell_open_files_routes_to_window_and_focus_keeps_single_window() {
+        let paths = temp_paths("shell-open-files");
+        let archive = paths.cache_dir.join("backup.zip");
+        fs::write(&archive, b"fixture").unwrap();
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| {
+            shell.open_window(cx);
+            shell.spawn_command_loop(cx).detach();
+        });
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+
+        services
+            .commands
+            .send(ShellCommand::OpenFiles(vec![archive.clone()]))
+            .unwrap();
+        app.executor().advance_clock(crate::shell::POLL_INTERVAL);
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        let (overlay, content) = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                let state = state.read(app);
+                (
+                    state.overlay,
+                    state.import_field.read(app).content().to_owned(),
+                )
+            })
+            .unwrap();
+        assert_eq!(overlay, Some(Overlay::ImportArchive));
+        assert_eq!(content, archive.display().to_string());
+
+        services.commands.send(ShellCommand::FocusWindow).unwrap();
+        app.executor().advance_clock(crate::shell::POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[test]
+    fn file_route_root_drop_event_routes_archive_path() {
+        use gpui::FileDropEvent;
+
+        let paths = temp_paths("root-drop");
+        let archive = paths.cache_dir.join("backup.zip");
+        fs::write(&archive, b"fixture").unwrap();
+        with_app(paths, |entity, cx| {
+            let position = point(px(100.), px(100.));
+            cx.simulate_event(FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths([archive.clone()].into_iter().collect()),
+            });
+            cx.simulate_event(FileDropEvent::Pending { position });
+            cx.simulate_event(FileDropEvent::Submit { position });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert_eq!(
+                    app.import_field.read(cx).content(),
+                    archive.display().to_string()
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_shell_open_files_opens_window_and_routes() {
+        let paths = temp_paths("shell-open-no-window");
+        let archive = paths.cache_dir.join("backup.zip");
+        fs::write(&archive, b"fixture").unwrap();
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| {
+            shell.spawn_command_loop(cx).detach();
+        });
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+
+        services
+            .commands
+            .send(ShellCommand::OpenFiles(vec![archive.clone()]))
+            .unwrap();
+        app.executor().advance_clock(crate::shell::POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        let handle = app.update(|cx| cx.windows()[0]);
+        let (overlay, content) = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                let state = state.read(app);
+                (
+                    state.overlay,
+                    state.import_field.read(app).content().to_owned(),
+                )
+            })
+            .unwrap();
+        assert_eq!(overlay, Some(Overlay::ImportArchive));
+        assert_eq!(content, archive.display().to_string());
     }
 }

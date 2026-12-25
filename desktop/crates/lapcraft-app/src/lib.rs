@@ -2,6 +2,7 @@ mod capture;
 mod capture_runtime;
 mod catalog;
 pub mod events;
+mod file_route;
 mod library;
 pub mod net;
 mod player;
@@ -20,6 +21,7 @@ pub use events::{
     RefreshResult, auto_tag_lap, event_suggestions, refresh_events, repair_championship_tags,
     repair_daily_tags,
 };
+pub use file_route::{FileRoute, classify_path, classify_urls};
 pub use library::{LibrarySort, fastest_per_track, sort_summaries};
 pub use net::{HttpRequest, HttpResponse, HttpTransport, UreqTransport};
 pub use player::{

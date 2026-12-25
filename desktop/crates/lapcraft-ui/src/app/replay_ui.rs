@@ -839,45 +839,6 @@ impl AppState {
         self.save_replay_clip(cx);
     }
 
-    pub(super) fn handle_dropped_paths(
-        &mut self,
-        paths: &ExternalPaths,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = paths
-            .paths()
-            .iter()
-            .find(|path| {
-                path.extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        matches!(
-                            extension.to_ascii_lowercase().as_str(),
-                            "mp4" | "mov" | "m4v" | "mkv"
-                        )
-                    })
-            })
-            .cloned()
-        else {
-            self.set_notice(
-                "Drop an MP4 or MOV replay clip to import it",
-                NoticeKind::Info,
-            );
-            cx.notify();
-            return;
-        };
-        let Some(lap_id) = self.replay_target_lap(cx) else {
-            self.set_notice(
-                "Select a lap before dropping a replay clip",
-                NoticeKind::Error,
-            );
-            cx.notify();
-            return;
-        };
-        self.start_replay_import_with_screen(&lap_id, path, cx);
-    }
-
     pub(super) fn render_replay_defaults(&self, cx: &mut Context<Self>) -> Div {
         let settings = &self.settings;
         let estimate = estimate_replay_bytes(&settings.replay_profile(), 90_000);
