@@ -10,7 +10,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.account.resolveAccountId
 import io.github.jlai403.lapcraft.app.catalog.CarCatalog
 import io.github.jlai403.lapcraft.app.community.PublishFlow
 import io.github.jlai403.lapcraft.app.catalog.lapStore
@@ -49,11 +51,15 @@ fun LapEditHost(
     val scope = rememberCoroutineScope()
     val store = remember { lapStore(context) }
     val tokens = remember { AccountTokenStore(context) }
+    val communityApi = remember {
+        HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
+    }
     val profileStore = remember { DriverProfileStore(context) }
     val namer = remember { TrackNamer(store, TrackCatalog(context)) }
     val tagger = remember { EventTagger(context) }
 
     var summary by remember { mutableStateOf<LapSummary?>(null) }
+    var accountId by remember { mutableStateOf(tokens.accountId()) }
     var candidates by remember { mutableStateOf<List<TrackCandidate>?>(null) }
     var cachedEvents by remember { mutableStateOf(EventCache(context).events()) }
     var suggestions by remember { mutableStateOf<List<EventSuggestion>>(emptyList()) }
@@ -63,7 +69,21 @@ fun LapEditHost(
     var publishMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(lapId) {
-        summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+        when (val identity = resolveAccountId(communityApi, tokens)) {
+            is AccountIdentity.Resolved -> {
+                accountId = identity.accountId
+                publishMessage = null
+            }
+            AccountIdentity.SignedOut -> {
+                accountId = null
+                publishMessage = null
+            }
+            is AccountIdentity.Unavailable -> {
+                accountId = null
+                publishMessage = identity.message
+            }
+        }
+        summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
         cachedEvents = withContext(Dispatchers.IO) { EventCache(context).events() }
         val s = summary ?: return@LaunchedEffect
         if (s.trackLabel == TrackNamer.UNKNOWN) {
@@ -99,7 +119,7 @@ fun LapEditHost(
             scope.launch {
                 val renamed = withContext(Dispatchers.IO) { runCatching { store.renameTrack(lapId, name) }.getOrNull() }
                 if (renamed == null) onMessage("Track name could not be saved.")
-                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
             }
         },
         onAssignDriver = { profile ->
@@ -108,7 +128,7 @@ fun LapEditHost(
                 if (updated == null) onMessage("Driver could not be saved.")
                 else {
                     profile?.let { profileStore.save(it) }
-                    summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                    summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
                 }
             }
         },
@@ -128,7 +148,7 @@ fun LapEditHost(
                     }.getOrDefault(false)
                     reencoding = false
                     reencodeResult = reencoded
-                    summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                    summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
                 }
             }
         },
@@ -136,7 +156,7 @@ fun LapEditHost(
             scope.launch {
                 val removed = withContext(Dispatchers.IO) { store.removeReplay(lapId) }
                 if (removed) onMessage("Replay removed.") else onMessage("Replay could not be removed.")
-                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
             }
         },
         events = cachedEvents,
@@ -144,51 +164,57 @@ fun LapEditHost(
         onAssignEvent = { tag ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setEvent(lapId, tag) } }
-                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
             }
         },
         tyre = current.tyre,
         onAssignTyre = { compound ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setTyre(lapId, compound) } }
-                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
             }
         },
         tcs = current.tcs,
         onAssignTcs = { level ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setTcs(lapId, level) } }
-                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
             }
         },
         brakeBalance = current.brakeBalance,
         onAssignBrakeBalance = { level ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setBrakeBalance(lapId, level) } }
-                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
             }
         },
         publishing = publishing,
         publishMessage = publishMessage,
         onPublish = {
             if (publishing) return@EditLapSheet
-            val currentToken = tokens.token()
-            val accountId = tokens.accountId()
-            if (currentToken == null || accountId == null) {
-                publishMessage = "Sign in from Settings to publish."
-                onMessage("Sign in from Settings to publish.")
-            } else {
-                publishing = true
-                publishMessage = null
-                scope.launch {
-                    val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { currentToken }
-                    val outcome = PublishFlow(store, api, accountId) { psn ->
-                        psn?.let { profileStore.profile(it)?.countryCode }
-                    }.publish(lapId) { publishMessage = it }
-                    publishMessage = outcome.message
+            publishing = true
+            publishMessage = null
+            scope.launch {
+                val identity = resolveAccountId(communityApi, tokens)
+                val resolved = (identity as? AccountIdentity.Resolved)?.accountId
+                if (resolved == null) {
                     publishing = false
-                    summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
+                    val text = when (identity) {
+                        AccountIdentity.SignedOut -> "Sign in from Settings to publish."
+                        is AccountIdentity.Unavailable -> identity.message
+                        is AccountIdentity.Resolved -> "Sign in from Settings to publish."
+                    }
+                    publishMessage = text
+                    onMessage(text)
+                    return@launch
                 }
+                accountId = resolved
+                val outcome = PublishFlow(store, communityApi, resolved) { psn ->
+                    psn?.let { profileStore.profile(it)?.countryCode }
+                }.publish(lapId) { publishMessage = it }
+                publishMessage = outcome.message
+                publishing = false
+                summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
             }
         },
     )

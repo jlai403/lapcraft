@@ -80,6 +80,29 @@ class AccountIdentityTest {
         assertEquals(0, api.meCalls)
     }
 
+    @Test
+    fun `a failed me resolves unavailable and keeps the token`() = runBlocking {
+        tokens.save("token")
+        api.meResult = CommunityOutcome.Failed("Could not reach the community.")
+
+        val result = resolveAccountId(api, tokens)
+
+        assertEquals(AccountIdentity.Unavailable("Could not reach the community."), result)
+        assertEquals("token", tokens.token())
+        assertNull(tokens.accountId())
+    }
+
+    @Test
+    fun `a stored account id resolves without calling me`() = runBlocking {
+        tokens.save("token")
+        tokens.saveAccountId("account-1")
+
+        val result = resolveAccountId(api, tokens)
+
+        assertEquals(AccountIdentity.Resolved("account-1"), result)
+        assertEquals(0, api.meCalls)
+    }
+
     private class PlainTokenCipher : TokenCipher {
         override fun seal(value: String): String = "sealed:$value"
         override fun open(sealed: String): String = sealed.removePrefix("sealed:")

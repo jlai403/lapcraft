@@ -36,8 +36,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
-import io.github.jlai403.lapcraft.app.account.ensureAccountId
+import io.github.jlai403.lapcraft.app.account.resolveAccountId
 import io.github.jlai403.lapcraft.app.catalog.lapStore
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
@@ -89,6 +90,7 @@ fun CommunityScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    var identityError by remember { mutableStateOf<String?>(null) }
     var fetching by remember { mutableStateOf<String?>(null) }
     var ownLaps by remember { mutableStateOf<List<BoardLap>>(emptyList()) }
     var localLaps by remember { mutableStateOf<List<LapSummary>>(emptyList()) }
@@ -138,9 +140,11 @@ fun CommunityScreen(
         load(reset = true)
     }
 
-    LaunchedEffect(authenticated, api) {
-        accountId = if (authenticated) ensureAccountId(api, tokens) else null
+    LaunchedEffect(authenticated) {
         if (!authenticated) {
+            token = null
+            accountId = null
+            identityError = null
             ownLaps = emptyList()
             localLaps = emptyList()
         }
@@ -148,7 +152,25 @@ fun CommunityScreen(
 
     LaunchedEffect(authenticated, segment, accountId, reloadKey) {
         if (!authenticated || segment != 1) return@LaunchedEffect
-        val id = accountId ?: return@LaunchedEffect
+        val id = accountId
+        if (id == null) {
+            when (val identity = resolveAccountId(api, tokens)) {
+                is AccountIdentity.Resolved -> {
+                    accountId = identity.accountId
+                    token = tokens.token()
+                    identityError = null
+                }
+                AccountIdentity.SignedOut -> {
+                    token = tokens.token()
+                    identityError = null
+                }
+                is AccountIdentity.Unavailable -> {
+                    token = tokens.token()
+                    identityError = identity.message
+                }
+            }
+            return@LaunchedEffect
+        }
         localLaps = store.summaries(id)
         val all = mutableListOf<BoardLap>()
         var cursor: String? = null
@@ -249,6 +271,26 @@ fun CommunityScreen(
             onSelect = { segment = it },
             modifier = Modifier.padding(top = 8.dp),
         )
+
+        identityError?.let {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                GhostPill(
+                    text = "Retry",
+                    onClick = { reloadKey++ },
+                    modifier = Modifier.testTag("yours-retry"),
+                )
+            }
+        }
 
         status?.let {
             Text(

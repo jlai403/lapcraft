@@ -71,7 +71,9 @@ import io.github.jlai403.lapcraft.app.profile.countryFlagEmoji
 import io.github.jlai403.lapcraft.app.share.Sharing
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
+import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.account.resolveAccountId
 import io.github.jlai403.lapcraft.app.community.PublishFlow
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
@@ -119,6 +121,9 @@ fun LapPlayerScreen(
     val scope = rememberCoroutineScope()
     val store = remember { lapStore(context) }
     val tokens = remember { AccountTokenStore(context) }
+    val communityApi = remember {
+        HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
+    }
     val settings = remember { SettingsStore(context) }
     val profileStore = remember { DriverProfileStore(context) }
     val namer = remember { TrackNamer(store, TrackCatalog(context)) }
@@ -134,12 +139,27 @@ fun LapPlayerScreen(
     }
 
     var sessionReload by remember { mutableIntStateOf(0) }
+    var accountId by remember { mutableStateOf(tokens.accountId()) }
+    var message by remember { mutableStateOf<String?>(null) }
     var cachedEvents by remember { mutableStateOf(EventCache(context).events()) }
     LaunchedEffect(Unit) {
         val cache = EventCache(context)
         if (cache.isPolyphonyStale() || cache.isGridstatsStale()) {
             runCatching { EventRefresh.refresh(context) }
             cachedEvents = EventCache(context).events()
+        }
+    }
+    LaunchedEffect(lapId) {
+        when (val identity = resolveAccountId(communityApi, tokens)) {
+            is AccountIdentity.Resolved -> {
+                accountId = identity.accountId
+                message = null
+            }
+            AccountIdentity.SignedOut -> {
+                accountId = null
+                message = null
+            }
+            is AccountIdentity.Unavailable -> message = identity.message
         }
     }
     val session by produceState<LapRecord?>(null, lapId, sessionReload) {
@@ -151,14 +171,14 @@ fun LapPlayerScreen(
             runCatching { store.readSamples(lapId) }.getOrDefault(emptyList())
         }
     }
-    val summary by produceState<LapSummary?>(null, lapId, sessionReload) {
+    val summary by produceState<LapSummary?>(null, lapId, accountId, sessionReload) {
         value = withContext(Dispatchers.IO) {
-            store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId }
+            store.summaries(accountId).firstOrNull { it.lapId == lapId }
         }
     }
-    val ghost by produceState<LoadedLap?>(null, lapId, sessionReload) {
+    val ghost by produceState<LoadedLap?>(null, lapId, accountId, sessionReload) {
         value = withContext(Dispatchers.IO) {
-            val laps = store.summaries(tokens.accountId())
+            val laps = store.summaries(accountId)
             val current = laps.firstOrNull { it.lapId == lapId } ?: return@withContext null
             val best = laps
                 .filter {
@@ -176,10 +196,11 @@ fun LapPlayerScreen(
     val compareCandidates by produceState<List<LapSummary>>(
         emptyList(),
         lapId,
+        accountId,
         sessionReload,
     ) {
         value = withContext(Dispatchers.IO) {
-            val laps = store.summaries(tokens.accountId())
+            val laps = store.summaries(accountId)
             val current = laps.firstOrNull { it.lapId == lapId } ?: return@withContext emptyList()
             laps.compareCandidates(current).sortedBy { it.lapTimeMs }
         }
@@ -209,7 +230,6 @@ fun LapPlayerScreen(
     var frameDurationUs by remember { mutableLongStateOf(if (hasClip) 33_000L else 16_667L) }
     var frameTimeline by remember { mutableStateOf<FrameTimeline?>(null) }
     var scrubBaseUs by remember { mutableLongStateOf(0L) }
-    var message by remember { mutableStateOf<String?>(null) }
     var publishing by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(settings.defaultPlaybackSpeed) }
@@ -291,18 +311,22 @@ fun LapPlayerScreen(
     }
 
     fun publish() {
-        val currentToken = tokens.token()
-        val accountId = tokens.accountId()
-        if (currentToken == null || accountId == null) {
-            message = "Sign in from Settings to publish."
-            return
-        }
         scope.launch {
+            val identity = resolveAccountId(communityApi, tokens)
+            val resolved = (identity as? AccountIdentity.Resolved)?.accountId
+            if (resolved == null) {
+                message = when (identity) {
+                    AccountIdentity.SignedOut -> "Sign in from Settings to publish."
+                    is AccountIdentity.Unavailable -> identity.message
+                    is AccountIdentity.Resolved -> "Sign in from Settings to publish."
+                }
+                return@launch
+            }
+            accountId = resolved
             publishing = "Publishing…"
             message = null
-            val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { currentToken }
             val profiles = io.github.jlai403.lapcraft.app.profile.DriverProfileStore(context)
-            val outcome = PublishFlow(store, api, accountId) { psn ->
+            val outcome = PublishFlow(store, communityApi, resolved) { psn ->
                 psn?.let { profiles.profile(it)?.countryCode }
             }.publish(lapId) { publishing = it }
             if (outcome.published) {
@@ -678,10 +702,21 @@ fun LapPlayerScreen(
                             downloading = true
                             downloadMessage = null
                             scope.launch {
-                                val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) {
-                                    tokens.token()
+                                val resolvedAccountId = accountId ?: when (
+                                    val identity = resolveAccountId(communityApi, tokens)
+                                ) {
+                                    is AccountIdentity.Resolved -> {
+                                        accountId = identity.accountId
+                                        identity.accountId
+                                    }
+                                    AccountIdentity.SignedOut -> null
+                                    is AccountIdentity.Unavailable -> {
+                                        downloadMessage = identity.message
+                                        downloading = false
+                                        return@launch
+                                    }
                                 }
-                                when (val result = FetchClip(store, api).fetch(lapId, tokens.accountId())) {
+                                when (val result = FetchClip(store, communityApi).fetch(lapId, resolvedAccountId)) {
                                     is CommunityOutcome.Ok -> {
                                         sessionReload++
                                         downloadMessage = "Replay downloaded."

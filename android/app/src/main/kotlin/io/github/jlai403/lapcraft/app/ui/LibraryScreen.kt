@@ -73,7 +73,9 @@ import io.github.jlai403.lapcraft.core.session.LapSummary
 import io.github.jlai403.lapcraft.core.session.trackGroups
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapStore
+import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.account.resolveAccountId
 import io.github.jlai403.lapcraft.app.catalog.lapStore
 import io.github.jlai403.lapcraft.app.community.PublishFlow
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
@@ -103,6 +105,10 @@ fun LibraryScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { lapStore(context) }
+    val tokens = remember { AccountTokenStore(context) }
+    val communityApi = remember {
+        HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
+    }
     val settings = remember { SettingsStore(context) }
     val profileStore = remember { DriverProfileStore(context) }
     val namer = remember { TrackNamer(store, TrackCatalog(context)) }
@@ -127,6 +133,7 @@ fun LibraryScreen(
     var reencoding by remember { mutableStateOf(false) }
     var reencodeResult by remember { mutableStateOf<Boolean?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var identityError by remember { mutableStateOf<String?>(null) }
     var publishing by remember { mutableStateOf<String?>(null) }
     var trackMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -161,7 +168,9 @@ fun LibraryScreen(
     }
 
     LaunchedEffect(reload) {
-        val accountId = AccountTokenStore(context).accountId()
+        val identity = resolveAccountId(communityApi, tokens)
+        val accountId = (identity as? AccountIdentity.Resolved)?.accountId
+        identityError = (identity as? AccountIdentity.Unavailable)?.message
         runCatching {
             SeedLaps.importIfNeeded(context, store, settings, previewEmpty)
         }
@@ -236,17 +245,21 @@ fun LibraryScreen(
     }
 
     fun publish(lap: LapSummary) {
-        val tokens = AccountTokenStore(context)
-        val accountId = tokens.accountId()
-        if (tokens.token() == null || accountId == null) {
-            message = "Sign in from Settings to publish."
-            return
-        }
         scope.launch {
+            val identity = resolveAccountId(communityApi, tokens)
+            val accountId = (identity as? AccountIdentity.Resolved)?.accountId
+            if (accountId == null) {
+                message = when (identity) {
+                    AccountIdentity.SignedOut -> "Sign in from Settings to publish."
+                    is AccountIdentity.Unavailable -> identity.message
+                    is AccountIdentity.Resolved -> "Sign in from Settings to publish."
+                }
+                return@launch
+            }
+            identityError = null
             publishing = "Publishing…"
             message = null
-            val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
-            val outcome = PublishFlow(store, api, accountId) { psn ->
+            val outcome = PublishFlow(store, communityApi, accountId) { psn ->
                 psn?.let { profileStore.profile(it)?.countryCode }
             }.publish(lap.lapId) { publishing = it }
             if (outcome.published) {
@@ -540,7 +553,7 @@ fun LibraryScreen(
             }
         }
 
-        message?.let {
+        (message ?: identityError)?.let {
             Text(
                 it,
                 modifier = Modifier.padding(horizontal = 20.dp),
