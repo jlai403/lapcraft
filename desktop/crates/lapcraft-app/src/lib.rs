@@ -11,7 +11,8 @@ mod replay;
 pub mod secrets;
 
 pub use capture::{
-    CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState, capture_save_lap, start_capture,
+    CaptureConfig, CaptureEvent, CaptureHandle, PS5_ADDRESS_NOTICE, TelemetryUiState,
+    capture_config_from_settings, capture_save_lap, ps5_configured, start_capture,
 };
 pub use capture_runtime::CaptureRuntime;
 pub use catalog::Catalog;

@@ -1,13 +1,16 @@
-use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use gpui::{
     App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use lapcraft_app::secrets::SecretStore;
-use lapcraft_app::{CaptureConfig, CaptureRuntime, Catalog, TelemetryUiState};
+use lapcraft_app::{
+    CaptureConfig, CaptureRuntime, Catalog, PS5_ADDRESS_NOTICE, TelemetryUiState,
+    capture_config_from_settings, ps5_configured,
+};
 use lapcraft_platform::{
     ActivationPolicy, ConnectionMenuState, InstanceBridge, InstanceCommand, MenuAction, MenuState,
     SingleInstance, StatusItem, SystemActivationPolicy, system_status_item,
@@ -18,7 +21,6 @@ use crate::app::{AppState, NoticeKind};
 
 pub(crate) const INSTANCE_ID: &str = "io.github.jlai403.lapcraft.preview";
 pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
-const SET_PS5_ADDRESS_NOTICE: &str = "Set the PS5 address in Settings first";
 
 #[derive(Clone)]
 pub(crate) struct ActivationConfig {
@@ -178,10 +180,6 @@ pub(crate) fn register_app_quit(cx: &App, services: &Arc<AppServices>) {
     .detach();
 }
 
-pub(crate) fn ps5_configured(settings: &Settings) -> bool {
-    lapcraft_domain::normalize_ipv4(&settings.ps5_ip).is_some()
-}
-
 pub(crate) fn menu_state(
     ps5_configured: bool,
     running: bool,
@@ -222,28 +220,83 @@ fn settings_path(paths: &AppPaths) -> PathBuf {
     paths.config_dir.join("settings.json")
 }
 
-fn load_settings(paths: &AppPaths) -> Settings {
-    Settings::load(&settings_path(paths))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SettingsStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
 }
 
-fn load_settings_at(path: &Path) -> Settings {
-    Settings::load(path)
+fn settings_stamp(path: &Path) -> Option<SettingsStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(SettingsStamp {
+            modified,
+            len: metadata.len(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(SettingsStamp {
+            modified,
+            len: metadata.len(),
+        })
+    }
+}
+
+struct SettingsCache {
+    path: PathBuf,
+    stamp: Option<SettingsStamp>,
+    settings: Settings,
+}
+
+impl SettingsCache {
+    fn load(path: PathBuf) -> Self {
+        let stamp = settings_stamp(&path);
+        let settings = Settings::load(&path);
+        Self {
+            path,
+            stamp,
+            settings,
+        }
+    }
+
+    fn refresh(&mut self) -> &Settings {
+        let stamp = settings_stamp(&self.path);
+        if stamp != self.stamp {
+            self.settings = Settings::load(&self.path);
+            self.stamp = stamp;
+        }
+        &self.settings
+    }
+}
+
+fn with_settings<T>(cache: &Mutex<SettingsCache>, update: impl FnOnce(&Settings) -> T) -> T {
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(cache.refresh())
 }
 
 fn capture_config(services: &AppServices, settings: &Settings) -> Option<CaptureConfig> {
-    let host = settings.ps5_ip.trim().parse::<Ipv4Addr>().ok()?;
-    let mut config = CaptureConfig::new(
-        host,
-        services.paths.data_dir.clone(),
-        services.catalog.clone(),
-    );
-    config.tcs = settings.current_tcs;
-    config.brake_balance = settings.current_brake_balance;
-    config.driver_psn_id = DriverProfileStore::new(&services.paths.config_dir)
+    let owner = DriverProfileStore::new(&services.paths.config_dir)
         .load()
         .owner()
         .map(|profile| profile.psn_id);
-    Some(config)
+    capture_config_from_settings(
+        settings,
+        &services.paths.data_dir,
+        services.catalog.clone(),
+        owner,
+    )
 }
 
 fn take_pending_notice(slot: &Mutex<Option<PendingNotice>>) -> Option<PendingNotice> {
@@ -263,6 +316,7 @@ pub(crate) struct Shell {
     _lock: Option<SingleInstance>,
     last_status: Option<MenuState>,
     pending_notice: Arc<Mutex<Option<PendingNotice>>>,
+    settings: Arc<Mutex<SettingsCache>>,
 }
 
 impl Shell {
@@ -274,14 +328,17 @@ impl Shell {
     ) -> Self {
         let pending_notice = Arc::new(Mutex::new(None));
         let handler_pending_notice = pending_notice.clone();
+        let settings = Arc::new(Mutex::new(SettingsCache::load(settings_path(
+            &services.paths,
+        ))));
+        let handler_settings = settings.clone();
         let sender = services.commands.clone();
-        let settings_path = settings_path(&services.paths);
         services.status.set_handler(Arc::new(move |action| {
-            let configured = ps5_configured(&load_settings_at(&settings_path));
+            let configured = with_settings(&handler_settings, ps5_configured);
             if action == MenuAction::Connect && !configured {
                 store_pending_notice(
                     &handler_pending_notice,
-                    (SET_PS5_ADDRESS_NOTICE.to_owned(), NoticeKind::Error),
+                    (PS5_ADDRESS_NOTICE.to_owned(), NoticeKind::Error),
                 );
             }
             let _ = sender.send(menu_command(action, configured));
@@ -293,6 +350,7 @@ impl Shell {
             _lock: lock,
             last_status: None,
             pending_notice,
+            settings,
         }
     }
 
@@ -412,20 +470,17 @@ impl Shell {
     }
 
     fn connect(&mut self, cx: &mut App) {
-        let settings = load_settings(&self.services.paths);
-        if !ps5_configured(&settings) {
-            self.queue_notice(SET_PS5_ADDRESS_NOTICE, NoticeKind::Error);
-            self.open_window(cx);
-            return;
-        }
-        let Some(config) = capture_config(&self.services, &settings) else {
-            self.queue_notice(SET_PS5_ADDRESS_NOTICE, NoticeKind::Error);
+        let prepared = with_settings(&self.settings, |settings| {
+            capture_config(&self.services, settings).map(|config| (settings.ps5_ip.clone(), config))
+        });
+        let Some((ps5_ip, config)) = prepared else {
+            self.queue_notice(PS5_ADDRESS_NOTICE, NoticeKind::Error);
             self.open_window(cx);
             return;
         };
         match self.services.runtime.start(config) {
             Ok(()) => self.queue_notice(
-                format!("Listening for GT7 telemetry from {}", settings.ps5_ip),
+                format!("Listening for GT7 telemetry from {ps5_ip}"),
                 NoticeKind::Info,
             ),
             Err(error) => self.queue_notice(error, NoticeKind::Error),
@@ -456,12 +511,10 @@ impl Shell {
 
     fn update_status(&mut self, cx: &mut App) {
         self.services.runtime.refresh_state();
-        let settings = load_settings(&self.services.paths);
-        let state = menu_state(
-            ps5_configured(&settings),
-            self.services.runtime.is_running(),
-            &self.services.runtime.snapshot(),
-        );
+        let running = self.services.runtime.is_running();
+        let snapshot = self.services.runtime.snapshot();
+        let configured = with_settings(&self.settings, ps5_configured);
+        let state = menu_state(configured, running, &snapshot);
         if self.last_status.as_ref() != Some(&state) {
             self.services.status.update(&state);
             self.last_status = Some(state);
@@ -933,7 +986,12 @@ mod tests {
             Some(ShellCommand::CancelCapture)
         );
 
-        Settings::default().save(&settings_path(&paths)).unwrap();
+        Settings {
+            ps5_ip: "192.168.1.5x".to_owned(),
+            ..Default::default()
+        }
+        .save(&settings_path(&paths))
+        .unwrap();
         app.update(|cx| shell.poll(cx));
         assert_eq!(status.updates(), 3);
         assert!(!status.states()[2].ps5_configured);
@@ -978,6 +1036,39 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_preserves_queued_lap_and_error_events() {
+        let paths = temp_paths("disconnect-events");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime.clone(), status);
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-before-disconnect".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        sender
+            .send(CaptureEvent::Error("capture error".to_owned()))
+            .unwrap();
+        services.commands.send(ShellCommand::Disconnect).unwrap();
+        app.update(|cx| shell.poll(cx));
+
+        assert!(!runtime.is_running());
+        let events = runtime.poll_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                if lap_id == "lap-before-disconnect" && *lap_time_ms == 90_000
+        )));
+        assert!(events.iter().any(
+            |event| matches!(event, CaptureEvent::Error(message) if message == "capture error")
+        ));
+    }
+
+    #[test]
     fn missing_ps5_address_connect_opens_window_with_notice_without_starting_capture() {
         let paths = temp_paths("missing-ps5-connect");
         let runtime = Arc::new(CaptureRuntime::new());
@@ -998,7 +1089,7 @@ mod tests {
                 state.read(app).notice_text().map(str::to_owned)
             })
             .unwrap();
-        assert_eq!(notice.as_deref(), Some(SET_PS5_ADDRESS_NOTICE));
+        assert_eq!(notice.as_deref(), Some(PS5_ADDRESS_NOTICE));
 
         services.commands.send(ShellCommand::Connect).unwrap();
         app.update(|cx| shell.poll(cx));

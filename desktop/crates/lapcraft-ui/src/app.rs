@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,12 +17,12 @@ use lapcraft_app::secrets::MemorySecretStore;
 use lapcraft_app::secrets::{GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
     CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, GridStatsClient,
-    HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort, PlaybackClock, ProfileError,
-    ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle, UreqTransport, auto_tag_lap,
-    event_suggestions, fastest_per_track, format_lap_time, interpolate_sample, lap_events,
-    lap_stats_line, merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags,
-    sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode,
-    stats_at,
+    HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort, PS5_ADDRESS_NOTICE,
+    PlaybackClock, ProfileError, ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle,
+    UreqTransport, auto_tag_lap, capture_config_from_settings, event_suggestions,
+    fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
+    merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
+    speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode, stats_at,
 };
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
@@ -2782,13 +2781,12 @@ impl AppState {
     }
 
     fn capture_config(&self) -> Option<CaptureConfig> {
-        let host = self.settings.ps5_ip.parse::<Ipv4Addr>().ok()?;
-        let mut config =
-            CaptureConfig::new(host, self.paths.data_dir.clone(), self.catalog.clone());
-        config.tcs = self.settings.current_tcs;
-        config.brake_balance = self.settings.current_brake_balance;
-        config.driver_psn_id = self.profile_book.owner().map(|profile| profile.psn_id);
-        Some(config)
+        capture_config_from_settings(
+            &self.settings,
+            &self.paths.data_dir,
+            self.catalog.clone(),
+            self.profile_book.owner().map(|profile| profile.psn_id),
+        )
     }
 
     fn toggle_connection(&mut self, cx: &mut Context<Self>) {
@@ -2807,7 +2805,7 @@ impl AppState {
             return;
         }
         let Some(config) = self.capture_config() else {
-            self.set_notice("Set the PS5 address in Settings first", NoticeKind::Error);
+            self.set_notice(PS5_ADDRESS_NOTICE, NoticeKind::Error);
             cx.notify();
             return;
         };

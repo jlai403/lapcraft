@@ -101,7 +101,11 @@ impl CaptureRuntime {
             break inner.handle.take();
         };
         if let Some(handle) = handle {
-            handle.stop();
+            let events = handle.stop_and_collect();
+            let mut inner = self.shared.lock();
+            for event in events {
+                push_pending_event(&mut inner.pending_events, event);
+            }
         }
         self.shared.lock().stop_pending = false;
     }
@@ -147,12 +151,11 @@ impl CaptureRuntime {
             match event {
                 CaptureEvent::State(next) => {
                     *state = next.clone();
-                    pending_events.retain(|event| !matches!(event, CaptureEvent::State(_)));
-                    pending_events.push_back(CaptureEvent::State(next));
+                    push_pending_event(pending_events, CaptureEvent::State(next));
                 }
                 CaptureEvent::Stopped => {
                     *state = TelemetryUiState::default();
-                    pending_events.push_back(CaptureEvent::Stopped);
+                    push_pending_event(pending_events, CaptureEvent::Stopped);
                 }
                 other => pending_events.push_back(other),
             }
@@ -180,4 +183,11 @@ impl CaptureRuntime {
         }
         events
     }
+}
+
+fn push_pending_event(pending: &mut VecDeque<CaptureEvent>, event: CaptureEvent) {
+    if matches!(event, CaptureEvent::State(_) | CaptureEvent::Stopped) {
+        pending.retain(|queued| !matches!(queued, CaptureEvent::State(_) | CaptureEvent::Stopped));
+    }
+    pending.push_back(event);
 }

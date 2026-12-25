@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,7 +14,7 @@ use lapcraft_domain::protocol::{
 };
 use lapcraft_domain::{LapSink, Sample};
 use lapcraft_formats::{LapRecord, TyreCompound};
-use lapcraft_storage::LapStore;
+use lapcraft_storage::{LapStore, Settings};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
@@ -27,6 +27,7 @@ const CONNECTION_TIMEOUT_NANOS: i64 = 2_000_000_000;
 const HEARTBEAT: &[u8] = b"C";
 const STORED_PRE_ROLL_NANOS: i64 = 2_000_000_000;
 const STORED_POST_ROLL_NANOS: i64 = 1_000_000_000;
+pub const PS5_ADDRESS_NOTICE: &str = "Set the PS5 address in Settings first";
 
 #[derive(Clone, Debug)]
 pub struct CaptureConfig {
@@ -55,6 +56,24 @@ impl CaptureConfig {
             catalog,
         }
     }
+}
+
+pub fn ps5_configured(settings: &Settings) -> bool {
+    lapcraft_domain::normalize_ipv4(&settings.ps5_ip).is_some()
+}
+
+pub fn capture_config_from_settings(
+    settings: &Settings,
+    data_dir: &Path,
+    catalog: Arc<Catalog>,
+    driver_psn_id: Option<String>,
+) -> Option<CaptureConfig> {
+    let host = settings.ps5_ip.trim().parse::<Ipv4Addr>().ok()?;
+    let mut config = CaptureConfig::new(host, data_dir, catalog);
+    config.driver_psn_id = driver_psn_id;
+    config.tcs = settings.current_tcs;
+    config.brake_balance = settings.current_brake_balance;
+    Some(config)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,11 +176,20 @@ impl CaptureHandle {
         }
     }
 
-    pub fn stop(mut self) {
+    pub fn stop(self) {
+        let _ = self.stop_and_collect();
+    }
+
+    pub(crate) fn stop_and_collect(mut self) -> Vec<CaptureEvent> {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+        let mut events = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            events.push(event);
+        }
+        events
     }
 }
 

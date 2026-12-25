@@ -146,11 +146,11 @@ mod system {
 
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
         NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
     };
-    use objc2_foundation::{MainThreadMarker, NSInteger, NSObject, NSObjectProtocol, NSString};
+    use objc2_foundation::{NSInteger, NSObject, NSObjectProtocol, NSString};
 
     use super::{MenuAction, MenuState, StatusHandler, StatusItem};
 
