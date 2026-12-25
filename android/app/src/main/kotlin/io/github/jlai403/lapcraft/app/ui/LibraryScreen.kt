@@ -161,19 +161,20 @@ fun LibraryScreen(
     }
 
     LaunchedEffect(reload) {
+        val accountId = AccountTokenStore(context).accountId()
         runCatching {
             SeedLaps.importIfNeeded(context, store, settings, previewEmpty)
         }
-        laps = withContext(Dispatchers.IO) { store.summaries() }
+        laps = withContext(Dispatchers.IO) { store.summaries(accountId) }
         if (settings.trackIdentificationVersion < TrackNamer.VERSION) {
             runCatching { withContext(Dispatchers.IO) { namer.identifyUnknownLaps() } }
             settings.trackIdentificationVersion = TrackNamer.VERSION
-            laps = withContext(Dispatchers.IO) { store.summaries() }
+            laps = withContext(Dispatchers.IO) { store.summaries(accountId) }
         }
         val repairedWindows = withContext(Dispatchers.IO) {
             runCatching { EventRefresh.repairDailyTags(context, laps.orEmpty()) }.getOrDefault(false)
         }
-        if (repairedWindows) laps = withContext(Dispatchers.IO) { store.summaries() }
+        if (repairedWindows) laps = withContext(Dispatchers.IO) { store.summaries(accountId) }
         val cache = EventCache(context)
         if (cache.isPolyphonyStale() || cache.isGridstatsStale()) {
             runCatching { EventRefresh.refresh(context) }
@@ -236,7 +237,8 @@ fun LibraryScreen(
 
     fun publish(lap: LapSummary) {
         val tokens = AccountTokenStore(context)
-        if (tokens.token() == null) {
+        val accountId = tokens.accountId()
+        if (tokens.token() == null || accountId == null) {
             message = "Sign in from Settings to publish."
             return
         }
@@ -244,7 +246,7 @@ fun LibraryScreen(
             publishing = "Publishing…"
             message = null
             val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
-            val outcome = PublishFlow(store, api) { psn ->
+            val outcome = PublishFlow(store, api, accountId) { psn ->
                 psn?.let { profileStore.profile(it)?.countryCode }
             }.publish(lap.lapId) { publishing = it }
             if (outcome.published) {
@@ -949,10 +951,19 @@ fun LibraryScreen(
     }
 
     deleting?.let { lap ->
+        val copy = when {
+            lap.publishedHere ->
+                "${lap.trackLabel} · ${lapTimeLabel(lap.lapTimeMs)} and its replay will be removed. " +
+                    "It stays in the community until you unpublish it."
+            lap.publishedElsewhere ->
+                "${lap.trackLabel} · ${lapTimeLabel(lap.lapTimeMs)} and its replay will be removed. " +
+                    "It stays in the community under the account that published it."
+            else -> "${lap.trackLabel} · ${lapTimeLabel(lap.lapTimeMs)} and its replay will be removed."
+        }
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete lap?") },
-            text = { Text("${lap.trackLabel} · ${lapTimeLabel(lap.lapTimeMs)} and its replay will be removed.") },
+            text = { Text(copy) },
             confirmButton = {
                 TextButton(onClick = {
                     val target = deleting ?: return@TextButton

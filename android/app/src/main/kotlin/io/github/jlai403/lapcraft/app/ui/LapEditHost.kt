@@ -48,6 +48,7 @@ fun LapEditHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { lapStore(context) }
+    val tokens = remember { AccountTokenStore(context) }
     val profileStore = remember { DriverProfileStore(context) }
     val namer = remember { TrackNamer(store, TrackCatalog(context)) }
     val tagger = remember { EventTagger(context) }
@@ -62,7 +63,7 @@ fun LapEditHost(
     var publishMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(lapId) {
-        summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+        summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
         cachedEvents = withContext(Dispatchers.IO) { EventCache(context).events() }
         val s = summary ?: return@LaunchedEffect
         if (s.trackLabel == TrackNamer.UNKNOWN) {
@@ -98,7 +99,7 @@ fun LapEditHost(
             scope.launch {
                 val renamed = withContext(Dispatchers.IO) { runCatching { store.renameTrack(lapId, name) }.getOrNull() }
                 if (renamed == null) onMessage("Track name could not be saved.")
-                summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
             }
         },
         onAssignDriver = { profile ->
@@ -107,7 +108,7 @@ fun LapEditHost(
                 if (updated == null) onMessage("Driver could not be saved.")
                 else {
                     profile?.let { profileStore.save(it) }
-                    summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                    summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
                 }
             }
         },
@@ -127,7 +128,7 @@ fun LapEditHost(
                     }.getOrDefault(false)
                     reencoding = false
                     reencodeResult = reencoded
-                    summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                    summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
                 }
             }
         },
@@ -135,7 +136,7 @@ fun LapEditHost(
             scope.launch {
                 val removed = withContext(Dispatchers.IO) { store.removeReplay(lapId) }
                 if (removed) onMessage("Replay removed.") else onMessage("Replay could not be removed.")
-                summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
             }
         },
         events = cachedEvents,
@@ -143,37 +144,37 @@ fun LapEditHost(
         onAssignEvent = { tag ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setEvent(lapId, tag) } }
-                summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
             }
         },
         tyre = current.tyre,
         onAssignTyre = { compound ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setTyre(lapId, compound) } }
-                summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
             }
         },
         tcs = current.tcs,
         onAssignTcs = { level ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setTcs(lapId, level) } }
-                summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
             }
         },
         brakeBalance = current.brakeBalance,
         onAssignBrakeBalance = { level ->
             scope.launch {
                 withContext(Dispatchers.IO) { runCatching { store.setBrakeBalance(lapId, level) } }
-                summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
             }
         },
         publishing = publishing,
         publishMessage = publishMessage,
         onPublish = {
             if (publishing) return@EditLapSheet
-            val tokens = AccountTokenStore(context)
             val currentToken = tokens.token()
-            if (currentToken == null) {
+            val accountId = tokens.accountId()
+            if (currentToken == null || accountId == null) {
                 publishMessage = "Sign in from Settings to publish."
                 onMessage("Sign in from Settings to publish.")
             } else {
@@ -181,12 +182,12 @@ fun LapEditHost(
                 publishMessage = null
                 scope.launch {
                     val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { currentToken }
-                    val outcome = PublishFlow(store, api) { psn ->
+                    val outcome = PublishFlow(store, api, accountId) { psn ->
                         psn?.let { profileStore.profile(it)?.countryCode }
                     }.publish(lapId) { publishMessage = it }
                     publishMessage = outcome.message
                     publishing = false
-                    summary = withContext(Dispatchers.IO) { store.summaries().firstOrNull { it.lapId == lapId } }
+                    summary = withContext(Dispatchers.IO) { store.summaries(tokens.accountId()).firstOrNull { it.lapId == lapId } }
                 }
             }
         },

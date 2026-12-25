@@ -14,6 +14,7 @@ import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapOrigin
 import io.github.jlai403.lapcraft.core.session.LapRecord
 import io.github.jlai403.lapcraft.core.session.LapStore
+import io.github.jlai403.lapcraft.core.session.PublishedRef
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -29,12 +30,15 @@ class PublishLapTest {
         val store = store(root, "lap-1")
         val api = FakeApi()
 
-        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-1")) }
+        val result = runBlocking { PublishLap(store, api, "acct-a").publish(LapId("lap-1")) }
 
         assertTrue(result is CommunityOutcome.Ok<*>)
         val report = (result as CommunityOutcome.Ok<PublishReport>).value
         assertEquals("2026-12-12T00:00:00Z", report.publishedAt)
-        assertEquals(report.id, store.load(LapId("lap-1"))?.published?.id)
+        assertEquals(
+            PublishedRef(report.id, "2026-12-12T00:00:00Z", "acct-a"),
+            store.load(LapId("lap-1"))?.published,
+        )
     }
 
     @Test
@@ -42,7 +46,7 @@ class PublishLapTest {
         val store = store(root, "lap-2")
         val api = FakeApi().apply { gateRefusal = "driver_required_for_listing" }
 
-        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-2")) }
+        val result = runBlocking { PublishLap(store, api, "acct-a").publish(LapId("lap-2")) }
 
         assertEquals(CommunityOutcome.Refused("driver_required_for_listing"), result)
         assertNull(store.load(LapId("lap-2"))?.published)
@@ -53,7 +57,7 @@ class PublishLapTest {
         val store = store(root, "lap-3")
         val api = FakeApi().apply { uploadRefusal = "bad_magic" }
 
-        val result = runBlocking { PublishLap(store, api).publish(LapId("lap-3")) }
+        val result = runBlocking { PublishLap(store, api, "acct-a").publish(LapId("lap-3")) }
 
         assertEquals(CommunityOutcome.Refused("bad_magic"), result)
         assertNull(store.load(LapId("lap-3"))?.published)
@@ -63,7 +67,7 @@ class PublishLapTest {
     fun `a fetched lap is not the account's to publish`(@TempDir root: Path) {
         val store = store(root, "lap-4", origin = LapOrigin.Fetched)
 
-        val result = runBlocking { PublishLap(store, FakeApi()).publish(LapId("lap-4")) }
+        val result = runBlocking { PublishLap(store, FakeApi(), "acct-a").publish(LapId("lap-4")) }
 
         assertEquals(CommunityOutcome.Refused("forbidden"), result)
     }

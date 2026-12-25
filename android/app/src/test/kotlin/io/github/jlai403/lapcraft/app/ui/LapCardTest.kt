@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -132,7 +133,10 @@ class LapCardTest {
         compose.setContent {
             LapCraftTheme {
                 LapCard(
-                    lap.copy(published = PublishedRef("lap-1", "2026-12-12T00:00:00Z")),
+                    lap.copy(
+                        published = PublishedRef("lap-1", "2026-12-12T00:00:00Z"),
+                        publishedHere = true,
+                    ),
                     null,
                     false,
                     null,
@@ -147,6 +151,32 @@ class LapCardTest {
     }
 
     @Test
+    fun `a lap published by another account shows its owner without publish actions`() {
+        compose.setContent {
+            LapCraftTheme {
+                LapCard(
+                    lap.copy(
+                        published = PublishedRef("lap-1", "2026-12-12T00:00:00Z", "acct-a"),
+                        actions = setOf(LapAction.Edit),
+                        publishedElsewhere = true,
+                    ),
+                    null,
+                    false,
+                    null,
+                    { _ -> },
+                    { _ -> },
+                    { _ -> },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Published by another account").assertExists()
+        compose.onNodeWithTag("lap-card").performTouchInput { longClick() }
+        assertEquals(0, compose.onAllNodesWithTag("lap-menu-publish").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithTag("lap-menu-unpublish").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun `a published lap offers unpublish in its menu`() {
         var unpublished = 0
         compose.setContent {
@@ -155,6 +185,7 @@ class LapCardTest {
                     lap.copy(
                         published = PublishedRef("lap-1", "2026-12-12T00:00:00Z"),
                         actions = setOf(LapAction.Unpublish, LapAction.Edit),
+                        publishedHere = true,
                     ),
                     null,
                     false,

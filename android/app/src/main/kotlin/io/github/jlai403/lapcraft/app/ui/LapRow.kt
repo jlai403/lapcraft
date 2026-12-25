@@ -41,6 +41,7 @@ internal fun LapRowContent(
     showFastestLabel: Boolean = true,
     dateLabel: String? = null,
     published: Boolean = false,
+    publishedElsewhere: Boolean = false,
     fetched: Boolean = false,
     hasReplay: Boolean = false,
     replayPending: Boolean = false,
@@ -126,7 +127,11 @@ internal fun LapRowContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (published) {
-                        StatusPill("Published", FilterIcons.Groups, AccentCyan)
+                        StatusPill(
+                            if (publishedElsewhere) "Published by another account" else "Published",
+                            FilterIcons.Groups,
+                            AccentCyan,
+                        )
                     }
                     if (fetched) {
                         StatusPill("Fetched", FilterIcons.Download, GhostSlate)
