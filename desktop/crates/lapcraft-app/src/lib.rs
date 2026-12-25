@@ -1,6 +1,8 @@
+pub mod analytics;
 mod capture;
 mod capture_runtime;
 mod catalog;
+pub mod community;
 pub mod events;
 mod file_route;
 mod library;
@@ -10,13 +12,19 @@ pub mod profiles;
 mod reencode;
 mod replay;
 pub mod secrets;
+pub mod settings_sync;
 
+pub use analytics::{AnalyticsEvent, AnalyticsGate, AnalyticsSender, sanitize_properties};
 pub use capture::{
     CaptureConfig, CaptureEvent, CaptureHandle, PS5_ADDRESS_NOTICE, TelemetryUiState,
     capture_config_from_settings, capture_save_lap, ps5_configured, start_capture,
 };
 pub use capture_runtime::CaptureRuntime;
 pub use catalog::Catalog;
+pub use community::{
+    FetchReport, UnpublishReport, download_fetched_replay, fetch_lap_to_library,
+    fetched_replay_staging_path, local_remove_lap, unpublish_lap,
+};
 pub use events::{
     RefreshResult, auto_tag_lap, event_suggestions, refresh_events, repair_championship_tags,
     repair_daily_tags,
@@ -38,4 +46,11 @@ pub use replay::{
     HUD_PROBES, HudProbeView, HudSyncOutcome, ReplayEvent, ReplayHandle, ReplaySaveOutcome,
     ReplaySyncPreview, build_still, discard_pending, frame_step, lap_span_ms, remove_replay,
     snap_to_frame, start_replay_import, start_replay_save, start_replay_stills, sync_preview,
+};
+pub use secrets::{
+    ACCOUNT_SESSION_TOKEN, CommunitySession, SESSION_NOT_REMEMBERED_NOTICE, SessionStatus,
+};
+pub use settings_sync::{
+    SYNC_DEBOUNCE_MS, SettingsSync, SyncReport, SyncState, sync_allowlist, sync_defaults,
+    sync_excluded_keys, sync_snapshot,
 };

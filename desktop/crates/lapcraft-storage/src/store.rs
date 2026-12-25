@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,8 @@ pub enum LapError {
     EmptyClip,
     #[error("fetched lap is read-only")]
     ReadOnly,
+    #[error("published lap id is retired")]
+    PublishedIdRetired,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -143,6 +146,159 @@ impl LapStore {
             .to_json_pretty()
             .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
         write_atomic(&dir.join("lap.json"), text.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn write_fetched(
+        &self,
+        id: &str,
+        record: &LapRecord,
+        telemetry: &[u8],
+    ) -> Result<bool, LapError> {
+        if self.has_lap(id) {
+            return Ok(false);
+        }
+        let dir = self.lap_dir(id)?;
+        let mut stored = record.clone();
+        stored.schema_version = 3;
+        stored.origin = LapOrigin::Fetched;
+        if let Some(published) = &stored.published
+            && self.is_published_id_retired(&published.id)
+        {
+            return Err(LapError::PublishedIdRetired);
+        }
+        validate_record(&stored).map_err(LapError::InvalidRecord)?;
+        lapcraft_formats::validate_telemetry_header(telemetry)
+            .map_err(|error| LapError::InvalidTelemetry(error.to_string()))?;
+        let existed = dir.exists();
+        fs::create_dir_all(&dir)?;
+        let result = (|| -> Result<(), LapError> {
+            write_atomic(&dir.join("lap.gt7lap"), telemetry)?;
+            let text = stored
+                .to_json_pretty()
+                .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
+            write_atomic(&dir.join("lap.json"), text.as_bytes())?;
+            Ok(())
+        })();
+        if result.is_err() && !existed {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        result.map(|()| true)
+    }
+
+    pub fn update_fetched(
+        &self,
+        id: &str,
+        record: &LapRecord,
+    ) -> Result<Option<LapRecord>, LapError> {
+        let Some(existing) = self.load(id) else {
+            return Ok(None);
+        };
+        if existing.origin != LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
+        let mut stored = record.clone();
+        stored.schema_version = 3;
+        stored.origin = LapOrigin::Fetched;
+        if let Some(published) = &stored.published
+            && self.is_published_id_retired(&published.id)
+        {
+            return Err(LapError::PublishedIdRetired);
+        }
+        validate_record(&stored).map_err(LapError::InvalidRecord)?;
+        self.save(id, &stored)?;
+        Ok(Some(LapRecord {
+            schema_version: 3,
+            ..stored
+        }))
+    }
+
+    pub fn fetched_replay_target(&self, id: &str) -> Result<PathBuf, LapError> {
+        let Some(record) = self.load(id) else {
+            return Err(LapError::MissingRecord);
+        };
+        if record.origin != LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
+        let dir = self.lap_dir(id)?;
+        fs::create_dir_all(&dir)?;
+        Ok(dir.join("replay.mp4"))
+    }
+
+    pub fn fetched_replay_staging_path(&self, id: &str) -> Result<PathBuf, LapError> {
+        let mut path = self.fetched_replay_target(id)?.into_os_string();
+        path.push(".tmp");
+        Ok(PathBuf::from(path))
+    }
+
+    pub fn mark_published(
+        &self,
+        id: &str,
+        published: Option<PublishedRef>,
+    ) -> Result<Option<LapRecord>, LapError> {
+        let Some(mut record) = self.load(id) else {
+            return Ok(None);
+        };
+        if record.origin == LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
+        if let Some(target) = &published {
+            if !valid_id(&target.id) {
+                return Err(LapError::InvalidId);
+            }
+            if self.is_published_id_retired(&target.id) {
+                return Err(LapError::PublishedIdRetired);
+            }
+        } else if let Some(previous) = &record.published
+            && valid_id(&previous.id)
+        {
+            self.retire_published_id(&previous.id)?;
+        }
+        record.published = published;
+        self.save(id, &record)?;
+        Ok(Some(LapRecord {
+            schema_version: 3,
+            ..record
+        }))
+    }
+
+    pub fn retire_published_id(&self, server_id: &str) -> Result<(), LapError> {
+        if !valid_id(server_id) {
+            return Err(LapError::InvalidId);
+        }
+        let mut retired = self.read_retired_published_ids();
+        if retired.insert(server_id.to_owned()) {
+            self.write_retired_published_ids(&retired)?;
+        }
+        Ok(())
+    }
+
+    pub fn is_published_id_retired(&self, server_id: &str) -> bool {
+        self.read_retired_published_ids().contains(server_id)
+    }
+
+    pub fn retired_published_ids(&self) -> Vec<String> {
+        self.read_retired_published_ids().into_iter().collect()
+    }
+
+    fn retired_published_path(&self) -> PathBuf {
+        self.root_dir.join("retired-published.json")
+    }
+
+    fn read_retired_published_ids(&self) -> BTreeSet<String> {
+        let Ok(text) = fs::read_to_string(self.retired_published_path()) else {
+            return BTreeSet::new();
+        };
+        serde_json::from_str::<Vec<String>>(&text)
+            .map(|ids| ids.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn write_retired_published_ids(&self, ids: &BTreeSet<String>) -> Result<(), LapError> {
+        let list: Vec<&String> = ids.iter().collect();
+        let text = serde_json::to_string_pretty(&list)
+            .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
+        write_atomic(&self.retired_published_path(), text.as_bytes())?;
         Ok(())
     }
 

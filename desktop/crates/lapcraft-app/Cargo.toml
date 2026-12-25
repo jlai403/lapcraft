@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 lapcraft-domain = { path = "../lapcraft-domain" }
+lapcraft-community = { path = "../lapcraft-community" }
 lapcraft-formats = { path = "../lapcraft-formats" }
 lapcraft-media = { path = "../lapcraft-media" }
 lapcraft-storage = { path = "../lapcraft-storage" }

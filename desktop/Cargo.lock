@@ -3298,6 +3298,7 @@ dependencies = [
 name = "lapcraft-app"
 version = "0.1.0"
 dependencies = [
+ "lapcraft-community",
  "lapcraft-conformance",
  "lapcraft-domain",
  "lapcraft-formats",

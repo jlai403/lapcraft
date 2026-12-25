@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub const GRIDSTATS_API_KEY: &str = "gridstats-api-key";
+pub const ACCOUNT_SESSION_TOKEN: &str = "account-session-token";
+pub const SESSION_NOT_REMEMBERED_NOTICE: &str =
+    "Secure storage is unavailable. Sign-in cannot be remembered.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretError {
@@ -94,5 +98,98 @@ impl SecretStore for MemorySecretStore {
             .map_err(|_| SecretError::Failed("memory secret store lock poisoned".into()))?;
         values.remove(key);
         Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionStatus {
+    pub signed_in: bool,
+    pub remembered: bool,
+}
+
+impl SessionStatus {
+    pub fn cannot_be_remembered(&self) -> bool {
+        self.signed_in && !self.remembered
+    }
+
+    pub fn notice(&self) -> Option<&'static str> {
+        if self.cannot_be_remembered() {
+            Some(SESSION_NOT_REMEMBERED_NOTICE)
+        } else {
+            None
+        }
+    }
+}
+
+pub struct CommunitySession {
+    secrets: Arc<dyn SecretStore>,
+    token: Mutex<Option<String>>,
+    remembered: AtomicBool,
+}
+
+impl CommunitySession {
+    pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
+        let (token, remembered) = match secrets.get(ACCOUNT_SESSION_TOKEN) {
+            Ok(Some(token)) if !token.trim().is_empty() => (Some(token), true),
+            _ => (None, false),
+        };
+        Self {
+            secrets,
+            token: Mutex::new(token),
+            remembered: AtomicBool::new(remembered),
+        }
+    }
+
+    pub fn token(&self) -> Option<String> {
+        self.token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn remember(&self, token: &str) -> SessionStatus {
+        if token.trim().is_empty() {
+            return self.clear();
+        }
+        *self
+            .token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(token.to_owned());
+        let persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, token).is_ok();
+        self.remembered.store(persisted, Ordering::SeqCst);
+        self.status()
+    }
+
+    pub fn clear(&self) -> SessionStatus {
+        *self
+            .token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let _ = self.secrets.delete(ACCOUNT_SESSION_TOKEN);
+        self.remembered.store(false, Ordering::SeqCst);
+        self.status()
+    }
+
+    pub fn status(&self) -> SessionStatus {
+        let signed_in = self
+            .token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        SessionStatus {
+            signed_in,
+            remembered: signed_in && self.remembered.load(Ordering::SeqCst),
+        }
+    }
+}
+
+impl fmt::Debug for CommunitySession {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let status = self.status();
+        formatter
+            .debug_struct("CommunitySession")
+            .field("signed_in", &status.signed_in)
+            .field("remembered", &status.remembered)
+            .finish()
     }
 }
