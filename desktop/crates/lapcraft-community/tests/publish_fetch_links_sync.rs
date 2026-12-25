@@ -267,12 +267,7 @@ fn community_links_require_supported_hosts_and_lap_path() {
             .lap_id,
         "lap-1234abcd-0000"
     );
-    assert_eq!(
-        parse_community_link("  https://preview.lapcraft.jlai.ca/l/lap-1234abcd-0000  ")
-            .unwrap()
-            .url,
-        "https://preview.lapcraft.jlai.ca/l/lap-1234abcd-0000"
-    );
+    assert!(parse_community_link("https://preview.lapcraft.jlai.ca/l/lap-1234abcd-0000").is_none());
     assert!(parse_community_link("").is_none());
     assert!(parse_community_link("lap-1234abcd-0000").is_none());
     assert!(parse_community_link("https://example.com/l/lap-1234abcd-0000").is_none());

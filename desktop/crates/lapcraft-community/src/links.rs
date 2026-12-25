@@ -1,9 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-pub const SUPPORTED_LINK_HOSTS: [&str; 4] = [
+pub const SUPPORTED_LINK_HOSTS: [&str; 3] = [
     "lapcraft.jlai.ca",
     "app.lapcraft.jlai.ca",
-    "preview.lapcraft.jlai.ca",
     "preview.app.lapcraft.jlai.ca",
 ];
 

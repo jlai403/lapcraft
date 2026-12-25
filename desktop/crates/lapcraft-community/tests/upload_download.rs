@@ -2,7 +2,9 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lapcraft_community::{
@@ -242,15 +244,41 @@ impl CommunityApi for FakeApi {
     }
 }
 
-fn temp_path(name: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "lapcraft-community-{}-{nanos}-{name}",
-        std::process::id()
-    ))
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+struct TempFile {
+    path: PathBuf,
+}
+
+impl TempFile {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "lapcraft-community-{}-{nanos}-{seq}-{name}",
+            std::process::id()
+        ));
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn temp_path(&self) -> PathBuf {
+        PathBuf::from(format!("{}.tmp", self.path.display()))
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(self.temp_path());
+        let _ = fs::remove_file(PathBuf::from(format!("{}.bak", self.path.display())));
+    }
 }
 
 #[test]
@@ -375,6 +403,7 @@ fn upload_state_rejects_invalid_resume_offsets_and_parts() {
             etag: "etag-1".to_owned(),
         }],
     };
+    assert!(ClipUploader::resume(&api, "lap-1", 20, base.clone()).is_ok());
     let mut bad_offset = base.clone();
     bad_offset.offset = 21;
     assert!(ClipUploader::resume(&api, "lap-1", 20, bad_offset).is_err());
@@ -387,131 +416,242 @@ fn upload_state_rejects_invalid_resume_offsets_and_parts() {
         etag: "etag-2".to_owned(),
     }];
     assert!(ClipUploader::resume(&api, "lap-1", 20, bad_parts).is_err());
-    let mut offset_without_parts = base;
+    let mut offset_without_parts = base.clone();
     offset_without_parts.parts.clear();
     assert!(ClipUploader::resume(&api, "lap-1", 20, offset_without_parts).is_err());
+    let mut non_boundary_offset = base.clone();
+    non_boundary_offset.offset = 10;
+    assert!(ClipUploader::resume(&api, "lap-1", 20, non_boundary_offset).is_err());
+    let mut offset_zero_with_parts = base.clone();
+    offset_zero_with_parts.offset = 0;
+    assert!(ClipUploader::resume(&api, "lap-1", 20, offset_zero_with_parts).is_err());
+    let mut zero_part_bytes = base.clone();
+    zero_part_bytes.part_bytes = 0;
+    assert!(ClipUploader::resume(&api, "lap-1", 20, zero_part_bytes).is_err());
+    let impossible_count = ClipUploadState {
+        upload_id: "upload-1".to_owned(),
+        part_bytes: 8,
+        max_bytes: 100,
+        total_bytes: 20,
+        offset: 20,
+        parts: vec![
+            ClipPart {
+                part_number: 1,
+                etag: "etag-1".to_owned(),
+            },
+            ClipPart {
+                part_number: 2,
+                etag: "etag-2".to_owned(),
+            },
+            ClipPart {
+                part_number: 3,
+                etag: "etag-3".to_owned(),
+            },
+            ClipPart {
+                part_number: 4,
+                etag: "etag-4".to_owned(),
+            },
+        ],
+    };
+    assert!(ClipUploader::resume(&api, "lap-1", 20, impossible_count).is_err());
+    let complete = ClipUploadState {
+        upload_id: "upload-1".to_owned(),
+        part_bytes: 8,
+        max_bytes: 100,
+        total_bytes: 20,
+        offset: 20,
+        parts: vec![
+            ClipPart {
+                part_number: 1,
+                etag: "etag-1".to_owned(),
+            },
+            ClipPart {
+                part_number: 2,
+                etag: "etag-2".to_owned(),
+            },
+            ClipPart {
+                part_number: 3,
+                etag: "etag-3".to_owned(),
+            },
+        ],
+    };
+    assert!(ClipUploader::resume(&api, "lap-1", 20, complete).is_ok());
+    let empty_start = ClipUploadState {
+        upload_id: "upload-1".to_owned(),
+        part_bytes: 8,
+        max_bytes: 100,
+        total_bytes: 20,
+        offset: 0,
+        parts: Vec::new(),
+    };
+    assert!(ClipUploader::resume(&api, "lap-1", 20, empty_start).is_ok());
 }
 
 #[test]
 fn upload_file_reads_from_disk_and_missing_file_is_reported() {
-    let path = temp_path("replay.mp4");
-    fs::write(&path, (0..20).collect::<Vec<u8>>()).unwrap();
+    let file = TempFile::new("replay.mp4");
+    fs::write(file.path(), (0..20).collect::<Vec<u8>>()).unwrap();
     let api = FakeApi::new(8);
     let mut progress = Vec::new();
-    let (bytes, state) = upload_clip_file(&api, "lap-1", &path, None, &mut |sent, total| {
+    let (bytes, state) = upload_clip_file(&api, "lap-1", file.path(), None, &mut |sent, total| {
         progress.push((sent, total))
     })
     .unwrap();
     assert_eq!(bytes, 20);
     assert_eq!(state.offset, 20);
     assert_eq!(progress, vec![(8, 20), (16, 20), (20, 20)]);
-    fs::remove_file(&path).unwrap();
 
-    let missing = temp_path("missing.mp4");
-    let error = upload_clip_file(&api, "lap-1", &missing, None, &mut |_, _| {}).unwrap_err();
+    let missing = TempFile::new("missing.mp4");
+    let failure =
+        upload_clip_file(&api, "lap-1", missing.path(), None, &mut |_, _| {}).unwrap_err();
     assert_eq!(
-        error,
+        failure.error,
         CommunityError::Failed("This lap has no replay to upload.".to_owned())
     );
+    assert_eq!(failure.state, None);
     assert_eq!(api.begin_calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn upload_clip_file_failure_preserves_partial_state_for_resume() {
+    let file = TempFile::new("replay.mp4");
+    fs::write(file.path(), (0..20).collect::<Vec<u8>>()).unwrap();
+    let api = FakeApi::new(8);
+    api.refuse(2);
+    let failure = upload_clip_file(&api, "lap-1", file.path(), None, &mut |_, _| {}).unwrap_err();
+    assert_eq!(failure.error.code(), Some("quota_exceeded"));
+    let state = *failure.state.unwrap();
+    assert_eq!(state.offset, 8);
+    assert_eq!(state.parts.len(), 1);
+    assert!(api.completed.lock().unwrap().is_none());
+
+    api.allow_all_parts();
+    let (bytes, completed) =
+        upload_clip_file(&api, "lap-1", file.path(), Some(state), &mut |_, _| {}).unwrap();
+    assert_eq!(bytes, 20);
+    assert_eq!(completed.offset, 20);
+    assert_eq!(completed.parts.len(), 3);
+    assert_eq!(
+        api.calls(),
+        vec![
+            PartCall::Part {
+                part_number: 1,
+                offset: 0,
+                bytes: 8
+            },
+            PartCall::Part {
+                part_number: 2,
+                offset: 8,
+                bytes: 8
+            },
+            PartCall::Part {
+                part_number: 2,
+                offset: 8,
+                bytes: 8
+            },
+            PartCall::Part {
+                part_number: 3,
+                offset: 16,
+                bytes: 4
+            },
+        ]
+    );
 }
 
 #[test]
 fn empty_replay_is_reported_before_begin() {
     let api = FakeApi::new(8);
-    let path = temp_path("empty.mp4");
-    fs::write(&path, []).unwrap();
-    let error = upload_clip_file(&api, "lap-1", &path, None, &mut |_, _| {}).unwrap_err();
+    let file = TempFile::new("empty.mp4");
+    fs::write(file.path(), []).unwrap();
+    let failure = upload_clip_file(&api, "lap-1", file.path(), None, &mut |_, _| {}).unwrap_err();
     assert_eq!(
-        error,
+        failure.error,
         CommunityError::Failed("This lap has no replay to upload.".to_owned())
     );
+    assert_eq!(failure.state, None);
     assert!(api.begin_calls.lock().unwrap().is_empty());
-    fs::remove_file(&path).unwrap();
 }
 
 #[test]
 fn download_writes_temp_then_replaces_target_atomically() {
-    let target = temp_path("replay.mp4");
+    let target = TempFile::new("replay.mp4");
+    let temp = target.temp_path();
     let api = FakeApi::new(8);
     api.plan_download(DownloadPlan::full(b"clip-bytes"));
     let mut progress = Vec::new();
-    let bytes = download_clip_to_file(&api, "lap-1", &target, false, &mut |sent, total| {
+    let bytes = download_clip_to_file(&api, "lap-1", target.path(), false, &mut |sent, total| {
         progress.push((sent, total));
     })
     .unwrap();
     assert_eq!(bytes, 10);
-    assert_eq!(fs::read(&target).unwrap(), b"clip-bytes");
-    assert!(!std::path::PathBuf::from(format!("{}.tmp", target.display())).exists());
+    assert_eq!(fs::read(target.path()).unwrap(), b"clip-bytes");
+    assert!(!temp.exists());
     assert_eq!(*api.download_offsets.lock().unwrap(), vec![0]);
     assert_eq!(progress, vec![(10, 10)]);
-    fs::remove_file(&target).unwrap();
 }
 
 #[test]
 fn interrupted_download_keeps_partial_and_resumes_from_range_offset() {
-    let target = temp_path("replay.mp4");
-    let temp = std::path::PathBuf::from(format!("{}.tmp", target.display()));
+    let target = TempFile::new("replay.mp4");
+    let temp = target.temp_path();
     let api = FakeApi::new(8);
     api.plan_download(DownloadPlan::partial(b"abcdef", 3));
     api.plan_download(DownloadPlan::full(b"abcdef"));
-    let error = download_clip_to_file(&api, "lap-1", &target, true, &mut |_, _| {}).unwrap_err();
+    let error =
+        download_clip_to_file(&api, "lap-1", target.path(), true, &mut |_, _| {}).unwrap_err();
     assert!(matches!(error, CommunityError::Unavailable(_)));
-    assert!(!target.exists());
+    assert!(!target.path().exists());
     assert_eq!(fs::read(&temp).unwrap(), b"abc");
 
     let mut progress = Vec::new();
-    let bytes = download_clip_to_file(&api, "lap-1", &target, true, &mut |sent, total| {
+    let bytes = download_clip_to_file(&api, "lap-1", target.path(), true, &mut |sent, total| {
         progress.push((sent, total));
     })
     .unwrap();
     assert_eq!(bytes, 6);
-    assert_eq!(fs::read(&target).unwrap(), b"abcdef");
+    assert_eq!(fs::read(target.path()).unwrap(), b"abcdef");
     assert!(!temp.exists());
     assert_eq!(*api.download_offsets.lock().unwrap(), vec![0, 3]);
     assert_eq!(progress.last(), Some(&(3, 6)));
-    fs::remove_file(&target).unwrap();
 }
 
 #[test]
 fn failed_download_leaves_existing_target_untouched() {
-    let target = temp_path("replay.mp4");
-    fs::write(&target, b"old-replay").unwrap();
+    let target = TempFile::new("replay.mp4");
+    fs::write(target.path(), b"old-replay").unwrap();
     let api = FakeApi::new(8);
     api.plan_download(DownloadPlan::partial(b"new-replay", 4));
-    let error = download_clip_to_file(&api, "lap-1", &target, false, &mut |_, _| {}).unwrap_err();
+    let error =
+        download_clip_to_file(&api, "lap-1", target.path(), false, &mut |_, _| {}).unwrap_err();
     assert!(matches!(error, CommunityError::Unavailable(_)));
-    assert_eq!(fs::read(&target).unwrap(), b"old-replay");
-    fs::remove_file(&target).unwrap();
+    assert_eq!(fs::read(target.path()).unwrap(), b"old-replay");
 }
 
 #[test]
 fn download_resets_partial_when_server_ignores_range() {
-    let target = temp_path("replay.mp4");
-    let temp = std::path::PathBuf::from(format!("{}.tmp", target.display()));
+    let target = TempFile::new("replay.mp4");
+    let temp = target.temp_path();
     let api = FakeApi::new(8);
     api.plan_download(DownloadPlan::partial(b"abcdef", 3));
     api.plan_download(DownloadPlan::ignores_range(b"abcdef"));
-    let _ = download_clip_to_file(&api, "lap-1", &target, true, &mut |_, _| {});
+    let _ = download_clip_to_file(&api, "lap-1", target.path(), true, &mut |_, _| {});
     assert_eq!(fs::read(&temp).unwrap(), b"abc");
-    let bytes = download_clip_to_file(&api, "lap-1", &target, true, &mut |_, _| {}).unwrap();
+    let bytes = download_clip_to_file(&api, "lap-1", target.path(), true, &mut |_, _| {}).unwrap();
     assert_eq!(bytes, 6);
-    assert_eq!(fs::read(&target).unwrap(), b"abcdef");
+    assert_eq!(fs::read(target.path()).unwrap(), b"abcdef");
     assert_eq!(*api.download_offsets.lock().unwrap(), vec![0, 3]);
-    fs::remove_file(&target).unwrap();
 }
 
 #[test]
 fn download_without_resume_discards_stale_temp_file() {
-    let target = temp_path("replay.mp4");
-    let temp = std::path::PathBuf::from(format!("{}.tmp", target.display()));
+    let target = TempFile::new("replay.mp4");
+    let temp = target.temp_path();
     fs::write(&temp, b"stale").unwrap();
     let api = FakeApi::new(8);
     api.plan_download(DownloadPlan::full(b"fresh"));
-    let bytes = download_clip_to_file(&api, "lap-1", &target, false, &mut |_, _| {}).unwrap();
+    let bytes = download_clip_to_file(&api, "lap-1", target.path(), false, &mut |_, _| {}).unwrap();
     assert_eq!(bytes, 5);
-    assert_eq!(fs::read(&target).unwrap(), b"fresh");
+    assert_eq!(fs::read(target.path()).unwrap(), b"fresh");
     assert!(!temp.exists());
     assert_eq!(*api.download_offsets.lock().unwrap(), vec![0]);
-    fs::remove_file(&target).unwrap();
 }

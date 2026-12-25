@@ -262,11 +262,6 @@ pub fn draft_body(record: &LapRecord, server_id: &str) -> DraftBody {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdBody {
-    pub id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckBody {
     pub status: String,

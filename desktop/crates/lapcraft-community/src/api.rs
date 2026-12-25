@@ -16,7 +16,7 @@ use crate::dto::{
 };
 use crate::error::CommunityError;
 use crate::fetch::{FetchedLap, fetch_lap};
-use crate::publish::{PublishKey, PublishedLap, publish_lap};
+use crate::publish::{PublishKey, PublishedLap, publish_lap, valid_lap_id};
 
 const JSON: &str = "application/json";
 const OCTETS: &str = "application/octet-stream";
@@ -438,6 +438,7 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
     }
 
     fn create_draft(&self, record: &LapRecord, server_id: &str) -> Result<(), CommunityError> {
+        let server_id = valid_server_id(server_id)?;
         let body = draft_body(record, server_id);
         let response = self.send_json(HttpMethod::Post, "/v1/laps", &body)?;
         if (200..300).contains(&response.status) || response.status == 409 {
@@ -455,7 +456,8 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
         server_id: &str,
         bytes: &[u8],
     ) -> Result<(), CommunityError> {
-        let mut path = format!("/v1/laps/{server_id}/telemetry");
+        let segment = lap_segment(server_id)?;
+        let mut path = format!("/v1/laps/{segment}/telemetry");
         if record.end_tick_nanos > record.start_tick_nanos {
             path.push_str(&format!(
                 "?startTickNanos={}&endTickNanos={}",
@@ -475,7 +477,8 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
 
     fn publish(&self, server_id: &str) -> Result<PublishedLap, CommunityError> {
         let body = serde_json::json!({});
-        let path = format!("/v1/laps/{server_id}/publish");
+        let segment = lap_segment(server_id)?;
+        let path = format!("/v1/laps/{segment}/publish");
         let response = self.send_json(HttpMethod::Post, &path, &body)?;
         self.ensure_ok(&response)?;
         let lap: LapBody = self.decode(&response, "The server returned an unreadable lap.")?;
@@ -486,7 +489,8 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
     }
 
     fn fetch_metadata(&self, server_id: &str) -> Result<LapMetadata, CommunityError> {
-        let path = format!("/v1/laps/{server_id}");
+        let segment = lap_segment(server_id)?;
+        let path = format!("/v1/laps/{segment}");
         let response = self.send_empty(HttpMethod::Get, &path, JSON)?;
         self.ensure_ok(&response)?;
         let lap: LapBody = self.decode(&response, "The server returned an unreadable lap.")?;
@@ -494,7 +498,8 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
     }
 
     fn fetch_telemetry(&self, server_id: &str) -> Result<Vec<u8>, CommunityError> {
-        let path = format!("/v1/laps/{server_id}/telemetry");
+        let segment = lap_segment(server_id)?;
+        let path = format!("/v1/laps/{segment}/telemetry");
         let response = self.send_empty(HttpMethod::Get, &path, OCTETS)?;
         self.ensure_ok(&response)?;
         Ok(response.body)
@@ -502,7 +507,8 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
 
     fn begin_clip(&self, server_id: &str, bytes: u64) -> Result<ClipTicket, CommunityError> {
         let body = ClipStartBody { bytes };
-        let path = format!("/v1/laps/{server_id}/clip");
+        let segment = lap_segment(server_id)?;
+        let path = format!("/v1/laps/{segment}/clip");
         let response = self.send_json(HttpMethod::Post, &path, &body)?;
         self.ensure_ok(&response)?;
         let ticket: ClipTicketBody =
@@ -522,8 +528,9 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
         _offset: u64,
         bytes: &[u8],
     ) -> Result<ClipPart, CommunityError> {
+        let segment = lap_segment(server_id)?;
         let path = format!(
-            "/v1/laps/{server_id}/clip/parts/{part_number}?uploadId={}",
+            "/v1/laps/{segment}/clip/parts/{part_number}?uploadId={}",
             encode_query(upload_id)
         );
         let mut request =
@@ -560,7 +567,8 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
                 })
                 .collect(),
         };
-        let path = format!("/v1/laps/{server_id}/clip/complete");
+        let segment = lap_segment(server_id)?;
+        let path = format!("/v1/laps/{segment}/clip/complete");
         let response = self.send_json(HttpMethod::Post, &path, &body)?;
         self.ensure_ok(&response)?;
         let receipt: ClipReceiptBody =
@@ -575,7 +583,8 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
         sink: &mut dyn ClipSink,
         on_progress: &mut dyn FnMut(u64, u64),
     ) -> Result<ClipDownload, CommunityError> {
-        let path = format!("/v1/laps/{server_id}/clip");
+        let segment = lap_segment(server_id)?;
+        let path = format!("/v1/laps/{segment}/clip");
         let mut request = self.request(HttpMethod::Get, &path, None, None, MP4);
         if offset > 0 {
             request
@@ -586,6 +595,19 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
             .transport
             .download(&request)
             .map_err(CommunityError::unavailable)?;
+        if response.status == 416
+            && offset > 0
+            && response
+                .header("Content-Range")
+                .and_then(parse_unsatisfied_total)
+                == Some(offset)
+        {
+            return Ok(ClipDownload {
+                written: 0,
+                total_bytes: Some(offset),
+                resumed: true,
+            });
+        }
         if !(200..300).contains(&response.status) {
             let mut body = Vec::new();
             let _ = (&mut response.body)
@@ -593,11 +615,34 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
                 .read_to_end(&mut body);
             return Err(CommunityError::from_response(response.status, &body));
         }
+        let content_range = if response.status == 206 {
+            let Some(range) = response
+                .header("Content-Range")
+                .and_then(parse_content_range)
+            else {
+                return Err(CommunityError::Failed(
+                    "The server returned an invalid replay range.".to_owned(),
+                ));
+            };
+            if range.start != offset {
+                return Err(CommunityError::Failed(
+                    "The server returned an invalid replay range.".to_owned(),
+                ));
+            }
+            Some(range)
+        } else {
+            None
+        };
         let resumed = offset > 0 && response.status == 206;
         if offset > 0 && !resumed {
             sink.reset().map_err(CommunityError::Failed)?;
         }
-        let total_bytes = total_bytes_of(&response, offset, resumed);
+        let total_bytes = total_bytes_of(
+            &response,
+            offset,
+            resumed,
+            content_range.and_then(|r| r.total),
+        );
         let mut buffer = vec![0u8; 64 * 1024];
         let mut written = 0u64;
         loop {
@@ -611,7 +656,12 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
             sink.write(&buffer[..read])
                 .map_err(CommunityError::Failed)?;
             written += read as u64;
-            on_progress(written, total_bytes.unwrap_or(0));
+            let downloaded = if resumed {
+                offset.saturating_add(written)
+            } else {
+                written
+            };
+            on_progress(downloaded, total_bytes.unwrap_or(0));
         }
         Ok(ClipDownload {
             written,
@@ -621,7 +671,8 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
     }
 
     fn unpublish(&self, server_id: &str) -> Result<(), CommunityError> {
-        let path = format!("/v1/laps/{server_id}");
+        let segment = lap_segment(server_id)?;
+        let path = format!("/v1/laps/{segment}");
         let response = self.send_empty(HttpMethod::Delete, &path, JSON)?;
         if (200..300).contains(&response.status) || response.status == 404 {
             return Ok(());
@@ -633,13 +684,56 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
     }
 }
 
-fn total_bytes_of(response: &DownloadResponse, offset: u64, resumed: bool) -> Option<u64> {
-    if let Some(total) = response.header("Content-Range").and_then(|content_range| {
-        content_range
-            .rsplit_once('/')
-            .and_then(|(_, total)| total.trim().parse::<u64>().ok())
-    }) {
-        return Some(total);
+struct ContentRange {
+    start: u64,
+    total: Option<u64>,
+}
+
+fn parse_content_range(value: &str) -> Option<ContentRange> {
+    let (unit, rest) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, total) = rest.trim().split_once('/')?;
+    let (start, end) = range.trim().split_once('-')?;
+    let start = start.trim().parse::<u64>().ok()?;
+    let end = end.trim().parse::<u64>().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = if total.trim() == "*" {
+        None
+    } else {
+        Some(total.trim().parse::<u64>().ok()?)
+    };
+    if let Some(total) = total
+        && end >= total
+    {
+        return None;
+    }
+    Some(ContentRange { start, total })
+}
+
+fn parse_unsatisfied_total(value: &str) -> Option<u64> {
+    let (unit, rest) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, total) = rest.trim().split_once('/')?;
+    if range.trim() != "*" {
+        return None;
+    }
+    total.trim().parse::<u64>().ok()
+}
+
+fn total_bytes_of(
+    response: &DownloadResponse,
+    offset: u64,
+    resumed: bool,
+    content_range_total: Option<u64>,
+) -> Option<u64> {
+    if content_range_total.is_some() {
+        return content_range_total;
     }
     let length = response
         .header("Content-Length")
@@ -649,6 +743,33 @@ fn total_bytes_of(response: &DownloadResponse, offset: u64, resumed: bool) -> Op
         (Some(length), false) => Some(length),
         (None, _) => None,
     }
+}
+
+fn valid_server_id(server_id: &str) -> Result<&str, CommunityError> {
+    if valid_lap_id(server_id) {
+        Ok(server_id)
+    } else {
+        Err(CommunityError::Failed(
+            "The lap id is not valid.".to_owned(),
+        ))
+    }
+}
+
+fn lap_segment(server_id: &str) -> Result<String, CommunityError> {
+    Ok(encode_path_segment(valid_server_id(server_id)?))
+}
+
+fn encode_path_segment(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(*byte as char);
+            }
+            other => encoded.push_str(&format!("%{other:02X}")),
+        }
+    }
+    encoded
 }
 
 fn encode_query(value: &str) -> String {

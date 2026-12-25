@@ -12,13 +12,6 @@ pub struct FetchedLap {
     pub telemetry: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct FetchReport {
-    pub id: String,
-    pub already_present: bool,
-    pub record: Option<LapRecord>,
-}
-
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut hex = String::with_capacity(digest.len() * 2);

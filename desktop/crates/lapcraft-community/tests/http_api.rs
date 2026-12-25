@@ -1,11 +1,15 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Read};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lapcraft_community::{
-    BrowseQuery, ClipDownload, ClipPart, ClipSink, CommunityApi, CommunityError, HttpCommunityApi,
-    HttpTransport, sha256_hex,
+    BrowseQuery, ClipDownload, ClipPart, ClipSink, CommunityApi, CommunityError, DownloadResponse,
+    HttpCommunityApi, HttpRequest, HttpResponse, HttpTransport, download_clip_to_file, sha256_hex,
 };
 use lapcraft_formats::EventKind;
 use support::{FakeReply, FakeTransport, lap_body_json, sample_record};
@@ -498,33 +502,193 @@ fn download_clip_writes_full_body_and_reports_progress() {
 }
 
 #[test]
-fn download_clip_resumes_with_range_header_and_content_range_total() {
+fn download_clip_resumes_with_range_header_and_cumulative_progress() {
     let transport = FakeTransport::new();
     transport.download(FakeReply::download(
         206,
         &[("Content-Range", "bytes 4-9/10")],
-        "bytes",
+        "bytes!",
     ));
     let api = api_with(&transport);
     let mut sink = VecSink::new(b"clip");
     let mut progress = Vec::new();
     let receipt = api
-        .download_clip("lap-1", 4, &mut sink, &mut |written, total| {
-            progress.push((written, total));
+        .download_clip("lap-1", 4, &mut sink, &mut |downloaded, total| {
+            progress.push((downloaded, total));
         })
         .unwrap();
     assert_eq!(
         receipt,
         ClipDownload {
-            written: 5,
+            written: 6,
             total_bytes: Some(10),
             resumed: true,
         }
     );
-    assert_eq!(sink.bytes, b"clipbytes");
+    assert_eq!(sink.bytes, b"clipbytes!");
     assert_eq!(sink.resets, 0);
-    assert_eq!(progress, vec![(5, 10)]);
+    assert_eq!(progress, vec![(10, 10)]);
     assert_eq!(transport.last_request().header("Range"), Some("bytes=4-"));
+}
+
+#[test]
+fn download_clip_rejects_mismatched_or_missing_content_range() {
+    let transport = FakeTransport::new();
+    transport.download(FakeReply::download(
+        206,
+        &[("Content-Range", "bytes 2-7/10")],
+        "bytes!",
+    ));
+    transport.download(FakeReply::download(206, &[], "bytes!"));
+    let api = api_with(&transport);
+    let mut sink = VecSink::new(b"clip");
+    let mut progress = Vec::new();
+    let error = api
+        .download_clip("lap-1", 4, &mut sink, &mut |downloaded, total| {
+            progress.push((downloaded, total));
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        CommunityError::Failed("The server returned an invalid replay range.".to_owned())
+    );
+    assert_eq!(sink.bytes, b"clip");
+    assert_eq!(sink.resets, 0);
+    assert!(progress.is_empty());
+    let error = api
+        .download_clip("lap-1", 4, &mut sink, &mut |downloaded, total| {
+            progress.push((downloaded, total));
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        CommunityError::Failed("The server returned an invalid replay range.".to_owned())
+    );
+    assert_eq!(sink.bytes, b"clip");
+    assert!(progress.is_empty());
+}
+
+#[test]
+fn download_clip_finalizes_resume_when_complete_temp_gets_416() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let target = std::env::temp_dir().join(format!(
+        "lapcraft-community-416-{}-{nanos}-replay.mp4",
+        std::process::id()
+    ));
+    let temp = PathBuf::from(format!("{}.tmp", target.display()));
+    let backup = PathBuf::from(format!("{}.bak", target.display()));
+    fs::write(&temp, b"abcdef").unwrap();
+    fs::write(&target, b"old").unwrap();
+    let transport = FakeTransport::new();
+    transport.download(FakeReply::download(
+        416,
+        &[("Content-Range", "bytes */6")],
+        "",
+    ));
+    let api = api_with(&transport);
+    let bytes = download_clip_to_file(&api, "lap-1", &target, true, &mut |_, _| {}).unwrap();
+    assert_eq!(bytes, 6);
+    assert_eq!(fs::read(&target).unwrap(), b"abcdef");
+    assert!(!temp.exists());
+    assert!(!backup.exists());
+    assert_eq!(transport.last_request().header("Range"), Some("bytes=6-"));
+    let _ = fs::remove_file(&target);
+    let _ = fs::remove_file(&temp);
+    let _ = fs::remove_file(&backup);
+}
+
+#[test]
+fn download_clip_reports_mid_stream_read_failure() {
+    struct ChunkThenError {
+        first: Option<Vec<u8>>,
+        error: Option<String>,
+    }
+
+    impl Read for ChunkThenError {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if let Some(first) = self.first.take() {
+                let count = first.len().min(buffer.len());
+                buffer[..count].copy_from_slice(&first[..count]);
+                if count < first.len() {
+                    self.first = Some(first[count..].to_vec());
+                }
+                return Ok(count);
+            }
+            if let Some(error) = self.error.take() {
+                return Err(io::Error::other(error));
+            }
+            Ok(0)
+        }
+    }
+
+    struct FailingDownloadTransport;
+
+    impl HttpTransport for FailingDownloadTransport {
+        fn send(&self, _request: &HttpRequest) -> Result<HttpResponse, String> {
+            Err("not used".to_owned())
+        }
+
+        fn download(&self, _request: &HttpRequest) -> Result<DownloadResponse, String> {
+            let mut headers = BTreeMap::new();
+            headers.insert("Content-Length".to_owned(), "10".to_owned());
+            Ok(DownloadResponse {
+                status: 200,
+                headers,
+                body: Box::new(ChunkThenError {
+                    first: Some(b"abc".to_vec()),
+                    error: Some("connection reset".to_owned()),
+                }),
+            })
+        }
+    }
+
+    let api = HttpCommunityApi::new("https://api.example.test", FailingDownloadTransport, || {
+        Some("token".to_owned())
+    });
+    let mut sink = VecSink::new(&[]);
+    let mut progress = Vec::new();
+    let error = api
+        .download_clip("lap-1", 0, &mut sink, &mut |downloaded, total| {
+            progress.push((downloaded, total));
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        CommunityError::Unavailable("connection reset".to_owned())
+    );
+    assert_eq!(sink.bytes, b"abc");
+    assert_eq!(sink.resets, 0);
+    assert_eq!(progress, vec![(3, 10)]);
+}
+
+#[test]
+fn invalid_server_ids_are_rejected_before_transport() {
+    let transport = FakeTransport::new();
+    let api = api_with(&transport);
+    let invalid = "lap/../escape";
+    let record = sample_record();
+    assert!(api.create_draft(&record, invalid).is_err());
+    assert!(api.upload_telemetry(&record, invalid, &[1]).is_err());
+    assert!(api.publish(invalid).is_err());
+    assert!(api.fetch_metadata(invalid).is_err());
+    assert!(api.fetch_telemetry(invalid).is_err());
+    assert!(api.begin_clip(invalid, 1).is_err());
+    assert!(api.put_clip_part(invalid, "upload-1", 1, 0, &[1]).is_err());
+    assert!(api.complete_clip(invalid, "upload-1", &[], 0).is_err());
+    let mut sink = VecSink::new(&[]);
+    assert!(
+        api.download_clip(invalid, 0, &mut sink, &mut |_, _| {})
+            .is_err()
+    );
+    assert!(api.unpublish(invalid).is_err());
+    assert_eq!(
+        api.fetch_metadata(invalid).unwrap_err(),
+        CommunityError::Failed("The lap id is not valid.".to_owned())
+    );
+    assert!(transport.requests().is_empty());
 }
 
 #[test]

@@ -116,17 +116,65 @@ fn temp_path(target: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn backup_path(target: &Path) -> PathBuf {
+    let mut name = target.as_os_str().to_os_string();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
 fn replace_file(temp: &Path, target: &Path) -> Result<(), CommunityError> {
     if fs::rename(temp, target).is_ok() {
         return Ok(());
     }
-    if target.exists() {
-        fs::remove_file(target).map_err(|error| CommunityError::Failed(error.to_string()))?;
-        fs::rename(temp, target)
-            .map_err(|_| CommunityError::Failed("The replay could not be saved.".to_owned()))?;
-        return Ok(());
+    if !target.is_file() {
+        return Err(CommunityError::Failed(
+            "The replay could not be saved.".to_owned(),
+        ));
     }
-    Err(CommunityError::Failed(
-        "The replay could not be saved.".to_owned(),
-    ))
+    let backup = backup_path(target);
+    if backup.exists() {
+        fs::remove_file(&backup).map_err(|error| CommunityError::Failed(error.to_string()))?;
+    }
+    fs::rename(target, &backup)
+        .map_err(|_| CommunityError::Failed("The replay could not be saved.".to_owned()))?;
+    match fs::rename(temp, target) {
+        Ok(()) => {
+            let _ = fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(_) => {
+            let _ = fs::rename(&backup, target);
+            Err(CommunityError::Failed(
+                "The replay could not be saved.".to_owned(),
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_file;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn failed_fallback_rename_restores_existing_target() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lapcraft-community-replace-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("replay.mp4");
+        fs::write(&target, b"old").unwrap();
+        let missing_temp = dir.join("replay.mp4.tmp");
+        let result = replace_file(&missing_temp, &target);
+        assert!(result.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert!(!dir.join("replay.mp4.bak").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

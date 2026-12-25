@@ -80,7 +80,20 @@ impl<'a> ClipUploader<'a> {
                 return Err(invalid());
             }
         }
-        if state.offset > 0 && state.parts.is_empty() {
+        let part_bytes = u64::from(state.part_bytes);
+        let expected_parts = total_bytes.div_ceil(part_bytes);
+        if expected_parts > u64::from(u32::MAX) {
+            return Err(invalid());
+        }
+        let part_count = u64::try_from(state.parts.len()).map_err(|_| invalid())?;
+        if part_count > expected_parts {
+            return Err(invalid());
+        }
+        if state.offset == 0 && !state.parts.is_empty() {
+            return Err(invalid());
+        }
+        let expected_offset = part_count.saturating_mul(part_bytes).min(total_bytes);
+        if state.offset != expected_offset {
             return Err(invalid());
         }
         Ok(Self {
@@ -209,25 +222,49 @@ impl<'a> ClipUploader<'a> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadFailure {
+    pub error: CommunityError,
+    pub state: Option<Box<ClipUploadState>>,
+}
+
+impl std::fmt::Display for UploadFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.error.display_message())
+    }
+}
+
+impl std::error::Error for UploadFailure {}
+
 pub fn upload_clip_file(
     api: &dyn CommunityApi,
     server_id: &str,
     path: &Path,
     state: Option<ClipUploadState>,
     on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<(u64, ClipUploadState), CommunityError> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|_| CommunityError::Failed("This lap has no replay to upload.".to_owned()))?;
+) -> Result<(u64, ClipUploadState), UploadFailure> {
+    let metadata = std::fs::metadata(path).map_err(|_| UploadFailure {
+        error: CommunityError::Failed("This lap has no replay to upload.".to_owned()),
+        state: None,
+    })?;
     if !metadata.is_file() || metadata.len() == 0 {
-        return Err(CommunityError::Failed(
-            "This lap has no replay to upload.".to_owned(),
-        ));
+        return Err(UploadFailure {
+            error: CommunityError::Failed("This lap has no replay to upload.".to_owned()),
+            state: None,
+        });
     }
     let total = metadata.len();
     let mut uploader = match state {
-        Some(state) => ClipUploader::resume(api, server_id, total, state)?,
-        None => ClipUploader::begin(api, server_id, total)?,
+        Some(state) => ClipUploader::resume(api, server_id, total, state)
+            .map_err(|error| UploadFailure { error, state: None })?,
+        None => ClipUploader::begin(api, server_id, total)
+            .map_err(|error| UploadFailure { error, state: None })?,
     };
-    let bytes = uploader.upload_file(path, on_progress)?;
-    Ok((bytes, uploader.state()))
+    match uploader.upload_file(path, on_progress) {
+        Ok(bytes) => Ok((bytes, uploader.state())),
+        Err(error) => Err(UploadFailure {
+            error,
+            state: Some(Box::new(uploader.state())),
+        }),
+    }
 }
