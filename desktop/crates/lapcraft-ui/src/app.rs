@@ -2285,39 +2285,79 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut changed = false;
+        let changed = !paths.is_empty();
+        let mut supported = Vec::new();
+        let mut problem_notice: Option<(String, NoticeKind)> = None;
         for path in paths {
-            changed = true;
             match classify_path(path) {
+                FileRoute::Archive(path) => supported.push(FileRoute::Archive(path)),
+                FileRoute::ReplayVideo(path) => {
+                    supported.push(FileRoute::ReplayVideo(path));
+                }
+                FileRoute::Unsupported(path) => {
+                    let reason = if path.is_dir() {
+                        "is a folder, not a file"
+                    } else {
+                        "unsupported file type"
+                    };
+                    problem_notice = Some((
+                        format!("Cannot open {}: {reason}", path.display()),
+                        NoticeKind::Error,
+                    ));
+                }
+                FileRoute::Missing(path) => {
+                    problem_notice = Some((
+                        format!("Cannot open {}: file not found", path.display()),
+                        NoticeKind::Error,
+                    ));
+                }
+            }
+        }
+        let supported_count = supported.len();
+        let mut opened_path = None;
+        let mut missing_lap = false;
+        for route in supported {
+            match route {
                 FileRoute::Archive(path) => {
                     self.open_overlay(Overlay::ImportArchive, window, cx);
                     let text = path.to_string_lossy().into_owned();
                     self.import_field
                         .update(cx, |field, cx| field.set_text(&text, window, cx));
+                    opened_path = Some(path);
+                    break;
                 }
                 FileRoute::ReplayVideo(path) => {
                     if let Some(lap_id) = self.replay_target_lap(cx) {
-                        self.start_replay_import_with_screen(&lap_id, path, cx);
-                    } else {
-                        self.set_notice(
-                            "Select a lap before importing a replay clip",
-                            NoticeKind::Error,
-                        );
+                        self.start_replay_import_with_screen(&lap_id, path.clone(), cx);
+                        opened_path = Some(path);
+                        break;
                     }
+                    missing_lap = true;
                 }
-                FileRoute::Unsupported(path) => {
-                    self.set_notice(
-                        format!("Cannot open {}: unsupported file type", path.display()),
-                        NoticeKind::Error,
-                    );
-                }
-                FileRoute::Missing(path) => {
-                    self.set_notice(
-                        format!("Cannot open {}: file not found", path.display()),
-                        NoticeKind::Error,
-                    );
-                }
+                FileRoute::Unsupported(_) | FileRoute::Missing(_) => {}
             }
+        }
+        if supported_count > 1 {
+            let multiple = match &opened_path {
+                Some(path) => format!(
+                    "Multiple files were provided. Opened only {}; open other files one at a time.",
+                    path.display()
+                ),
+                None => "Multiple files were provided. Open one file at a time.".to_owned(),
+            };
+            match problem_notice {
+                Some((problem, _)) => {
+                    self.set_notice(format!("{problem} {multiple}"), NoticeKind::Error);
+                }
+                None => self.set_notice(multiple, NoticeKind::Info),
+            }
+        } else if let Some((text, kind)) = problem_notice {
+            self.set_notice(text, kind);
+        } else if missing_lap {
+            self.set_notice(
+                "Select a lap before importing a replay clip",
+                NoticeKind::Error,
+            );
         }
         if changed {
             cx.notify();
@@ -11128,13 +11168,22 @@ fn register_system_menu(cx: &mut App, services: &Arc<AppServices>) {
     cx.set_menus([Menu::new("LapCraft").items([MenuItem::action("Quit LapCraft", Quit)])]);
 }
 
+fn queue_initial_open_paths(commands: &Sender<ShellCommand>, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let _ = commands.send(ShellCommand::OpenFiles(paths));
+}
+
 pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui::Result<()> {
     let paths = default_paths();
     let lock = match SingleInstance::acquire(&paths.cache_dir, crate::shell::INSTANCE_ID) {
         Ok(lock) => lock,
         Err(InstanceError::AlreadyRunning) => {
-            let _ =
-                InstanceBridge::send(instance_bridge_path(&paths), &launch_command(launch_args));
+            let _ = InstanceBridge::send(
+                instance_bridge_path(&paths),
+                &launch_command(launch_args.clone()),
+            );
             return Ok(());
         }
         Err(InstanceError::Io(error)) => {
@@ -11181,11 +11230,8 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
-        if !queued_paths.is_empty() {
-            let _ = services
-                .commands
-                .send(ShellCommand::OpenFiles(queued_paths));
-        }
+        queue_initial_open_paths(&services.commands, queued_paths);
+        queue_initial_open_paths(&services.commands, launch_args);
         let fonts: Vec<Cow<'static, [u8]>> = vec![
             Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
             Cow::Borrowed(include_bytes!("../assets/fonts/geist_medium.ttf")),
@@ -15039,6 +15085,8 @@ mod tests {
         let unsupported = paths.cache_dir.join("notes.txt");
         fs::write(&unsupported, b"text").unwrap();
         let missing = paths.cache_dir.join("missing.zip");
+        let directory = paths.cache_dir.join("folder.zip");
+        fs::create_dir_all(&directory).unwrap();
         with_app(paths, |entity, cx| {
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
@@ -15066,6 +15114,20 @@ mod tests {
                 assert!(app.notice.as_ref().is_some_and(|notice| {
                     notice.text.contains(&missing.display().to_string())
                         && notice.text.contains("not found")
+                }));
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&directory), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert!(app.replay_screen.is_none());
+                assert!(!app.capture.is_running());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains(&directory.display().to_string())
+                        && notice.text.contains("is a folder, not a file")
                 }));
             });
         });
@@ -15178,6 +15240,113 @@ mod tests {
         app.executor().advance_clock(crate::shell::POLL_INTERVAL);
         app.run_until_parked();
         assert_eq!(app.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[test]
+    fn file_route_multiple_supported_archives_open_first_and_show_notice() {
+        let paths = temp_paths("drop-multiple-archives");
+        let first = paths.cache_dir.join("first.zip");
+        let second = paths.cache_dir.join("second.zip");
+        fs::write(&first, b"fixture").unwrap();
+        fs::write(&second, b"fixture").unwrap();
+        with_app(paths, |entity, cx| {
+            let dropped = ExternalPaths([first.clone(), second.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&dropped, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert_eq!(
+                    app.import_field.read(cx).content(),
+                    first.display().to_string()
+                );
+                assert_ne!(
+                    app.import_field.read(cx).content(),
+                    second.display().to_string()
+                );
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains("Multiple files were provided")
+                        && notice.text.contains(&first.display().to_string())
+                }));
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_multiple_supported_videos_open_first_and_show_notice() {
+        let paths = temp_paths("drop-multiple-videos");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let first = paths.cache_dir.join("first.mp4");
+        let second = paths.cache_dir.join("second.mp4");
+        fs::write(&first, b"fixture").unwrap();
+        fs::write(&second, b"fixture").unwrap();
+        with_app(paths, |entity, cx| {
+            let dropped = ExternalPaths([first.clone(), second.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&dropped, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.replay_screen
+                        .as_ref()
+                        .map(|screen| screen.lap_id.as_str()),
+                    Some("lap-1")
+                );
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains("Multiple files were provided")
+                        && notice.text.contains(&first.display().to_string())
+                }));
+            });
+            entity.update(cx, |app, _| app.close_replay_screen());
+        });
+    }
+
+    #[test]
+    fn file_route_primary_launch_args_route_to_initial_window() {
+        let paths = temp_paths("primary-launch-args");
+        let archive = paths.cache_dir.join("backup.zip");
+        fs::write(&archive, b"fixture").unwrap();
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| {
+            queue_initial_open_paths(&services.commands, vec![archive.clone()]);
+            shell.open_window(cx);
+            shell.spawn_command_loop(cx).detach();
+        });
+        app.executor().advance_clock(crate::shell::POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        let handle = app.update(|cx| cx.windows()[0]);
+        let (overlay, content) = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                let state = state.read(app);
+                (
+                    state.overlay,
+                    state.import_field.read(app).content().to_owned(),
+                )
+            })
+            .unwrap();
+        assert_eq!(overlay, Some(Overlay::ImportArchive));
+        assert_eq!(content, archive.display().to_string());
     }
 
     #[test]

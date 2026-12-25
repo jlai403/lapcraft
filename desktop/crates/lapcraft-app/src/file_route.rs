@@ -25,21 +25,19 @@ pub fn classify_path(path: &Path) -> FileRoute {
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
     match extension.as_deref() {
-        Some("zip") => {
-            if path.is_file() {
-                FileRoute::Archive(path.to_path_buf())
-            } else {
-                FileRoute::Missing(path.to_path_buf())
-            }
-        }
-        Some("mp4" | "mov" | "m4v") => {
-            if path.is_file() {
-                FileRoute::ReplayVideo(path.to_path_buf())
-            } else {
-                FileRoute::Missing(path.to_path_buf())
-            }
-        }
+        Some("zip") => classify_supported(path, FileRoute::Archive),
+        Some("mp4" | "mov" | "m4v") => classify_supported(path, FileRoute::ReplayVideo),
         _ => FileRoute::Unsupported(path.to_path_buf()),
+    }
+}
+
+fn classify_supported(path: &Path, route: fn(PathBuf) -> FileRoute) -> FileRoute {
+    if path.is_file() {
+        route(path.to_path_buf())
+    } else if path.exists() {
+        FileRoute::Unsupported(path.to_path_buf())
+    } else {
+        FileRoute::Missing(path.to_path_buf())
     }
 }
 

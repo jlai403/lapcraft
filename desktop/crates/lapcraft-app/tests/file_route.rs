@@ -56,7 +56,7 @@ fn file_route_requires_existing_files_and_keeps_extension_classification() {
     assert_eq!(classify_path(&missing), FileRoute::Missing(missing.clone()));
     assert_eq!(
         classify_path(&directory),
-        FileRoute::Missing(directory.clone())
+        FileRoute::Unsupported(directory.clone())
     );
     assert_eq!(
         classify_path(&misleading_archive),
