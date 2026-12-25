@@ -3392,6 +3392,7 @@ dependencies = [
  "lapcraft-media",
  "lapcraft-playback",
  "lapcraft-storage",
+ "libc",
  "time",
 ]
 

@@ -22,8 +22,8 @@ use lapcraft_app::{
     LapEventType, LapStats, LibrarySort, PlaybackClock, ProfileError, ReencodeEvent,
     ReencodeHandle, RefreshResult, ReplayHandle, TelemetryUiState, UreqTransport,
     fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
-    refresh_events, sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture,
-    start_reencode, stats_at,
+    refresh_events, refresh_profiles, sort_summaries, speed_unit, speed_value, stale_driver_psns,
+    start_capture, start_reencode, stats_at,
 };
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
@@ -123,6 +123,10 @@ actions!(
         SaveGridStatsKey,
         ClearGridStatsKey,
         RefreshStaleProfiles,
+        SelectNextSavedProfile,
+        SelectPreviousSavedProfile,
+        RefreshSelectedSavedProfile,
+        RemoveSelectedSavedProfile,
         CycleDefaultSpeed,
         CycleChartWindow,
         ToggleOpenEditAfterCapture,
@@ -253,6 +257,10 @@ enum PaletteCommand {
     SaveGridStatsKey,
     ClearGridStatsKey,
     RefreshStaleProfiles,
+    SelectNextSavedProfile,
+    SelectPreviousSavedProfile,
+    RefreshSelectedSavedProfile,
+    RemoveSelectedSavedProfile,
     CycleDefaultSpeed,
     CycleChartWindow,
     ToggleOpenEditAfterCapture,
@@ -265,7 +273,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 74] = [
+    const ALL: [Self; 78] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -331,6 +339,10 @@ impl PaletteCommand {
         Self::SaveGridStatsKey,
         Self::ClearGridStatsKey,
         Self::RefreshStaleProfiles,
+        Self::SelectNextSavedProfile,
+        Self::SelectPreviousSavedProfile,
+        Self::RefreshSelectedSavedProfile,
+        Self::RemoveSelectedSavedProfile,
         Self::CycleDefaultSpeed,
         Self::CycleChartWindow,
         Self::ToggleOpenEditAfterCapture,
@@ -409,6 +421,10 @@ impl PaletteCommand {
             Self::SaveGridStatsKey => "Save GridStats API key",
             Self::ClearGridStatsKey => "Clear GridStats API key",
             Self::RefreshStaleProfiles => "Refresh stale driver profiles",
+            Self::SelectNextSavedProfile => "Select next saved profile",
+            Self::SelectPreviousSavedProfile => "Select previous saved profile",
+            Self::RefreshSelectedSavedProfile => "Refresh selected saved profile",
+            Self::RemoveSelectedSavedProfile => "Remove selected saved profile",
             Self::CycleDefaultSpeed => "Cycle default playback speed",
             Self::CycleChartWindow => "Cycle chart window",
             Self::ToggleOpenEditAfterCapture => "Toggle open lap details after saving",
@@ -960,13 +976,16 @@ fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> 
 type ExportTask = Receiver<Result<(usize, u64, PathBuf), String>>;
 
 enum SecretOperation {
-    Load,
+    Load { generation: u64 },
     Save(String),
     Delete,
 }
 
 enum SecretOutcome {
-    Loaded(Result<Option<String>, SecretError>),
+    Loaded {
+        generation: u64,
+        result: Result<Option<String>, SecretError>,
+    },
     Saved {
         value: String,
         result: Result<(), SecretError>,
@@ -1067,10 +1086,14 @@ struct AppState {
     event_cache_store: EventCacheStore,
     event_cache: EventCacheFile,
     gridstats_key: Option<String>,
+    gridstats_key_persisted: bool,
+    gridstats_key_session_only: bool,
+    secret_generation: u64,
     key_storage_available: bool,
     key_status: Option<String>,
     event_status: Option<String>,
     profile_status: Option<String>,
+    profile_selected: usize,
     event_refresh_task: Option<Receiver<RefreshResult>>,
     profile_task: Option<Receiver<ProfileFetchOutcome>>,
     secret_task: Option<Receiver<SecretOutcome>>,
@@ -1223,14 +1246,18 @@ impl AppState {
             event_cache_store,
             event_cache,
             gridstats_key: None,
+            gridstats_key_persisted: false,
+            gridstats_key_session_only: false,
+            secret_generation: 0,
             key_storage_available: true,
             key_status: None,
             event_status: None,
             profile_status: None,
+            profile_selected: 0,
             event_refresh_task: None,
             profile_task: None,
             secret_task: None,
-            secret_queue: vec![SecretOperation::Load],
+            secret_queue: vec![SecretOperation::Load { generation: 0 }],
             diagnostics: String::new(),
             pending_remove_psn: None,
             settings,
@@ -2650,7 +2677,10 @@ impl AppState {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let outcome = match operation {
-                SecretOperation::Load => SecretOutcome::Loaded(secrets.get(GRIDSTATS_API_KEY)),
+                SecretOperation::Load { generation } => SecretOutcome::Loaded {
+                    generation,
+                    result: secrets.get(GRIDSTATS_API_KEY),
+                },
                 SecretOperation::Save(value) => {
                     let result = secrets.set(GRIDSTATS_API_KEY, &value);
                     SecretOutcome::Saved { value, result }
@@ -2689,30 +2719,48 @@ impl AppState {
 
     fn handle_secret_outcome(&mut self, outcome: SecretOutcome) {
         match outcome {
-            SecretOutcome::Loaded(Ok(Some(key))) => {
-                if self.gridstats_key.is_none() {
-                    self.gridstats_key = Some(key);
+            SecretOutcome::Loaded { generation, result } => {
+                if generation != self.secret_generation {
+                    return;
                 }
-                self.key_storage_available = true;
-            }
-            SecretOutcome::Loaded(Ok(None)) => {
-                self.key_storage_available = true;
-            }
-            SecretOutcome::Loaded(Err(SecretError::Unavailable(_))) => {
-                self.key_storage_available = false;
-                self.key_status = Some(
-                    "System credential storage is unavailable. Keys are kept for this session only."
-                        .to_owned(),
-                );
-            }
-            SecretOutcome::Loaded(Err(SecretError::Failed(message))) => {
-                self.key_storage_available = false;
-                self.key_status = Some(format!("Could not load the GridStats API key: {message}"));
+                match result {
+                    Ok(Some(key)) => {
+                        if self.gridstats_key.is_none() {
+                            self.gridstats_key = Some(key);
+                        }
+                        self.gridstats_key_persisted = true;
+                        self.gridstats_key_session_only = false;
+                        self.key_storage_available = true;
+                    }
+                    Ok(None) => {
+                        self.gridstats_key_persisted = false;
+                        self.gridstats_key_session_only = false;
+                        self.key_storage_available = true;
+                    }
+                    Err(SecretError::Unavailable(_)) => {
+                        self.gridstats_key_persisted = false;
+                        self.gridstats_key_session_only = false;
+                        self.key_storage_available = false;
+                        self.key_status = Some(
+                            "System credential storage is unavailable. Keys are kept for this session only."
+                                .to_owned(),
+                        );
+                    }
+                    Err(SecretError::Failed(message)) => {
+                        self.gridstats_key_persisted = false;
+                        self.gridstats_key_session_only = false;
+                        self.key_storage_available = false;
+                        self.key_status =
+                            Some(format!("Could not load the GridStats API key: {message}"));
+                    }
+                }
             }
             SecretOutcome::Saved { value, result } => {
                 let current = self.gridstats_key.as_deref() == Some(value.as_str());
                 match result {
                     Ok(()) => {
+                        self.gridstats_key_persisted = true;
+                        self.gridstats_key_session_only = false;
                         self.key_storage_available = true;
                         self.key_status = Some("Saved to the system credential store.".to_owned());
                         if current {
@@ -2720,6 +2768,8 @@ impl AppState {
                         }
                     }
                     Err(SecretError::Unavailable(_)) => {
+                        self.gridstats_key_persisted = false;
+                        self.gridstats_key_session_only = true;
                         self.key_storage_available = false;
                         self.key_status = Some(SESSION_ONLY_NOTICE.to_owned());
                         if current {
@@ -2727,6 +2777,8 @@ impl AppState {
                         }
                     }
                     Err(SecretError::Failed(message)) => {
+                        self.gridstats_key_persisted = false;
+                        self.gridstats_key_session_only = true;
                         self.key_storage_available = false;
                         let text = format!(
                             "Saved for this session. System credential storage failed: {message}"
@@ -2739,10 +2791,19 @@ impl AppState {
                 }
             }
             SecretOutcome::Deleted(Ok(())) => {
+                self.gridstats_key_persisted = false;
+                self.gridstats_key_session_only = false;
                 self.key_status = Some("Cleared".to_owned());
                 self.set_notice("GridStats API key cleared", NoticeKind::Info);
             }
             SecretOutcome::Deleted(Err(error)) => {
+                if matches!(error, SecretError::Unavailable(_)) && !self.key_storage_available {
+                    self.gridstats_key_persisted = false;
+                    self.gridstats_key_session_only = false;
+                    self.key_status = Some("Cleared".to_owned());
+                    self.set_notice("GridStats API key cleared", NoticeKind::Info);
+                    return;
+                }
                 if matches!(error, SecretError::Unavailable(_)) {
                     self.key_storage_available = false;
                 }
@@ -2761,7 +2822,10 @@ impl AppState {
             self.clear_gridstats_key(window, cx);
             return;
         }
+        self.secret_generation += 1;
         self.gridstats_key = Some(raw.clone());
+        self.gridstats_key_persisted = true;
+        self.gridstats_key_session_only = false;
         self.key_status = None;
         self.secret_queue.push(SecretOperation::Save(raw));
         self.start_next_secret_op();
@@ -2771,10 +2835,18 @@ impl AppState {
     fn clear_gridstats_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.gridstats_field
             .update(cx, |field, cx| field.clear(window, cx));
+        self.secret_generation += 1;
         self.gridstats_key = None;
         self.key_status = None;
-        self.secret_queue.push(SecretOperation::Delete);
-        self.start_next_secret_op();
+        if self.gridstats_key_session_only && !self.gridstats_key_persisted {
+            self.gridstats_key_persisted = false;
+            self.gridstats_key_session_only = false;
+            self.key_status = Some("Cleared".to_owned());
+            self.set_notice("GridStats API key cleared", NoticeKind::Info);
+        } else {
+            self.secret_queue.push(SecretOperation::Delete);
+            self.start_next_secret_op();
+        }
         cx.notify();
     }
 
@@ -2900,6 +2972,52 @@ impl AppState {
         self.start_profile_fetch(ProfileFetchKind::Single, vec![target.to_owned()], cx);
     }
 
+    fn selected_saved_profile(&self) -> Option<DriverProfile> {
+        let profiles = self.profile_book.profiles_sorted();
+        if profiles.is_empty() {
+            return None;
+        }
+        let index = self.profile_selected.min(profiles.len() - 1);
+        profiles.into_iter().nth(index)
+    }
+
+    fn cycle_saved_profile(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let profiles = self.profile_book.profiles_sorted();
+        if profiles.is_empty() {
+            self.profile_selected = 0;
+            self.set_notice("No saved profiles", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let current = self.profile_selected.min(profiles.len() - 1) as isize;
+        self.profile_selected = (current + delta).rem_euclid(profiles.len() as isize) as usize;
+        let psn = profiles[self.profile_selected].psn_id.clone();
+        self.set_notice(format!("Selected profile {psn}"), NoticeKind::Info);
+        cx.notify();
+    }
+
+    fn refresh_selected_saved_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = self.selected_saved_profile() else {
+            self.set_notice("No saved profiles", NoticeKind::Info);
+            cx.notify();
+            return;
+        };
+        self.refresh_single_profile(&profile.psn_id, cx);
+    }
+
+    fn request_remove_selected_saved_profile(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.selected_saved_profile() else {
+            self.set_notice("No saved profiles", NoticeKind::Info);
+            cx.notify();
+            return;
+        };
+        self.request_remove_profile(&profile.psn_id, window, cx);
+    }
+
     fn start_profile_fetch(
         &mut self,
         kind: ProfileFetchKind,
@@ -2913,14 +3031,11 @@ impl AppState {
         }
         let transport = self.transport.clone();
         let api_key = self.gridstats_key.clone();
+        let mut book = self.profile_book.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let client = GridStatsClient::new(transport, api_key);
-            let mut results = Vec::with_capacity(targets.len());
-            for psn in targets {
-                let result = client.fetch(&psn);
-                results.push((psn, result));
-            }
+            let results = refresh_profiles(&mut book, &client, &targets);
             let _ = sender.send(ProfileFetchOutcome { kind, results });
         });
         self.profile_task = Some(receiver);
@@ -3021,12 +3136,27 @@ impl AppState {
         self.open_overlay(Overlay::RemoveProfile, window, cx);
     }
 
-    fn remove_profile(&mut self, psn: &str, cx: &mut Context<Self>) {
+    fn remove_profile(&mut self, psn: &str, window: &mut Window, cx: &mut Context<Self>) {
         let target = psn.trim();
         if target.is_empty() {
             return;
         }
+        let was_owner = self
+            .profile_book
+            .owner_psn
+            .as_deref()
+            .is_some_and(|owner| owner.eq_ignore_ascii_case(target));
         self.profile_book.remove(target);
+        if was_owner {
+            self.owner_field
+                .update(cx, |field, cx| field.clear(window, cx));
+        }
+        let count = self.profile_book.profiles.len();
+        if count == 0 {
+            self.profile_selected = 0;
+        } else if self.profile_selected >= count {
+            self.profile_selected = count - 1;
+        }
         let result = self.save_profile_book();
         self.profile_status = Some(format!("Removed cached profile for {target}"));
         self.refresh_diagnostics();
@@ -3045,7 +3175,7 @@ impl AppState {
             return;
         };
         self.close_overlay(window, cx);
-        self.remove_profile(&psn, cx);
+        self.remove_profile(&psn, window, cx);
     }
 
     fn set_default_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
@@ -3423,6 +3553,12 @@ impl AppState {
             PaletteCommand::SaveGridStatsKey => self.save_gridstats_key(window, cx),
             PaletteCommand::ClearGridStatsKey => self.clear_gridstats_key(window, cx),
             PaletteCommand::RefreshStaleProfiles => self.refresh_stale_profiles(cx),
+            PaletteCommand::SelectNextSavedProfile => self.cycle_saved_profile(1, cx),
+            PaletteCommand::SelectPreviousSavedProfile => self.cycle_saved_profile(-1, cx),
+            PaletteCommand::RefreshSelectedSavedProfile => self.refresh_selected_saved_profile(cx),
+            PaletteCommand::RemoveSelectedSavedProfile => {
+                self.request_remove_selected_saved_profile(window, cx)
+            }
             PaletteCommand::CycleDefaultSpeed => self.cycle_default_speed(cx),
             PaletteCommand::CycleChartWindow => self.cycle_chart_window(cx),
             PaletteCommand::ToggleOpenEditAfterCapture => self.toggle_open_edit_after_capture(cx),
@@ -4293,6 +4429,50 @@ impl AppState {
     ) {
         if self.settings_active() {
             self.refresh_stale_profiles(cx);
+        }
+    }
+
+    fn on_select_next_saved_profile(
+        &mut self,
+        _: &SelectNextSavedProfile,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.cycle_saved_profile(1, cx);
+        }
+    }
+
+    fn on_select_previous_saved_profile(
+        &mut self,
+        _: &SelectPreviousSavedProfile,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.cycle_saved_profile(-1, cx);
+        }
+    }
+
+    fn on_refresh_selected_saved_profile(
+        &mut self,
+        _: &RefreshSelectedSavedProfile,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.refresh_selected_saved_profile(cx);
+        }
+    }
+
+    fn on_remove_selected_saved_profile(
+        &mut self,
+        _: &RemoveSelectedSavedProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.request_remove_selected_saved_profile(window, cx);
         }
     }
 
@@ -5518,6 +5698,11 @@ impl AppState {
         let now_ms = current_time_ms();
         let expect_rating = self.has_gridstats_key();
         let profiles = self.profile_book.profiles_sorted();
+        let selected_profile = if profiles.is_empty() {
+            0
+        } else {
+            self.profile_selected.min(profiles.len() - 1)
+        };
         let owner_psn_key = self.profile_book.owner_psn.clone();
         let stale_count = self.stale_profile_count();
         let event_status = self.event_status.clone();
@@ -5534,7 +5719,7 @@ impl AppState {
                 .country_code
                 .clone()
                 .unwrap_or_else(|| "--".to_owned());
-            let rating = rating_with_age_label(profile, now_ms, 0);
+            let rating = profile_rating_label(profile, now_ms);
             let mut details = div()
                 .flex()
                 .flex_col()
@@ -5696,7 +5881,7 @@ impl AppState {
             let is_owner = owner_psn_key
                 .as_deref()
                 .is_some_and(|owner| owner.eq_ignore_ascii_case(&psn));
-            let rating = rating_with_age_label(profile, now_ms, 0);
+            let rating = profile_rating_label(profile, now_ms);
             let mut detail = format!("{} · {flag}", profile.psn_id);
             if let Some(rating) = rating {
                 detail.push_str(format!(" · {rating}").as_str());
@@ -5725,6 +5910,13 @@ impl AppState {
                     .justify_between()
                     .gap(px(12.))
                     .py(px(8.))
+                    .px(px(6.))
+                    .rounded_md()
+                    .bg(if index == selected_profile {
+                        rgb(theme::PANEL_RAISED)
+                    } else {
+                        rgba(0x00000000)
+                    })
                     .child(
                         div()
                             .flex()
@@ -6295,20 +6487,59 @@ fn speed_label(speed: f32) -> String {
     }
 }
 
+fn local_offset_seconds() -> i32 {
+    local_offset_seconds_at(current_time_ms())
+}
+
+#[cfg(unix)]
+fn local_offset_seconds_at(ms: i64) -> i32 {
+    let timestamp = ms.div_euclid(1_000) as libc::time_t;
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+    let pointer = unsafe { libc::localtime_r(&timestamp, tm.as_mut_ptr()) };
+    if pointer.is_null() {
+        return 0;
+    }
+    let tm = unsafe { tm.assume_init() };
+    i32::try_from(tm.tm_gmtoff).unwrap_or(0)
+}
+
+#[cfg(not(unix))]
+fn local_offset_seconds_at(_ms: i64) -> i32 {
+    0
+}
+
+fn profile_rating_label(profile: &DriverProfile, now_ms: i64) -> Option<String> {
+    let offset = profile
+        .fetched_at_ms
+        .map(local_offset_seconds_at)
+        .unwrap_or_else(local_offset_seconds);
+    rating_with_age_label(profile, now_ms, offset)
+}
+
 fn format_event_timestamp(ms: i64) -> String {
+    if ms <= 0 {
+        return "Never".to_owned();
+    }
+    format_event_timestamp_with_offset(ms, local_offset_seconds_at(ms))
+}
+
+fn format_event_timestamp_with_offset(ms: i64, offset_seconds: i32) -> String {
     if ms <= 0 {
         return "Never".to_owned();
     }
     let Ok(datetime) = time::OffsetDateTime::from_unix_timestamp(ms / 1_000) else {
         return "Never".to_owned();
     };
+    let offset =
+        time::UtcOffset::from_whole_seconds(offset_seconds).unwrap_or(time::UtcOffset::UTC);
+    let local = datetime.to_offset(offset);
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}",
-        datetime.year(),
-        u8::from(datetime.month()),
-        datetime.day(),
-        datetime.hour(),
-        datetime.minute()
+        local.year(),
+        u8::from(local.month()),
+        local.day(),
+        local.hour(),
+        local.minute()
     )
 }
 
@@ -7854,6 +8085,10 @@ impl AppState {
                 "Save GridStats key, clear GridStats key, refresh stale profiles",
             ))
             .child(shortcut_row(
+                "⇧S  ·  ⇧Z  ·  ⇧Y  ·  ⇧M",
+                "Select next or previous saved profile, refresh or remove selected",
+            ))
+            .child(shortcut_row(
                 "⇧J  ·  ⇧D",
                 "Analytics internal, copy diagnostics",
             ))
@@ -8638,6 +8873,10 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_save_gridstats_key))
             .on_action(cx.listener(Self::on_clear_gridstats_key))
             .on_action(cx.listener(Self::on_refresh_stale_profiles))
+            .on_action(cx.listener(Self::on_select_next_saved_profile))
+            .on_action(cx.listener(Self::on_select_previous_saved_profile))
+            .on_action(cx.listener(Self::on_refresh_selected_saved_profile))
+            .on_action(cx.listener(Self::on_remove_selected_saved_profile))
             .on_action(cx.listener(Self::on_cycle_default_speed))
             .on_action(cx.listener(Self::on_cycle_chart_window))
             .on_action(cx.listener(Self::on_toggle_open_edit_after_capture))
@@ -9860,6 +10099,30 @@ fn bind_keys(cx: &mut App) {
             cx,
             "shift-u",
             Box::new(RefreshStaleProfiles),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-s",
+            Box::new(SelectNextSavedProfile),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-z",
+            Box::new(SelectPreviousSavedProfile),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-y",
+            Box::new(RefreshSelectedSavedProfile),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-m",
+            Box::new(RemoveSelectedSavedProfile),
             Some("Shell && !TextInput"),
         ),
         load_binding(
@@ -11106,6 +11369,10 @@ mod tests {
             PaletteCommand::SaveGridStatsKey,
             PaletteCommand::ClearGridStatsKey,
             PaletteCommand::RefreshStaleProfiles,
+            PaletteCommand::SelectNextSavedProfile,
+            PaletteCommand::SelectPreviousSavedProfile,
+            PaletteCommand::RefreshSelectedSavedProfile,
+            PaletteCommand::RemoveSelectedSavedProfile,
             PaletteCommand::CycleDefaultSpeed,
             PaletteCommand::CycleChartWindow,
             PaletteCommand::ToggleOpenEditAfterCapture,
@@ -11391,9 +11658,15 @@ mod tests {
         set_lap_driver(&paths, "lap-b", "driver_b");
         with_app(paths, |entity, cx| {
             cx.simulate_keystrokes("secondary-4");
-            entity.update(cx, |app, cx| app.remove_profile("driver_b", cx));
-            entity.read_with(cx, |app, _| {
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.owner_field.read(cx).content(), "driver_a");
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.remove_profile("driver_b", window, cx));
+            });
+            entity.read_with(cx, |app, cx| {
                 assert_eq!(app.profile_book.owner_psn.as_deref(), Some("driver_a"));
+                assert_eq!(app.owner_field.read(cx).content(), "driver_a");
                 assert_eq!(
                     app.store.load("lap-a").unwrap().driver_psn_id.as_deref(),
                     Some("driver_a")
@@ -11412,9 +11685,10 @@ mod tests {
                 assert_eq!(app.overlay, Some(Overlay::RemoveProfile));
             });
             cx.simulate_keystrokes("enter");
-            entity.read_with(cx, |app, _| {
+            entity.read_with(cx, |app, cx| {
                 assert_eq!(app.overlay, None);
                 assert_eq!(app.profile_book.owner_psn, None);
+                assert_eq!(app.owner_field.read(cx).content(), "");
                 assert!(app.profile_book.profile("driver_a").is_none());
                 assert_eq!(
                     app.store.load("lap-a").unwrap().driver_psn_id.as_deref(),
@@ -11487,6 +11761,7 @@ mod tests {
         started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
         value: String,
+        deleted: Arc<Mutex<bool>>,
     }
 
     impl SecretStore for SlowSecretStore {
@@ -11510,6 +11785,7 @@ mod tests {
         }
 
         fn delete(&self, _key: &str) -> Result<(), SecretError> {
+            *self.deleted.lock().unwrap() = true;
             Ok(())
         }
     }
@@ -11523,6 +11799,7 @@ mod tests {
             started: Mutex::new(Some(started_tx)),
             gate: gate.clone(),
             value: "stored_key".to_owned(),
+            deleted: Arc::new(Mutex::new(false)),
         });
         let mut app = TestAppContext::single();
         app.update(bind_keys);
@@ -11545,6 +11822,50 @@ mod tests {
             assert_eq!(app.gridstats_key.as_deref(), Some("stored_key"));
             assert_eq!(app.gridstats_field.read(cx).content(), "");
         });
+    }
+
+    #[test]
+    fn settings_clear_during_startup_load_does_not_restore_the_key() {
+        let paths = temp_paths("settings-secret-load-clear");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let deleted = Arc::new(Mutex::new(false));
+        let secrets = Arc::new(SlowSecretStore {
+            started: Mutex::new(Some(started_tx)),
+            gate: gate.clone(),
+            value: "stored_key".to_owned(),
+            deleted: deleted.clone(),
+        });
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app
+            .add_window_view(|window, cx| AppState::new_with_services(paths, secrets, window, cx));
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("secret load starts");
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.secret_generation, 0);
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+        });
+        entity.read_with(cx, |app, cx| {
+            assert_eq!(app.secret_generation, 1);
+            assert_eq!(app.gridstats_key, None);
+            assert_eq!(app.gridstats_field.read(cx).content(), "");
+        });
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        drive_app(&entity, cx);
+        entity.read_with(cx, |app, cx| {
+            assert_eq!(app.gridstats_key, None);
+            assert_eq!(app.gridstats_field.read(cx).content(), "");
+            assert_eq!(app.key_status.as_deref(), Some("Cleared"));
+        });
+        assert!(*deleted.lock().unwrap());
     }
 
     #[test]
@@ -11645,6 +11966,170 @@ mod tests {
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0].bearer.as_deref(), Some("super_secret_key"));
         });
+    }
+
+    #[test]
+    fn settings_clear_session_only_key_skips_store_delete_and_reports_cleared() {
+        let paths = temp_paths("settings-secret-session-clear");
+        let secrets = Arc::new(MemorySecretStore::failing());
+        with_app_services(paths, secrets.clone(), |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.set_gridstats_field_text("session_only_key", window, cx);
+                    app.save_gridstats_key(window, cx);
+                });
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.gridstats_key_session_only);
+                assert!(!app.key_storage_available);
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.gridstats_key, None);
+                assert!(!app.gridstats_key_session_only);
+                assert_eq!(app.key_status.as_deref(), Some("Cleared"));
+                let notice = app.notice.as_ref().unwrap();
+                assert_eq!(notice.text, "GridStats API key cleared");
+                assert!(matches!(notice.kind, NoticeKind::Info));
+                assert_eq!(app.gridstats_field.read(cx).content(), "");
+            });
+            assert_eq!(secrets.get(GRIDSTATS_API_KEY).unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn settings_saved_profile_keyboard_commands_select_refresh_and_remove() {
+        let paths = temp_paths("settings-saved-profile-keys");
+        let profile = |psn: &str, nickname: &str| DriverProfile {
+            psn_id: psn.to_owned(),
+            nickname: nickname.to_owned(),
+            country_code: Some("JP".to_owned()),
+            dr: Some("B".to_owned()),
+            sr: Some("S".to_owned()),
+            fetched_at_ms: Some(current_time_ms()),
+            not_found: false,
+        };
+        let mut book = ProfileBook::default();
+        book.save(profile("driver_a", "Alpha"));
+        book.save(profile("driver_b", "Beta"));
+        book.set_owner(profile("driver_a", "Alpha"));
+        save_profile_book(&paths, &book);
+        let transport = FakeTransport::new([fake_ok(
+            r#"{"drivers":[{"PSN_ID":"driver_b","Nickname":"Beta Updated","DR":"A","SR":"S","country_code":"GB"}]}"#,
+        )]);
+        with_app_transport(paths, transport.clone(), |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            entity.update(cx, |app, _| {
+                app.gridstats_key = Some("key_test".to_owned());
+            });
+            entity.read_with(cx, |app, _| assert_eq!(app.profile_selected, 0));
+            cx.simulate_keystrokes("shift-s");
+            entity.read_with(cx, |app, _| assert_eq!(app.profile_selected, 1));
+            cx.simulate_keystrokes("shift-z");
+            entity.read_with(cx, |app, _| assert_eq!(app.profile_selected, 0));
+            cx.simulate_keystrokes("shift-s");
+            cx.simulate_keystrokes("shift-y");
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.profile_book.profile("driver_b").unwrap().nickname,
+                    "Beta Updated"
+                );
+            });
+            let requests = transport.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].url,
+                "https://gt-gridstats.com/api/racers/driver_b"
+            );
+            cx.simulate_keystrokes("shift-m");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::RemoveProfile));
+                assert_eq!(app.pending_remove_psn.as_deref(), Some("driver_b"));
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, cx| {
+                assert!(app.overlay.is_none());
+                assert!(app.profile_book.profile("driver_b").is_none());
+                assert!(app.profile_book.profile("driver_a").is_some());
+                assert_eq!(app.profile_book.owner_psn.as_deref(), Some("driver_a"));
+                assert_eq!(app.owner_field.read(cx).content(), "driver_a");
+            });
+        });
+    }
+
+    #[cfg(unix)]
+    fn expected_local_offset_seconds(ms: i64) -> i32 {
+        let timestamp = ms.div_euclid(1_000) as libc::time_t;
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+        let pointer = unsafe { libc::localtime_r(&timestamp, tm.as_mut_ptr()) };
+        if pointer.is_null() {
+            return 0;
+        }
+        let tm = unsafe { tm.assume_init() };
+        i32::try_from(tm.tm_gmtoff).unwrap_or(0)
+    }
+
+    #[cfg(not(unix))]
+    fn expected_local_offset_seconds(_ms: i64) -> i32 {
+        0
+    }
+
+    #[test]
+    fn settings_local_offset_labels_use_local_offset_with_utc_fallback() {
+        let timestamp = 1_704_151_800_000;
+        let expected_offset = expected_local_offset_seconds(timestamp);
+        assert_eq!(local_offset_seconds_at(timestamp), expected_offset);
+        assert_eq!(
+            local_offset_seconds(),
+            expected_local_offset_seconds(current_time_ms())
+        );
+        assert_eq!(
+            format_event_timestamp_with_offset(timestamp, 0),
+            "2024-01-01 23:30"
+        );
+        assert_eq!(
+            format_event_timestamp_with_offset(timestamp, 3_600),
+            "2024-01-02 00:30"
+        );
+        assert_eq!(
+            format_event_timestamp_with_offset(timestamp, -18_000),
+            "2024-01-01 18:30"
+        );
+        assert_eq!(
+            format_event_timestamp(timestamp),
+            format_event_timestamp_with_offset(timestamp, expected_offset)
+        );
+        assert_eq!(format_event_timestamp(0), "Never");
+        let profile = DriverProfile {
+            psn_id: "driver_test".to_owned(),
+            nickname: "Driver".to_owned(),
+            country_code: Some("JP".to_owned()),
+            dr: Some("B".to_owned()),
+            sr: Some("S".to_owned()),
+            fetched_at_ms: Some(timestamp),
+            not_found: false,
+        };
+        let now_ms = timestamp + 25 * 3_600_000;
+        assert!(
+            rating_with_age_label(&profile, now_ms, 0)
+                .unwrap()
+                .contains("Jan 1")
+        );
+        assert!(
+            rating_with_age_label(&profile, now_ms, 3_600)
+                .unwrap()
+                .contains("Jan 2")
+        );
+        assert_eq!(
+            profile_rating_label(&profile, now_ms),
+            rating_with_age_label(&profile, now_ms, expected_offset)
+        );
     }
 
     #[test]
