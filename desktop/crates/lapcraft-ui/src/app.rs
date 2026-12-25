@@ -1,30 +1,29 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Action, App, AppContext as _, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle,
-    FontWeight, ImageSource, KeyBinding, KeyBindingContextPredicate, ObjectFit, PathBuilder,
-    QuitMode, Render, RenderImage, SharedString, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, fill, img, point, prelude::*, px, relative,
-    rgb, rgba, size,
+    FontWeight, ImageSource, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, ObjectFit,
+    PathBuilder, QuitMode, Render, RenderImage, SharedString, Subscription, Task, Window, actions,
+    canvas, div, fill, img, point, prelude::*, px, relative, rgb, rgba, size,
 };
 #[cfg(test)]
 use lapcraft_app::secrets::MemorySecretStore;
 use lapcraft_app::secrets::{GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
-    CaptureConfig, CaptureEvent, CaptureHandle, Catalog, GridStatsClient, HttpTransport, LapEvent,
-    LapEventType, LapStats, LibrarySort, PlaybackClock, ProfileError, ReencodeEvent,
-    ReencodeHandle, RefreshResult, ReplayHandle, TelemetryUiState, UreqTransport, auto_tag_lap,
-    event_suggestions, fastest_per_track, format_lap_time, interpolate_sample, lap_events,
-    lap_stats_line, merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags,
-    sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode,
-    stats_at,
+    CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, FileRoute,
+    GridStatsClient, HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort,
+    PS5_ADDRESS_NOTICE, PlaybackClock, ProfileError, ReencodeEvent, ReencodeHandle, RefreshResult,
+    ReplayHandle, UreqTransport, auto_tag_lap, capture_config_from_settings, classify_path,
+    classify_urls, event_suggestions, fastest_per_track, format_lap_time, interpolate_sample,
+    lap_events, lap_stats_line, merge_imported_profiles, refresh_events, refresh_profiles,
+    repair_daily_tags, sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture,
+    start_reencode, stats_at,
 };
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
@@ -38,6 +37,10 @@ use lapcraft_formats::{
     EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv,
     polyphony_region_folder_for_country, setup_label,
 };
+use lapcraft_platform::{
+    ActivationPolicy, INSTANCE_SEND_RETRY_INTERVAL, INSTANCE_SEND_RETRY_TIMEOUT, InstanceBridge,
+    InstanceError, SingleInstance,
+};
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
     AppPaths, DriverProfileStore, EventCacheFile, EventCacheStore, ImportReport, LapStore,
@@ -50,6 +53,12 @@ use crate::input::{
     SelectRight, TextField,
 };
 use crate::replay_state::{ReplayImages, ReplayScreenState};
+#[cfg(test)]
+use crate::shell::NoopStatusItem;
+use crate::shell::{
+    ActivationConfig, AppServices, InstanceSource, Shell, ShellCommand, ShellOs,
+    instance_bridge_path, launch_command, register_app_quit,
+};
 use crate::theme;
 
 mod replay_ui;
@@ -143,6 +152,7 @@ actions!(
         ToggleAnalyticsInternal,
         OpenGridStats,
         OpenGranTurismo,
+        FocusWindow,
         Quit,
     ]
 );
@@ -183,10 +193,42 @@ enum Overlay {
     EditLap,
     ExportArchive,
     RemoveProfile,
+    QuitWarning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NoticeKind {
+pub(crate) enum QuitWarningKind {
+    Quit,
+    CloseWindow,
+}
+
+impl QuitWarningKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Quit => "Quit while connected?",
+            Self::CloseWindow => "Close while connected?",
+        }
+    }
+
+    fn copy(self) -> &'static str {
+        match self {
+            Self::Quit => "Quitting disconnects from the PS5 and cancels any pending capture.",
+            Self::CloseWindow => {
+                "Closing LapCraft disconnects from the PS5 and cancels any pending capture."
+            }
+        }
+    }
+
+    fn confirm_label(self) -> &'static str {
+        match self {
+            Self::Quit => "Quit",
+            Self::CloseWindow => "Close",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
     Info,
     Success,
     Error,
@@ -274,6 +316,7 @@ enum PaletteCommand {
     CycleDefaultSpeed,
     CycleChartWindow,
     ToggleOpenEditAfterCapture,
+    ToggleHideFromDock,
     CycleLibraryGrouping,
     CopyDiagnostics,
     ImportArchivesFromSettings,
@@ -285,7 +328,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 82] = [
+    const ALL: [Self; 83] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -360,6 +403,7 @@ impl PaletteCommand {
         Self::CycleDefaultSpeed,
         Self::CycleChartWindow,
         Self::ToggleOpenEditAfterCapture,
+        Self::ToggleHideFromDock,
         Self::CycleLibraryGrouping,
         Self::CopyDiagnostics,
         Self::ImportArchivesFromSettings,
@@ -446,6 +490,7 @@ impl PaletteCommand {
             Self::CycleDefaultSpeed => "Cycle default playback speed",
             Self::CycleChartWindow => "Cycle chart window",
             Self::ToggleOpenEditAfterCapture => "Toggle open lap details after saving",
+            Self::ToggleHideFromDock => "Toggle Hide from Dock",
             Self::CycleLibraryGrouping => "Cycle library grouping",
             Self::CopyDiagnostics => "Copy diagnostics",
             Self::ImportArchivesFromSettings => "Import library backup from settings",
@@ -1134,12 +1179,14 @@ fn compare_reference_cursor(
         .unwrap_or(0)
 }
 
-struct AppState {
+pub(crate) struct AppState {
     paths: AppPaths,
     store: LapStore,
     catalog: Arc<Catalog>,
     transport: Arc<dyn HttpTransport>,
     secrets: Arc<dyn SecretStore>,
+    activation: Arc<dyn ActivationPolicy>,
+    hide_from_dock_supported: bool,
     profile_store: DriverProfileStore,
     profile_book: ProfileBook,
     event_cache_store: EventCacheStore,
@@ -1172,10 +1219,11 @@ struct AppState {
     compare: Option<CompareState>,
     compare_mode: bool,
     compare_primary_id: Option<String>,
-    capture: Option<CaptureHandle>,
-    capture_state: TelemetryUiState,
+    capture: Arc<CaptureRuntime>,
+    commands: Sender<ShellCommand>,
     notice: Option<Notice>,
     overlay: Option<Overlay>,
+    quit_warning: Option<QuitWarningKind>,
     overlay_focus: Vec<Option<FocusHandle>>,
     palette_selected: usize,
     pending_delete: Option<String>,
@@ -1222,10 +1270,21 @@ struct AppState {
 
 impl AppState {
     #[cfg(test)]
+    fn new(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_paths(paths, window, cx)
+    }
+
+    #[cfg(test)]
     fn new_with_paths(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_services_and_country(
+        let services = Arc::new(AppServices::new(
             paths,
             Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        Self::new_with_services_and_transport(
+            services,
             Arc::new(UreqTransport::new()),
             None,
             window,
@@ -1233,15 +1292,13 @@ impl AppState {
         )
     }
 
-    fn new_with_services(
-        paths: AppPaths,
-        secrets: Arc<dyn SecretStore>,
+    pub(crate) fn new_with_services(
+        services: Arc<AppServices>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_services_and_country(
-            paths,
-            secrets,
+        Self::new_with_services_and_transport(
+            services,
             Arc::new(UreqTransport::new()),
             lapcraft_platform::device_country_code(),
             window,
@@ -1249,6 +1306,7 @@ impl AppState {
         )
     }
 
+    #[cfg(test)]
     fn new_with_services_and_country(
         paths: AppPaths,
         secrets: Arc<dyn SecretStore>,
@@ -1257,10 +1315,65 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let services = Arc::new(AppServices::new(
+            paths,
+            secrets,
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        Self::new_with_services_and_transport(services, transport, device_country_code, window, cx)
+    }
+
+    #[cfg(test)]
+    fn new_with_platform(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        transport: Arc<dyn HttpTransport>,
+        device_country_code: Option<String>,
+        activation: ActivationConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let services = Arc::new(AppServices::new(
+            paths,
+            secrets,
+            Arc::new(CaptureRuntime::new()),
+            activation,
+            Arc::new(NoopStatusItem),
+        ));
+        Self::new_with_services_and_transport(services, transport, device_country_code, window, cx)
+    }
+
+    fn new_with_services_and_transport(
+        services: Arc<AppServices>,
+        transport: Arc<dyn HttpTransport>,
+        device_country_code: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let AppServices {
+            paths,
+            catalog,
+            runtime,
+            secrets,
+            activation,
+            status: _,
+            commands,
+            command_rx: _,
+        } = services.as_ref();
+        let paths = paths.clone();
+        let catalog = catalog.clone();
+        let runtime = runtime.clone();
+        let secrets = secrets.clone();
+        let commands = commands.clone();
+        let ActivationConfig {
+            policy: activation_policy,
+            hide_from_dock_supported,
+        } = activation.clone();
         let store = LapStore::new(paths.data_dir.clone());
         let settings_path = paths.config_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
-        let catalog = Arc::new(Catalog::new());
         let profile_store = DriverProfileStore::new(&paths.config_dir);
         let profile_book = profile_store.load();
         let event_cache_store = EventCacheStore::new(&paths.cache_dir);
@@ -1318,6 +1431,8 @@ impl AppState {
             catalog,
             transport,
             secrets,
+            activation: activation_policy,
+            hide_from_dock_supported,
             profile_store,
             profile_book,
             event_cache_store,
@@ -1350,10 +1465,11 @@ impl AppState {
             compare: None,
             compare_mode: false,
             compare_primary_id: None,
-            capture: None,
-            capture_state: TelemetryUiState::default(),
+            capture: runtime,
+            commands,
             notice: None,
             overlay: None,
+            quit_warning: None,
             overlay_focus: Vec::new(),
             palette_selected: 0,
             pending_delete: None,
@@ -1398,11 +1514,29 @@ impl AppState {
             _tick_task: tick_task,
         };
         let mut app = app;
+        if app.hide_from_dock_supported {
+            app.activation.set(app.settings.hide_from_dock);
+        }
         app.backfill_library_metadata();
         app.start_next_secret_op();
         app.maybe_start_stale_event_refresh(cx);
         app.refresh_diagnostics();
         app
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_runtime(&self) -> Arc<CaptureRuntime> {
+        self.capture.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn quit_warning(&self) -> Option<QuitWarningKind> {
+        self.quit_warning
+    }
+
+    #[cfg(test)]
+    pub(crate) fn library_ids(&self) -> Vec<String> {
+        self.library.iter().map(|lap| lap.lap_id.clone()).collect()
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1413,13 +1547,7 @@ impl AppState {
         if let Some(compare) = self.compare.as_mut() {
             changed |= compare.tick();
         }
-        let mut capture_events = Vec::new();
-        if let Some(handle) = self.capture.as_ref() {
-            while let Ok(event) = handle.events.try_recv() {
-                capture_events.push(event);
-            }
-        }
-        for event in capture_events {
+        for event in self.capture.poll_events() {
             changed = true;
             self.handle_capture_event(event, window, cx);
         }
@@ -1591,7 +1719,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         match event {
-            CaptureEvent::State(state) => self.capture_state = state,
+            CaptureEvent::State(_) => {}
             CaptureEvent::LapSaved {
                 lap_id,
                 lap_time_ms,
@@ -1613,9 +1741,7 @@ impl AppState {
                     kind: NoticeKind::Error,
                 });
             }
-            CaptureEvent::Stopped => {
-                self.capture_state = TelemetryUiState::default();
-            }
+            CaptureEvent::Stopped => {}
         }
     }
 
@@ -1727,21 +1853,31 @@ impl AppState {
         cx.notify();
     }
 
-    fn set_notice(&mut self, text: impl Into<String>, kind: NoticeKind) {
+    pub(crate) fn set_notice(&mut self, text: impl Into<String>, kind: NoticeKind) {
         self.notice = Some(Notice {
             text: text.into(),
             kind,
         });
     }
 
-    fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.settings.save(&self.settings_path) {
-            self.set_notice(
-                format!("Could not save settings: {error}"),
-                NoticeKind::Error,
-            );
-        } else {
-            cx.notify();
+    #[cfg(test)]
+    pub(crate) fn notice_text(&self) -> Option<&str> {
+        self.notice.as_ref().map(|notice| notice.text.as_str())
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.settings.save(&self.settings_path) {
+            Ok(()) => {
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.set_notice(
+                    format!("Could not save settings: {error}"),
+                    NoticeKind::Error,
+                );
+                false
+            }
         }
     }
 
@@ -2138,7 +2274,8 @@ impl AppState {
             Overlay::Help
             | Overlay::ConfirmDelete
             | Overlay::ExportArchive
-            | Overlay::RemoveProfile => {
+            | Overlay::RemoveProfile
+            | Overlay::QuitWarning => {
                 window.focus(&self.overlay_handle, cx);
             }
             Overlay::EditLap => {}
@@ -2146,10 +2283,141 @@ impl AppState {
         cx.notify();
     }
 
+    pub(crate) fn open_paths(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = !paths.is_empty();
+        let mut supported = Vec::new();
+        let mut problem_notice: Option<(String, NoticeKind)> = None;
+        for path in paths {
+            match classify_path(path) {
+                FileRoute::Archive(path) => supported.push(FileRoute::Archive(path)),
+                FileRoute::ReplayVideo(path) => {
+                    supported.push(FileRoute::ReplayVideo(path));
+                }
+                FileRoute::Unsupported(path) => {
+                    let reason = if path.is_dir() {
+                        "is a folder, not a file"
+                    } else {
+                        "unsupported file type"
+                    };
+                    problem_notice = Some((
+                        format!("Cannot open {}: {reason}", path.display()),
+                        NoticeKind::Error,
+                    ));
+                }
+                FileRoute::Missing(path) => {
+                    problem_notice = Some((
+                        format!("Cannot open {}: file not found", path.display()),
+                        NoticeKind::Error,
+                    ));
+                }
+            }
+        }
+        let supported_count = supported.len();
+        let mut opened_path = None;
+        let mut missing_lap = false;
+        for route in supported {
+            match route {
+                FileRoute::Archive(path) => {
+                    self.open_overlay(Overlay::ImportArchive, window, cx);
+                    let text = path.to_string_lossy().into_owned();
+                    self.import_field
+                        .update(cx, |field, cx| field.set_text(&text, window, cx));
+                    opened_path = Some(path);
+                    break;
+                }
+                FileRoute::ReplayVideo(path) => {
+                    if let Some(lap_id) = self.replay_target_lap(cx) {
+                        self.start_replay_import_with_screen(&lap_id, path.clone(), cx);
+                        opened_path = Some(path);
+                        break;
+                    }
+                    missing_lap = true;
+                }
+                FileRoute::Unsupported(_) | FileRoute::Missing(_) => {}
+            }
+        }
+        if let Some(path) = &opened_path {
+            if supported_count > 1 {
+                let multiple = format!(
+                    "Multiple files were provided. Opened only {}; open other files one at a time.",
+                    path.display()
+                );
+                match problem_notice {
+                    Some((problem, _)) => {
+                        self.set_notice(format!("{problem} {multiple}"), NoticeKind::Error);
+                    }
+                    None => self.set_notice(multiple, NoticeKind::Info),
+                }
+            } else if let Some((text, kind)) = problem_notice {
+                self.set_notice(text, kind);
+            }
+        } else if missing_lap {
+            self.set_notice(
+                "Select a lap before importing a replay clip",
+                NoticeKind::Error,
+            );
+        } else if supported_count > 1 {
+            self.set_notice(
+                "Multiple files were provided. Open one file at a time.",
+                NoticeKind::Info,
+            );
+        } else if let Some((text, kind)) = problem_notice {
+            self.set_notice(text, kind);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn handle_dropped_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = paths.paths().to_vec();
+        self.open_paths(&paths, window, cx);
+    }
+
+    pub(crate) fn open_quit_warning(
+        &mut self,
+        kind: QuitWarningKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quit_warning = Some(kind);
+        if self.overlay == Some(Overlay::QuitWarning) {
+            window.focus(&self.overlay_handle, cx);
+            cx.notify();
+            return;
+        }
+        self.open_overlay(Overlay::QuitWarning, window, cx);
+    }
+
+    pub(crate) fn confirm_quit_warning(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kind) = self.quit_warning else {
+            return;
+        };
+        self.capture.stop();
+        self.close_overlay(window, cx);
+        match kind {
+            QuitWarningKind::Quit => cx.quit(),
+            QuitWarningKind::CloseWindow => {
+                window.remove_window();
+            }
+        }
+    }
+
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.take().is_none() {
             return;
         }
+        self.quit_warning = None;
         if let Some(restore) = self.overlay_focus.pop().flatten() {
             window.focus(&restore, cx);
         } else {
@@ -2693,13 +2961,12 @@ impl AppState {
     }
 
     fn capture_config(&self) -> Option<CaptureConfig> {
-        let host = self.settings.ps5_ip.parse::<Ipv4Addr>().ok()?;
-        let mut config =
-            CaptureConfig::new(host, self.paths.data_dir.clone(), self.catalog.clone());
-        config.tcs = self.settings.current_tcs;
-        config.brake_balance = self.settings.current_brake_balance;
-        config.driver_psn_id = self.profile_book.owner().map(|profile| profile.psn_id);
-        Some(config)
+        capture_config_from_settings(
+            &self.settings,
+            &self.paths.data_dir,
+            self.catalog.clone(),
+            self.profile_book.owner().map(|profile| profile.psn_id),
+        )
     }
 
     fn toggle_connection(&mut self, cx: &mut Context<Self>) {
@@ -2711,24 +2978,19 @@ impl AppState {
         start: impl FnOnce(CaptureConfig) -> Result<CaptureHandle, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.capture.is_some() {
-            if let Some(handle) = self.capture.take() {
-                handle.stop();
-            }
-            self.capture_state = TelemetryUiState::default();
+        if self.capture.is_running() {
+            self.capture.stop();
             self.set_notice("Disconnected from PS5", NoticeKind::Info);
             cx.notify();
             return;
         }
         let Some(config) = self.capture_config() else {
-            self.set_notice("Set the PS5 address in Settings first", NoticeKind::Error);
+            self.set_notice(PS5_ADDRESS_NOTICE, NoticeKind::Error);
             cx.notify();
             return;
         };
-        match start(config) {
-            Ok(handle) => {
-                self.capture = Some(handle);
-                self.capture_state = TelemetryUiState::default();
+        match self.capture.start_with(config, start) {
+            Ok(()) => {
                 self.set_notice(
                     format!("Listening for GT7 telemetry from {}", self.settings.ps5_ip),
                     NoticeKind::Info,
@@ -2742,18 +3004,18 @@ impl AppState {
     }
 
     fn request_capture(&mut self, cx: &mut Context<Self>) {
-        let Some(handle) = self.capture.as_ref() else {
+        if !self.capture.is_running() {
             self.set_notice("Connect to the PS5 first", NoticeKind::Error);
             cx.notify();
             return;
-        };
-        if self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing {
-            if let Err(error) = handle.cancel_capture() {
+        }
+        if self.capture.snapshot().capture_state == lapcraft_domain::CaptureState::Capturing {
+            if let Err(error) = self.capture.cancel_capture() {
                 self.set_notice(error, NoticeKind::Error);
             } else {
                 self.set_notice("Capture cancelled", NoticeKind::Info);
             }
-        } else if let Err(error) = handle.request_capture() {
+        } else if let Err(error) = self.capture.request_capture() {
             self.set_notice(error, NoticeKind::Error);
         }
         cx.notify();
@@ -3553,6 +3815,50 @@ impl AppState {
         cx.notify();
     }
 
+    fn has_desktop_settings(&self) -> bool {
+        self.hide_from_dock_supported
+    }
+
+    fn palette_command_unavailable(&self, command: PaletteCommand) -> Option<&'static str> {
+        match command {
+            PaletteCommand::ToggleHideFromDock if !self.hide_from_dock_supported => {
+                Some("Unavailable on this platform")
+            }
+            _ => None,
+        }
+    }
+
+    fn toggle_hide_from_dock(&mut self, cx: &mut Context<Self>) {
+        if !self.hide_from_dock_supported {
+            self.set_notice(
+                "Hide from Dock is unavailable on this platform",
+                NoticeKind::Info,
+            );
+            cx.notify();
+            return;
+        }
+        let next = !self.settings.hide_from_dock;
+        self.settings.hide_from_dock = next;
+        if !self.save_settings(cx) {
+            self.settings.hide_from_dock = !next;
+            cx.notify();
+            return;
+        }
+        self.activation.set(next);
+        if !next {
+            cx.activate(true);
+        }
+        self.set_notice(
+            if next {
+                "Hide from Dock on"
+            } else {
+                "Hide from Dock off"
+            },
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
     fn set_library_grouping(&mut self, grouping: LibraryGrouping, cx: &mut Context<Self>) {
         self.settings.library_grouping = grouping;
         self.save_settings(cx);
@@ -3711,14 +4017,14 @@ impl AppState {
             PaletteCommand::GoSettings => self.set_section(Section::Settings, window, cx),
             PaletteCommand::ImportBackup => self.open_overlay(Overlay::ImportArchive, window, cx),
             PaletteCommand::Connect => {
-                if self.capture.is_none() {
+                if !self.capture.is_running() {
                     self.toggle_connection(cx);
                 } else {
                     self.set_notice("Already connected", NoticeKind::Info);
                 }
             }
             PaletteCommand::Disconnect => {
-                if self.capture.is_some() {
+                if self.capture.is_running() {
                     self.toggle_connection(cx);
                 } else {
                     self.set_notice("Not connected", NoticeKind::Info);
@@ -3726,8 +4032,8 @@ impl AppState {
             }
             PaletteCommand::CaptureLap => self.request_capture(cx),
             PaletteCommand::CancelCapture => {
-                if let Some(handle) = self.capture.as_ref() {
-                    let _ = handle.cancel_capture();
+                if self.capture.is_running() {
+                    let _ = self.capture.cancel_capture();
                     self.set_notice("Capture cancelled", NoticeKind::Info);
                 }
             }
@@ -3893,6 +4199,7 @@ impl AppState {
             PaletteCommand::CycleDefaultSpeed => self.cycle_default_speed(cx),
             PaletteCommand::CycleChartWindow => self.cycle_chart_window(cx),
             PaletteCommand::ToggleOpenEditAfterCapture => self.toggle_open_edit_after_capture(cx),
+            PaletteCommand::ToggleHideFromDock => self.toggle_hide_from_dock(cx),
             PaletteCommand::CycleLibraryGrouping => self.cycle_library_grouping(cx),
             PaletteCommand::CopyDiagnostics => self.copy_diagnostics(cx),
             PaletteCommand::ImportArchivesFromSettings => {
@@ -3902,7 +4209,7 @@ impl AppState {
             PaletteCommand::ToggleAnalyticsInternal => self.toggle_analytics_internal(cx),
             PaletteCommand::OpenGridStats => self.open_data_source(GRIDSTATS_URL, cx),
             PaletteCommand::OpenGranTurismo => self.open_data_source(GRAN_TURISMO_URL, cx),
-            PaletteCommand::Quit => cx.quit(),
+            PaletteCommand::Quit => self.send_shell_command(ShellCommand::QuitRequested),
         }
     }
 
@@ -4131,10 +4438,10 @@ impl AppState {
             cx.notify();
             return;
         }
-        if self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing
-            && let Some(handle) = self.capture.as_ref()
+        if self.capture.snapshot().capture_state == lapcraft_domain::CaptureState::Capturing
+            && self.capture.is_running()
         {
-            let _ = handle.cancel_capture();
+            let _ = self.capture.cancel_capture();
             self.set_notice("Capture cancelled", NoticeKind::Info);
             cx.notify();
             return;
@@ -4151,6 +4458,10 @@ impl AppState {
     }
 
     fn on_primary(&mut self, _: &Primary, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::QuitWarning) {
+            self.confirm_quit_warning(window, cx);
+            return;
+        }
         if self.overlay == Some(Overlay::ConfirmDelete) {
             self.confirm_delete(cx);
             return;
@@ -4199,7 +4510,7 @@ impl AppState {
         match self.section {
             Section::Library => self.open_selected_lap(cx),
             Section::Record => {
-                if self.capture.is_none() {
+                if !self.capture.is_running() {
                     self.toggle_connection(cx);
                 } else {
                     self.request_capture(cx);
@@ -4941,15 +5252,24 @@ impl AppState {
         }
     }
 
+    fn send_shell_command(&self, command: ShellCommand) {
+        let _ = self.commands.send(command);
+    }
+
+    fn on_focus_window(&mut self, _: &FocusWindow, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_shell_command(ShellCommand::FocusWindow);
+    }
+
     fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.quit();
+        self.send_shell_command(ShellCommand::QuitRequested);
+        cx.notify();
     }
 }
 
 impl AppState {
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let connected = self.capture.is_some() && self.capture_state.connected;
-        let listening = self.capture.is_some();
+        let listening = self.capture.is_running();
+        let connected = listening && self.capture.snapshot().connected;
         let capture_label = if connected {
             "Telemetry connected"
         } else if listening {
@@ -5699,15 +6019,12 @@ impl AppState {
 
     fn render_record(&self, cx: &mut Context<Self>) -> Div {
         let has_address = !self.settings.ps5_ip.is_empty();
-        let connected = self.capture_state.connected;
-        let listening = self.capture.is_some();
-        let capturing =
-            self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing;
+        let listening = self.capture.is_running();
+        let state_snapshot = self.capture.snapshot();
+        let connected = state_snapshot.connected;
+        let capturing = state_snapshot.capture_state == lapcraft_domain::CaptureState::Capturing;
         let state_title = if connected {
-            format!(
-                "Connected · {:.0} pps",
-                self.capture_state.packets_per_second
-            )
+            format!("Connected · {:.0} pps", state_snapshot.packets_per_second)
         } else if listening {
             "Listening for packets".to_owned()
         } else {
@@ -5721,11 +6038,11 @@ impl AppState {
             theme::MUTED_DIM
         };
         let sample = Sample {
-            speed_mps: self.capture_state.speed_mps,
-            gear: self.capture_state.gear,
-            throttle: self.capture_state.throttle,
-            brake: self.capture_state.brake,
-            rpm: self.capture_state.rpm,
+            speed_mps: state_snapshot.speed_mps,
+            gear: state_snapshot.gear,
+            throttle: state_snapshot.throttle,
+            brake: state_snapshot.brake,
+            rpm: state_snapshot.rpm,
             ..Sample::test_sample(0, 0, 0)
         };
         let speed_label = format!(
@@ -5733,7 +6050,7 @@ impl AppState {
             speed_value(sample.speed_mps, self.settings.imperial_units)
         );
         let unit = speed_unit(self.settings.imperial_units);
-        let capture_line = match &self.capture_state.capture_state {
+        let capture_line = match &state_snapshot.capture_state {
             lapcraft_domain::CaptureState::Idle => None,
             lapcraft_domain::CaptureState::Capturing => Some((
                 "Capture armed. Cross the line to finish the lap.".to_owned(),
@@ -5745,7 +6062,7 @@ impl AppState {
             )),
             lapcraft_domain::CaptureState::Rejected(reason) => Some((reason.clone(), theme::RED)),
         };
-        let can_capture = connected && self.capture_state.lap_start_observed;
+        let can_capture = connected && state_snapshot.lap_start_observed;
         let recent = self.library.iter().take(4).cloned().collect::<Vec<_>>();
 
         let address_callout = if has_address {
@@ -5891,22 +6208,22 @@ impl AppState {
             .gap(px(10.))
             .child(stat_tile(
                 "PACKETS / S",
-                format!("{:.0}", self.capture_state.packets_per_second),
+                format!("{:.0}", state_snapshot.packets_per_second),
             ))
             .child(stat_tile(
                 "ACCEPTED",
-                self.capture_state.accepted_packets.to_string(),
+                state_snapshot.accepted_packets.to_string(),
             ))
-            .child(stat_tile("RAW", self.capture_state.raw_packets.to_string()))
+            .child(stat_tile("RAW", state_snapshot.raw_packets.to_string()))
             .child(stat_tile(
                 "FOREIGN",
-                self.capture_state.foreign_packets.to_string(),
+                state_snapshot.foreign_packets.to_string(),
             ))
             .child(stat_tile(
                 "DECODE ERRORS",
-                self.capture_state.decode_errors.to_string(),
+                state_snapshot.decode_errors.to_string(),
             ));
-        if !self.capture_state.last_decode_failure.is_empty() {
+        if !state_snapshot.last_decode_failure.is_empty() {
             stats = stats.child(
                 div()
                     .flex()
@@ -5919,7 +6236,7 @@ impl AppState {
                     .text_color(rgb(theme::RED))
                     .child(format!(
                         "last failure: {}",
-                        self.capture_state.last_decode_failure
+                        state_snapshot.last_decode_failure
                     )),
             );
         }
@@ -6037,7 +6354,7 @@ impl AppState {
                                                     .text_size(px(12.))
                                                     .text_color(rgb(theme::MUTED))
                                                     .child(if connected {
-                                                        format!("Last packet {} ms ago · lap {} · {} flag", self.capture_state.last_packet_age_ms, self.capture_state.lap_count, if self.capture_state.flags & 1 != 0 { "on track" } else { "off track" })
+                                                        format!("Last packet {} ms ago · lap {} · {} flag", state_snapshot.last_packet_age_ms, state_snapshot.lap_count, if state_snapshot.flags & 1 != 0 { "on track" } else { "off track" })
                                                     } else if listening {
                                                         "Waiting for GT7 telemetry. The PS5 must be on the same network and a session must be active.".to_owned()
                                                     } else {
@@ -6095,9 +6412,9 @@ impl AppState {
                                     .flex()
                                     .items_center()
                                     .gap(px(14.))
-                                    .child(meta_item("LAP COUNT", self.capture_state.lap_count.to_string()))
-                                    .child(meta_item("LAST LAP", if self.capture_state.last_lap_time_ms > 0 { format_lap_time(self.capture_state.last_lap_time_ms) } else { "-".to_owned() }))
-                                    .child(meta_item("CAR CODE", self.capture_state.car_code.to_string())),
+                                    .child(meta_item("LAP COUNT", state_snapshot.lap_count.to_string()))
+                                    .child(meta_item("LAST LAP", if state_snapshot.last_lap_time_ms > 0 { format_lap_time(state_snapshot.last_lap_time_ms) } else { "-".to_owned() }))
+                                    .child(meta_item("CAR CODE", state_snapshot.car_code.to_string())),
                             ),
                     )
                     .child(live_values),
@@ -6125,6 +6442,7 @@ impl AppState {
         let speed = self.settings.default_playback_speed;
         let chart_window = self.settings.chart_window_seconds;
         let open_edit = self.settings.open_edit_after_capture;
+        let hide_from_dock = self.settings.hide_from_dock;
         let grouping = self.settings.library_grouping;
         let event_tags = self.settings.event_tags;
         let refreshing_events = self.event_refresh_task.is_some();
@@ -6681,6 +6999,41 @@ impl AppState {
                         ),
                     ),
             )
+            .children(self.has_desktop_settings().then(|| {
+                settings_panel("DESKTOP").child(
+                    settings_row("Hide from Dock", "Hide the LapCraft icon from the Dock while it runs.")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    segment_button(
+                                        "settings-hide-from-dock-on",
+                                        "On",
+                                        hide_from_dock,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if !this.settings.hide_from_dock {
+                                            this.toggle_hide_from_dock(cx);
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    segment_button(
+                                        "settings-hide-from-dock-off",
+                                        "Off",
+                                        !hide_from_dock,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if this.settings.hide_from_dock {
+                                            this.toggle_hide_from_dock(cx);
+                                        }
+                                    })),
+                                ),
+                        ),
+                )
+            }))
             .child(self.render_replay_defaults(cx))
             .child(
                 settings_panel("LIBRARY").child(
@@ -8415,6 +8768,7 @@ impl AppState {
                 .children(commands.iter().enumerate().map(|(index, command)| {
                     let command = *command;
                     let is_selected = index == selected;
+                    let unavailable = self.palette_command_unavailable(command);
                     div()
                         .id(("palette-row", index))
                         .flex()
@@ -8428,7 +8782,9 @@ impl AppState {
                         } else {
                             rgba(0x00000000)
                         })
-                        .text_color(if is_selected {
+                        .text_color(if unavailable.is_some() {
+                            rgb(theme::MUTED_DIM)
+                        } else if is_selected {
                             rgb(theme::MINT)
                         } else {
                             rgb(theme::TEXT)
@@ -8440,7 +8796,12 @@ impl AppState {
                             this.run_palette_command(command, window, cx)
                         }))
                         .child(command.label())
-                        .child(if is_selected {
+                        .child(if let Some(reason) = unavailable {
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(reason)
+                        } else if is_selected {
                             div()
                                 .text_size(px(10.))
                                 .font_family(theme::MONO)
@@ -8568,6 +8929,44 @@ impl AppState {
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
                     .child("Single-key shortcuts do not fire while typing in a field."),
+            )
+    }
+
+    fn render_quit_warning(&self, cx: &mut Context<Self>) -> Div {
+        let Some(kind) = self.quit_warning else {
+            return div();
+        };
+        overlay_shell("quit-warning-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .child(kind.title()),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .text_size(px(13.))
+                    .child(kind.copy()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(6.))
+                    .child(
+                        action_button("cancel-quit-warning", "Cancel", "Esc", false).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
+                    )
+                    .child(
+                        action_button("confirm-quit-warning", kind.confirm_label(), "↵", true)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_quit_warning(window, cx)
+                            })),
+                    ),
             )
     }
 
@@ -9413,6 +9812,7 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_toggle_analytics_internal))
             .on_action(cx.listener(Self::on_open_gridstats))
             .on_action(cx.listener(Self::on_open_gran_turismo))
+            .on_action(cx.listener(Self::on_focus_window))
             .on_action(cx.listener(Self::on_quit))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_dropped_paths(paths, window, cx)
@@ -9450,6 +9850,7 @@ impl Render for AppState {
             Some(Overlay::EditLap) => root = root.child(self.render_edit_lap(cx)),
             Some(Overlay::ExportArchive) => root = root.child(self.render_export_archive(cx)),
             Some(Overlay::RemoveProfile) => root = root.child(self.render_remove_profile(cx)),
+            Some(Overlay::QuitWarning) => root = root.child(self.render_quit_warning(cx)),
             None => {}
         }
 
@@ -10411,7 +10812,7 @@ fn load_binding(
     KeyBinding::load(keystroke, action, predicate, false, None, cx).expect("valid key binding")
 }
 
-fn bind_keys(cx: &mut App) {
+pub(crate) fn bind_keys(cx: &mut App) {
     let bindings = [
         load_binding(cx, "secondary-1", Box::new(SelectLibrary), Some("Shell")),
         load_binding(cx, "secondary-3", Box::new(SelectRecord), Some("Shell")),
@@ -10618,6 +11019,7 @@ fn bind_keys(cx: &mut App) {
             Some("Shell && !TextInput"),
         ),
         load_binding(cx, "secondary-s", Box::new(ReplaySave), Some("Shell")),
+        load_binding(cx, "secondary-n", Box::new(FocusWindow), Some("Shell")),
         load_binding(cx, "secondary-q", Box::new(Quit), Some("Shell")),
         load_binding(cx, "u", Box::new(ToggleUnits), Some("Shell && !TextInput")),
         load_binding(
@@ -10774,51 +11176,116 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-pub fn run_app(secrets: Arc<dyn SecretStore>) -> gpui::Result<()> {
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx: &mut App| {
-            let fonts: Vec<Cow<'static, [u8]>> = vec![
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_medium.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_semibold.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_bold.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_black.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_regular.ttf")),
-                Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_semibold.ttf")),
-            ];
-            if let Err(error) = cx.text_system().add_fonts(fonts) {
-                eprintln!("font load failed: {error}");
+fn register_system_menu(cx: &mut App, services: &Arc<AppServices>) {
+    let sender = services.commands.clone();
+    cx.on_action(move |_: &Quit, _cx| {
+        let _ = sender.send(ShellCommand::QuitRequested);
+    });
+    cx.set_menus([Menu::new("LapCraft").items([MenuItem::action("Quit LapCraft", Quit)])]);
+}
+
+fn queue_initial_open_paths(commands: &Sender<ShellCommand>, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let _ = commands.send(ShellCommand::OpenFiles(paths));
+}
+
+pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui::Result<()> {
+    let paths = default_paths();
+    let lock = match SingleInstance::acquire(&paths.cache_dir, crate::shell::INSTANCE_ID) {
+        Ok(lock) => lock,
+        Err(InstanceError::AlreadyRunning) => {
+            if let Err(error) = InstanceBridge::send_retrying(
+                instance_bridge_path(&paths),
+                &launch_command(launch_args.clone()),
+                INSTANCE_SEND_RETRY_TIMEOUT,
+                INSTANCE_SEND_RETRY_INTERVAL,
+            ) {
+                return Err(std::io::Error::other(format!(
+                    "could not forward to the running LapCraft instance: {error}"
+                ))
+                .into());
             }
-            bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("LapCraft Preview".into()),
-                        ..Default::default()
-                    }),
-                    app_id: Some("io.github.jlai403.lapcraft.preview".to_owned()),
-                    ..Default::default()
-                },
-                {
-                    let secrets = secrets.clone();
-                    move |window, cx| {
-                        cx.new(|cx| {
-                            AppState::new_with_services(
-                                default_paths(),
-                                secrets.clone(),
-                                window,
-                                cx,
-                            )
-                        })
-                    }
-                },
-            )
-            .detach_and_log_err(cx);
-            cx.activate(true);
-        });
+            return Ok(());
+        }
+        Err(InstanceError::Io(error)) => {
+            return Err(std::io::Error::other(format!(
+                "could not acquire the LapCraft instance lock: {error}"
+            ))
+            .into());
+        }
+    };
+    let bridge = match InstanceBridge::bind(instance_bridge_path(&paths)) {
+        Ok(bridge) => Some(bridge),
+        Err(error) => {
+            eprintln!("lapcraft: could not bind the instance bridge: {error}");
+            None
+        }
+    };
+    let queued_open_paths = Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+    let open_url_commands = Arc::new(std::sync::Mutex::new(None::<Sender<ShellCommand>>));
+    let callback_paths = queued_open_paths.clone();
+    let callback_commands = open_url_commands.clone();
+    let application = gpui_platform::application().with_quit_mode(QuitMode::Default);
+    application.on_open_urls(move |urls| {
+        let paths: Vec<PathBuf> = classify_urls(&urls)
+            .into_iter()
+            .map(FileRoute::into_path)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let sender = callback_commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(sender) = sender {
+            let _ = sender.send(ShellCommand::OpenFiles(paths));
+        } else {
+            callback_paths
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(paths);
+        }
+    });
+    application.run(move |cx: &mut App| {
+        let services = Arc::new(AppServices::system(paths, secrets));
+        *open_url_commands
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(services.commands.clone());
+        let queued_paths = std::mem::take(
+            &mut *queued_open_paths
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        queue_initial_open_paths(&services.commands, queued_paths);
+        queue_initial_open_paths(&services.commands, launch_args);
+        let fonts: Vec<Cow<'static, [u8]>> = vec![
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_medium.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_semibold.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_bold.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_black.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_regular.ttf")),
+            Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_semibold.ttf")),
+        ];
+        if let Err(error) = cx.text_system().add_fonts(fonts) {
+            eprintln!("font load failed: {error}");
+        }
+        bind_keys(cx);
+        register_app_quit(cx, &services);
+        register_system_menu(cx, &services);
+        let shell = Shell::new(
+            services.clone(),
+            bridge.map(|bridge| Box::new(bridge) as Box<dyn InstanceSource>),
+            ShellOs::current(),
+            Some(lock),
+        );
+        shell.open_window(cx);
+        shell.spawn_command_loop(cx).detach();
+        cx.activate(true);
+    });
     Ok(())
 }
 
@@ -10857,8 +11324,33 @@ mod tests {
     fn with_app(paths: AppPaths, test: impl FnOnce(Entity<AppState>, &mut VisualTestContext)) {
         let mut app = TestAppContext::single();
         app.update(bind_keys);
-        let (entity, cx) =
-            app.add_window_view(|window, cx| AppState::new_with_paths(paths, window, cx));
+        let (entity, cx) = app.add_window_view(|window, cx| AppState::new(paths, window, cx));
+        test(entity, cx);
+    }
+
+    fn with_app_runtime(
+        paths: AppPaths,
+        runtime: Arc<CaptureRuntime>,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            runtime,
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services_and_transport(
+                services,
+                Arc::new(UreqTransport::new()),
+                None,
+                window,
+                cx,
+            )
+        });
         test(entity, cx);
     }
 
@@ -10920,10 +11412,57 @@ mod tests {
         test(entity, cx);
     }
 
+    fn with_app_platform(
+        paths: AppPaths,
+        activation: Arc<dyn lapcraft_platform::ActivationPolicy>,
+        hide_from_dock_supported: bool,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_platform(
+                paths,
+                Arc::new(MemorySecretStore::new()),
+                Arc::new(UreqTransport::new()),
+                None,
+                ActivationConfig {
+                    policy: activation,
+                    hide_from_dock_supported,
+                },
+                window,
+                cx,
+            )
+        });
+        test(entity, cx);
+    }
+
     fn drive_app(entity: &Entity<AppState>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.drive_tasks(window, cx));
         });
+    }
+
+    struct RecordingActivationPolicy {
+        calls: Mutex<Vec<bool>>,
+    }
+
+    impl RecordingActivationPolicy {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn calls(&self) -> Vec<bool> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl lapcraft_platform::ActivationPolicy for RecordingActivationPolicy {
+        fn set(&self, hide_from_dock: bool) {
+            self.calls.lock().unwrap().push(hide_from_dock);
+        }
     }
 
     struct FakeTransport {
@@ -11254,6 +11793,171 @@ mod tests {
             cx.simulate_keystrokes("escape");
             entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
         });
+    }
+
+    #[test]
+    fn quit_warning_copy_matches_contract() {
+        assert_eq!(QuitWarningKind::Quit.title(), "Quit while connected?");
+        assert_eq!(
+            QuitWarningKind::Quit.copy(),
+            "Quitting disconnects from the PS5 and cancels any pending capture."
+        );
+        assert_eq!(QuitWarningKind::Quit.confirm_label(), "Quit");
+        assert_eq!(
+            QuitWarningKind::CloseWindow.copy(),
+            "Closing LapCraft disconnects from the PS5 and cancels any pending capture."
+        );
+        assert_eq!(QuitWarningKind::CloseWindow.confirm_label(), "Close");
+    }
+
+    #[test]
+    fn quit_warning_cancel_preserves_capture_and_confirm_stops_runtime() {
+        let paths = temp_paths("quit-warning");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let config = CaptureConfig::new(
+            "127.0.0.1".parse().unwrap(),
+            &paths.data_dir,
+            Arc::new(Catalog::new()),
+        );
+        runtime
+            .start_with(config, |_| Ok(CaptureHandle::detached(receiver)))
+            .unwrap();
+        sender
+            .send(CaptureEvent::State(lapcraft_app::TelemetryUiState {
+                connected: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-pending".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        with_app_runtime(paths, runtime.clone(), |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_quit_warning(QuitWarningKind::Quit, window, cx)
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::QuitWarning));
+                assert_eq!(app.quit_warning, Some(QuitWarningKind::Quit));
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.quit_warning, None);
+            });
+            assert!(runtime.is_running());
+            assert!(runtime.snapshot().connected);
+            assert_eq!(
+                runtime.snapshot().capture_state,
+                lapcraft_domain::CaptureState::Capturing
+            );
+            let events = runtime.poll_events();
+            assert!(events.iter().any(|event| matches!(
+                event,
+                CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                    if lap_id == "lap-pending" && *lap_time_ms == 90_000
+            )));
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_quit_warning(QuitWarningKind::Quit, window, cx)
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
+            assert!(!runtime.is_running());
+            assert!(!runtime.snapshot().connected);
+            assert_eq!(
+                runtime.snapshot().capture_state,
+                lapcraft_domain::CaptureState::Idle
+            );
+        });
+    }
+
+    #[test]
+    fn close_warning_cancel_keeps_capture_and_confirm_allows_close() {
+        let paths = temp_paths("close-warning");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let config = CaptureConfig::new(
+            "127.0.0.1".parse().unwrap(),
+            &paths.data_dir,
+            Arc::new(Catalog::new()),
+        );
+        runtime
+            .start_with(config, |_| Ok(CaptureHandle::detached(receiver)))
+            .unwrap();
+        sender
+            .send(CaptureEvent::State(lapcraft_app::TelemetryUiState {
+                connected: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        with_app_runtime(paths, runtime.clone(), |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_quit_warning(QuitWarningKind::CloseWindow, window, cx)
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::QuitWarning));
+                assert_eq!(app.quit_warning, Some(QuitWarningKind::CloseWindow));
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+            });
+            assert!(runtime.is_running());
+            assert!(runtime.snapshot().connected);
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_quit_warning(QuitWarningKind::CloseWindow, window, cx)
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+            });
+            assert!(!runtime.is_running());
+        });
+    }
+
+    #[test]
+    fn palette_quit_routes_through_quit_request() {
+        let paths = temp_paths("palette-quit");
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services(services.clone(), window, cx)
+        });
+        cx.simulate_keystrokes("secondary-k");
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.palette_field
+                    .update(cx, |field, cx| field.set_text("Quit LapCraft", window, cx));
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            services.try_recv_command(),
+            Some(ShellCommand::QuitRequested)
+        );
     }
 
     #[test]
@@ -12200,6 +12904,105 @@ mod tests {
     }
 
     #[test]
+    fn hide_from_dock_toggle_persists_and_applies_activation_policy() {
+        let paths = temp_paths("hide-from-dock-toggle");
+        let config_path = paths.config_dir.join("settings.json");
+        Settings {
+            hide_from_dock: true,
+            ..Settings::default()
+        }
+        .save(&config_path)
+        .unwrap();
+        let activation = RecordingActivationPolicy::new();
+        with_app_platform(paths, activation.clone(), true, |entity, cx| {
+            entity.read_with(cx, |app, _| assert!(app.settings.hide_from_dock));
+            assert_eq!(activation.calls(), vec![true]);
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.hide_from_dock);
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Hide from Dock"))
+                );
+            });
+            assert!(!Settings::load(&config_path).hide_from_dock);
+            assert_eq!(activation.calls(), vec![true, false]);
+        });
+    }
+
+    #[test]
+    fn hide_from_dock_save_failure_keeps_setting_and_error_notice() {
+        let paths = temp_paths("hide-from-dock-save-failure");
+        let config_dir = paths.config_dir.clone();
+        let config_path = paths.config_dir.join("settings.json");
+        let activation = RecordingActivationPolicy::new();
+        with_app_platform(paths, activation.clone(), true, |entity, cx| {
+            fs::remove_dir_all(&config_dir).unwrap();
+            fs::write(&config_dir, b"not a directory").unwrap();
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.hide_from_dock);
+                let notice = app.notice.as_ref().expect("save error notice");
+                assert_eq!(notice.kind, NoticeKind::Error);
+                assert!(notice.text.contains("Could not save settings"));
+                assert!(!notice.text.contains("Hide from Dock"));
+            });
+            assert!(!Settings::load(&config_path).hide_from_dock);
+            assert_eq!(activation.calls(), vec![false]);
+        });
+    }
+
+    #[test]
+    fn hide_from_dock_unavailable_without_platform_support() {
+        let paths = temp_paths("hide-from-dock-unavailable");
+        let config_path = paths.config_dir.join("settings.json");
+        let activation = RecordingActivationPolicy::new();
+        with_app_platform(paths, activation.clone(), false, |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert!(!app.hide_from_dock_supported);
+                assert!(!app.has_desktop_settings());
+                assert!(
+                    app.palette_command_unavailable(PaletteCommand::ToggleHideFromDock)
+                        .is_some()
+                );
+            });
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.hide_from_dock);
+                assert!(
+                    app.notice.as_ref().is_some_and(|notice| {
+                        notice.text.to_lowercase().contains("unavailable")
+                    })
+                );
+            });
+            assert!(!Settings::load(&config_path).hide_from_dock);
+            assert!(activation.calls().is_empty());
+        });
+    }
+
+    #[test]
     fn settings_event_tags_toggle_persists_and_refreshes_stale_cache() {
         let paths = temp_paths("settings-events-toggle");
         let config_path = paths.config_dir.join("settings.json");
@@ -12860,10 +13663,17 @@ mod tests {
             value: "stored_key".to_owned(),
             deleted: Arc::new(Mutex::new(false)),
         });
+        let services = Arc::new(AppServices::new(
+            paths,
+            secrets,
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
         let mut app = TestAppContext::single();
         app.update(bind_keys);
-        let (entity, cx) = app
-            .add_window_view(|window, cx| AppState::new_with_services(paths, secrets, window, cx));
+        let (entity, cx) =
+            app.add_window_view(|window, cx| AppState::new_with_services(services, window, cx));
         started_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("secret load starts");
@@ -12895,10 +13705,17 @@ mod tests {
             value: "stored_key".to_owned(),
             deleted: deleted.clone(),
         });
+        let services = Arc::new(AppServices::new(
+            paths,
+            secrets,
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
         let mut app = TestAppContext::single();
         app.update(bind_keys);
-        let (entity, cx) = app
-            .add_window_view(|window, cx| AppState::new_with_services(paths, secrets, window, cx));
+        let (entity, cx) =
+            app.add_window_view(|window, cx| AppState::new_with_services(services, window, cx));
         started_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("secret load starts");
@@ -13695,6 +14512,79 @@ mod tests {
     }
 
     #[test]
+    fn new_window_shortcut_uses_shared_services_and_focuses_existing_window() {
+        let paths = temp_paths("new-window-shortcut");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            runtime.clone(),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services(services.clone(), window, cx)
+        });
+        let window_runtime = entity.read_with(cx, |app, _| app.capture_runtime());
+        assert!(Arc::ptr_eq(&window_runtime, &runtime));
+        cx.simulate_keystrokes("secondary-n");
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::FocusWindow));
+    }
+
+    #[test]
+    fn capture_runtime_drains_queued_lap_saved_event_after_new_window_attaches() {
+        let paths = temp_paths("queued-capture-event");
+        save_lap(
+            &paths,
+            "lap-queued",
+            "2026-11-22T10:00:00Z",
+            90_000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(90_000, 20.0)],
+        );
+        Settings {
+            ps5_ip: "127.0.0.1".to_owned(),
+            open_edit_after_capture: false,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let runtime = Arc::new(CaptureRuntime::new());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let config = CaptureConfig::new(
+            "127.0.0.1".parse().unwrap(),
+            &paths.data_dir,
+            Arc::new(Catalog::new()),
+        );
+        runtime
+            .start_with(config, |_| Ok(CaptureHandle::detached(receiver)))
+            .unwrap();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-queued".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        drop(sender);
+        with_app_runtime(paths, runtime.clone(), |entity, cx| {
+            assert!(runtime.is_running());
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.capture.poll_events().is_empty());
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Lap saved"))
+                );
+                assert_eq!(app.overlay, None);
+            });
+            drive_app(&entity, cx);
+        });
+    }
+
+    #[test]
     fn integration_capture_saved_auto_tags_and_opens_edit() {
         let paths = temp_paths("integration-capture-autotag");
         let captured_at = "2026-11-22T10:00:00Z";
@@ -14162,5 +15052,450 @@ mod tests {
             assert_eq!(saved.profile("driver_test").unwrap().nickname, "Driver One");
             assert_eq!(saved.profile("driver_two").unwrap().nickname, "Driver Two");
         });
+    }
+
+    #[test]
+    fn file_route_opened_archive_prefills_archive_import_overlay() {
+        let paths = temp_paths("open-archive");
+        let archive = paths.cache_dir.join("Backup.ZIP");
+        fs::write(&archive, b"not a real archive").unwrap();
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&archive), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert_eq!(
+                    app.import_field.read(cx).content(),
+                    archive.display().to_string()
+                );
+                assert!(!app.capture.is_running());
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_opened_video_starts_replay_import_for_selected_lap() {
+        let paths = temp_paths("open-video");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let clip = paths.cache_dir.join("clip.MOV");
+        fs::write(&clip, b"not a real clip").unwrap();
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&clip), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                let screen = app.replay_screen.as_ref().expect("replay screen opens");
+                assert_eq!(screen.lap_id, "lap-1");
+                assert!(app.replay_job.is_some());
+                assert!(!app.capture.is_running());
+            });
+            entity.update(cx, |app, _| app.close_replay_screen());
+        });
+    }
+
+    #[test]
+    fn file_route_opened_video_without_selected_lap_prompts_and_leaves_state_unchanged() {
+        let paths = temp_paths("open-video-no-lap");
+        let clip = paths.cache_dir.join("clip.mp4");
+        fs::write(&clip, b"not a real clip").unwrap();
+        let settings_before = paths.config_dir.join("settings.json");
+        with_app(paths.clone(), |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings, Settings::default());
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&clip), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.replay_screen.is_none());
+                assert!(app.overlay.is_none());
+                assert!(!app.capture.is_running());
+                assert_eq!(app.settings, Settings::default());
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Select a lap"))
+                );
+            });
+            assert!(!settings_before.exists());
+        });
+    }
+
+    #[test]
+    fn file_route_unsupported_and_missing_paths_show_notices_without_changing_state() {
+        let paths = temp_paths("open-invalid");
+        let unsupported = paths.cache_dir.join("notes.txt");
+        fs::write(&unsupported, b"text").unwrap();
+        let missing = paths.cache_dir.join("missing.zip");
+        let directory = paths.cache_dir.join("folder.zip");
+        fs::create_dir_all(&directory).unwrap();
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&unsupported), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert!(app.replay_screen.is_none());
+                assert!(!app.capture.is_running());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains(&unsupported.display().to_string())
+                        && notice.text.contains("unsupported")
+                }));
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&missing), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert!(app.replay_screen.is_none());
+                assert!(!app.capture.is_running());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains(&missing.display().to_string())
+                        && notice.text.contains("not found")
+                }));
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_paths(std::slice::from_ref(&directory), window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.overlay.is_none());
+                assert!(app.replay_screen.is_none());
+                assert!(!app.capture.is_running());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains(&directory.display().to_string())
+                        && notice.text.contains("is a folder, not a file")
+                }));
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_dropping_multiple_paths_processes_supported_files_without_panic() {
+        let paths = temp_paths("drop-multiple");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let archive = paths.cache_dir.join("backup.zip");
+        let clip = paths.cache_dir.join("clip.mp4");
+        let unsupported = paths.cache_dir.join("notes.txt");
+        let missing = paths.cache_dir.join("missing.m4v");
+        for path in [&archive, &clip, &unsupported] {
+            fs::write(path, b"fixture").unwrap();
+        }
+        with_app(paths, |entity, cx| {
+            let first_drop =
+                ExternalPaths([unsupported.clone(), archive.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&first_drop, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert_eq!(
+                    app.import_field.read(cx).content(),
+                    archive.display().to_string()
+                );
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("notes.txt"))
+                );
+            });
+
+            let second_drop = ExternalPaths([missing.clone(), clip.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&second_drop, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.replay_screen
+                        .as_ref()
+                        .map(|screen| screen.lap_id.as_str()),
+                    Some("lap-1")
+                );
+                assert!(app.replay_job.is_some());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains(&missing.display().to_string())
+                }));
+                assert!(!app.capture.is_running());
+            });
+            entity.update(cx, |app, _| app.close_replay_screen());
+        });
+    }
+
+    #[test]
+    fn file_route_shell_open_files_routes_to_window_and_focus_keeps_single_window() {
+        let paths = temp_paths("shell-open-files");
+        let archive = paths.cache_dir.join("backup.zip");
+        fs::write(&archive, b"fixture").unwrap();
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| {
+            shell.open_window(cx);
+            shell.spawn_command_loop(cx).detach();
+        });
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+
+        services
+            .commands
+            .send(ShellCommand::OpenFiles(vec![archive.clone()]))
+            .unwrap();
+        app.executor().advance_clock(crate::shell::POLL_INTERVAL);
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        let (overlay, content) = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                let state = state.read(app);
+                (
+                    state.overlay,
+                    state.import_field.read(app).content().to_owned(),
+                )
+            })
+            .unwrap();
+        assert_eq!(overlay, Some(Overlay::ImportArchive));
+        assert_eq!(content, archive.display().to_string());
+
+        services.commands.send(ShellCommand::FocusWindow).unwrap();
+        app.executor().advance_clock(crate::shell::POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[test]
+    fn file_route_multiple_supported_archives_open_first_and_show_notice() {
+        let paths = temp_paths("drop-multiple-archives");
+        let first = paths.cache_dir.join("first.zip");
+        let second = paths.cache_dir.join("second.zip");
+        fs::write(&first, b"fixture").unwrap();
+        fs::write(&second, b"fixture").unwrap();
+        with_app(paths, |entity, cx| {
+            let dropped = ExternalPaths([first.clone(), second.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&dropped, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert_eq!(
+                    app.import_field.read(cx).content(),
+                    first.display().to_string()
+                );
+                assert_ne!(
+                    app.import_field.read(cx).content(),
+                    second.display().to_string()
+                );
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains("Multiple files were provided")
+                        && notice.text.contains(&first.display().to_string())
+                }));
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_multiple_supported_videos_open_first_and_show_notice() {
+        let paths = temp_paths("drop-multiple-videos");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let first = paths.cache_dir.join("first.mp4");
+        let second = paths.cache_dir.join("second.mp4");
+        fs::write(&first, b"fixture").unwrap();
+        fs::write(&second, b"fixture").unwrap();
+        with_app(paths, |entity, cx| {
+            let dropped = ExternalPaths([first.clone(), second.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&dropped, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.replay_screen
+                        .as_ref()
+                        .map(|screen| screen.lap_id.as_str()),
+                    Some("lap-1")
+                );
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice.text.contains("Multiple files were provided")
+                        && notice.text.contains(&first.display().to_string())
+                }));
+            });
+            entity.update(cx, |app, _| app.close_replay_screen());
+        });
+    }
+
+    #[test]
+    fn file_route_multiple_videos_without_selected_lap_prompt_for_lap() {
+        let paths = temp_paths("drop-multiple-videos-no-lap");
+        let first = paths.cache_dir.join("first.mp4");
+        let second = paths.cache_dir.join("second.mp4");
+        fs::write(&first, b"fixture").unwrap();
+        fs::write(&second, b"fixture").unwrap();
+        with_app(paths, |entity, cx| {
+            let dropped = ExternalPaths([first.clone(), second.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&dropped, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.replay_screen.is_none());
+                assert!(app.overlay.is_none());
+                assert!(!app.capture.is_running());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice
+                        .text
+                        .contains("Select a lap before importing a replay clip")
+                        && !notice.text.contains("Multiple files were provided")
+                }));
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_primary_launch_args_route_to_initial_window() {
+        let paths = temp_paths("primary-launch-args");
+        let archive = paths.cache_dir.join("backup.zip");
+        fs::write(&archive, b"fixture").unwrap();
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| {
+            queue_initial_open_paths(&services.commands, vec![archive.clone()]);
+            shell.open_window(cx);
+            shell.spawn_command_loop(cx).detach();
+        });
+        app.executor().advance_clock(crate::shell::POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        let handle = app.update(|cx| cx.windows()[0]);
+        let (overlay, content) = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                let state = state.read(app);
+                (
+                    state.overlay,
+                    state.import_field.read(app).content().to_owned(),
+                )
+            })
+            .unwrap();
+        assert_eq!(overlay, Some(Overlay::ImportArchive));
+        assert_eq!(content, archive.display().to_string());
+    }
+
+    #[test]
+    fn file_route_root_drop_event_routes_archive_path() {
+        use gpui::FileDropEvent;
+
+        let paths = temp_paths("root-drop");
+        let archive = paths.cache_dir.join("backup.zip");
+        fs::write(&archive, b"fixture").unwrap();
+        with_app(paths, |entity, cx| {
+            let position = point(px(100.), px(100.));
+            cx.simulate_event(FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths([archive.clone()].into_iter().collect()),
+            });
+            cx.simulate_event(FileDropEvent::Pending { position });
+            cx.simulate_event(FileDropEvent::Submit { position });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert_eq!(
+                    app.import_field.read(cx).content(),
+                    archive.display().to_string()
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn file_route_shell_open_files_opens_window_and_routes() {
+        let paths = temp_paths("shell-open-no-window");
+        let archive = paths.cache_dir.join("backup.zip");
+        fs::write(&archive, b"fixture").unwrap();
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| {
+            shell.spawn_command_loop(cx).detach();
+        });
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+
+        services
+            .commands
+            .send(ShellCommand::OpenFiles(vec![archive.clone()]))
+            .unwrap();
+        app.executor().advance_clock(crate::shell::POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        let handle = app.update(|cx| cx.windows()[0]);
+        let (overlay, content) = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                let state = state.read(app);
+                (
+                    state.overlay,
+                    state.import_field.read(app).content().to_owned(),
+                )
+            })
+            .unwrap();
+        assert_eq!(overlay, Some(Overlay::ImportArchive));
+        assert_eq!(content, archive.display().to_string());
     }
 }
