@@ -1,14 +1,26 @@
+use std::fmt;
 use std::time::Duration;
 
 pub const USER_AGENT: &str = "LapCraft/0.1 (+https://github.com/jlai403/lapcraft)";
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub url: String,
     pub bearer: Option<String>,
     pub accept: &'static str,
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HttpRequest")
+            .field("url", &self.url)
+            .field("bearer", &self.bearer.as_ref().map(|_| "[redacted]"))
+            .field("accept", &self.accept)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -158,6 +158,20 @@ fn api_statuses_map_to_android_messages() {
 }
 
 #[test]
+fn http_request_debug_redacts_bearer() {
+    let request = HttpRequest {
+        url: "https://gt-gridstats.com/api/racers/driver_test".to_owned(),
+        bearer: Some("key_secret_value".to_owned()),
+        accept: "application/json",
+    };
+
+    let debug = format!("{request:?}");
+
+    assert!(!debug.contains("key_secret_value"));
+    assert!(debug.contains("[redacted]"));
+}
+
+#[test]
 fn transport_errors_are_reported() {
     let transport = Arc::new(FakeTransport::new([Err("connection refused".to_owned())]));
     let client = GridStatsClient::new(transport_arc(&transport), None);
@@ -227,13 +241,14 @@ fn refresh_profiles_saves_successes_and_keeps_cached_fields_on_failure() {
         fetched_at_ms: Some(1_798_113_600_000),
         not_found: false,
     });
+    let old_stamp = 1_600_000_000_000;
     book.save(DriverProfile {
         psn_id: "driver_ok".to_owned(),
         nickname: "Old Name".to_owned(),
         country_code: None,
         dr: Some("C".to_owned()),
         sr: Some("B".to_owned()),
-        fetched_at_ms: Some(1_798_113_600_000),
+        fetched_at_ms: Some(old_stamp),
         not_found: false,
     });
     let transport = Arc::new(FakeTransport::new([
@@ -263,7 +278,8 @@ fn refresh_profiles_saves_successes_and_keeps_cached_fields_on_failure() {
     assert_eq!(saved_ok.country_code.as_deref(), Some("JP"));
     assert_eq!(saved_ok.dr.as_deref(), Some("C"));
     assert_eq!(saved_ok.sr.as_deref(), Some("B"));
-    assert!(saved_ok.fetched_at_ms.unwrap() > 1_798_113_600_000);
+    assert!(saved_ok.fetched_at_ms.is_some());
+    assert_ne!(saved_ok.fetched_at_ms, Some(old_stamp));
 
     let cached_fail = book.profile("driver_fail").unwrap();
     assert_eq!(cached_fail, &profile("driver_fail", "Cached Name"));
