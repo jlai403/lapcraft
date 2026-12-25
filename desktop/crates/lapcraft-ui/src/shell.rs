@@ -6,10 +6,11 @@ use std::time::SystemTime;
 use gpui::{
     App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
+use lapcraft_app::analytics::{AnalyticsSender, PostHogSender, install_crash_reporter};
 use lapcraft_app::secrets::SecretStore;
 use lapcraft_app::{
-    CaptureConfig, CaptureRuntime, Catalog, PS5_ADDRESS_NOTICE, TelemetryUiState,
-    capture_config_from_settings, ps5_configured,
+    CaptureConfig, CaptureRuntime, Catalog, HttpTransport, PS5_ADDRESS_NOTICE, TelemetryUiState,
+    UreqTransport, capture_config_from_settings, ps5_configured,
 };
 use lapcraft_platform::{
     ActivationPolicy, ConnectionMenuState, InstanceBridge, InstanceCommand, MenuAction, MenuState,
@@ -71,6 +72,7 @@ pub(crate) struct AppServices {
     pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) activation: ActivationConfig,
     pub(crate) status: Arc<dyn StatusItem>,
+    pub(crate) analytics: Option<Arc<dyn AnalyticsSender>>,
     pub(crate) commands: Sender<ShellCommand>,
     pub(crate) command_rx: Mutex<Receiver<ShellCommand>>,
 }
@@ -91,19 +93,26 @@ impl AppServices {
             secrets,
             activation,
             status,
+            analytics: None,
             commands,
             command_rx: Mutex::new(command_rx),
         }
     }
 
     pub(crate) fn system(paths: AppPaths, secrets: Arc<dyn SecretStore>) -> Self {
-        Self::new(
+        let transport: Arc<dyn HttpTransport> = Arc::new(UreqTransport::new());
+        let analytics: Arc<dyn AnalyticsSender> =
+            Arc::new(PostHogSender::from_build_env(transport, "preview"));
+        install_crash_reporter(analytics.clone());
+        let mut services = Self::new(
             paths,
             secrets,
             Arc::new(CaptureRuntime::new()),
             ActivationConfig::system(),
             system_status_item(),
-        )
+        );
+        services.analytics = Some(analytics);
+        services
     }
 
     pub(crate) fn try_recv_command(&self) -> Option<ShellCommand> {

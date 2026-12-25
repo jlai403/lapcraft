@@ -19,8 +19,8 @@ use lapcraft_app::secrets::{CommunitySession, GRIDSTATS_API_KEY, SecretError, Se
 use lapcraft_app::{
     AnalyticsGate, CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, FileRoute,
     GridStatsClient, HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort,
-    PS5_ADDRESS_NOTICE, PlaybackClock, ProfileError, ReencodeEvent, ReencodeHandle, RefreshResult,
-    ReplayHandle, SettingsSync, UreqCommunityTransport, UreqTransport, auto_tag_lap,
+    PS5_ADDRESS_NOTICE, PlaybackClock, PostHogSender, ProfileError, ReencodeEvent, ReencodeHandle,
+    RefreshResult, ReplayHandle, SettingsSync, UreqCommunityTransport, UreqTransport, auto_tag_lap,
     capture_config_from_settings, classify_path, classify_urls, event_suggestions,
     fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
     merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
@@ -89,6 +89,10 @@ actions!(
         RemoveFetchedSelected,
         ToggleSettingsSync,
         ToggleAnalyticsConsent,
+        ToggleAutoPublish,
+        CancelUpload,
+        CancelDownload,
+        ResendCommunityCode,
         SyncSettingsNow,
         OpenPalette,
         OpenHelp,
@@ -286,6 +290,10 @@ enum PaletteCommand {
     RemoveFetchedLap,
     ToggleSettingsSync,
     ToggleAnalyticsConsent,
+    ToggleAutoPublish,
+    CancelUpload,
+    CancelDownload,
+    ResendSignInCode,
     SyncSettingsNow,
     OpenCommunityLapInBrowser,
     GoRecord,
@@ -373,7 +381,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 100] = [
+    const ALL: [Self; 104] = [
         Self::GoLibrary,
         Self::GoCommunity,
         Self::CommunitySignIn,
@@ -390,6 +398,10 @@ impl PaletteCommand {
         Self::RemoveFetchedLap,
         Self::ToggleSettingsSync,
         Self::ToggleAnalyticsConsent,
+        Self::ToggleAutoPublish,
+        Self::CancelUpload,
+        Self::CancelDownload,
+        Self::ResendSignInCode,
         Self::SyncSettingsNow,
         Self::OpenCommunityLapInBrowser,
         Self::GoRecord,
@@ -494,6 +506,10 @@ impl PaletteCommand {
             Self::RemoveFetchedLap => "Remove fetched lap from this device",
             Self::ToggleSettingsSync => "Toggle settings sync",
             Self::ToggleAnalyticsConsent => "Toggle usage analytics",
+            Self::ToggleAutoPublish => "Toggle auto-publish for laps you own",
+            Self::CancelUpload => "Cancel replay upload",
+            Self::CancelDownload => "Cancel replay download",
+            Self::ResendSignInCode => "Send a new community sign in code",
             Self::SyncSettingsNow => "Sync settings now",
             Self::OpenCommunityLapInBrowser => "Open community lap in browser",
             Self::GoRecord => "Go to Record",
@@ -1494,6 +1510,7 @@ impl AppState {
             secrets,
             activation,
             status: _,
+            analytics: service_analytics,
             commands,
             command_rx: _,
         } = services.as_ref();
@@ -1501,6 +1518,7 @@ impl AppState {
         let catalog = catalog.clone();
         let runtime = runtime.clone();
         let secrets = secrets.clone();
+        let service_analytics = service_analytics.clone();
         let commands = commands.clone();
         let ActivationConfig {
             policy: activation_policy,
@@ -1518,8 +1536,9 @@ impl AppState {
                 move || session.token(),
             ))
         });
-        let analytics_sender =
-            analytics_sender.unwrap_or_else(|| Arc::new(community_ui::NoopAnalyticsSender));
+        let analytics_sender = analytics_sender.or(service_analytics).unwrap_or_else(|| {
+            Arc::new(PostHogSender::from_build_env(transport.clone(), "preview"))
+        });
         let analytics = AnalyticsGate::new(analytics_sender, &settings);
         let settings_sync = SettingsSync::load(paths.cache_dir.join("settings_sync.json"));
         let profile_store = DriverProfileStore::new(&paths.config_dir);
@@ -4441,6 +4460,10 @@ impl AppState {
             | PaletteCommand::RemoveFetchedLap
             | PaletteCommand::ToggleSettingsSync
             | PaletteCommand::ToggleAnalyticsConsent
+            | PaletteCommand::ToggleAutoPublish
+            | PaletteCommand::CancelUpload
+            | PaletteCommand::CancelDownload
+            | PaletteCommand::ResendSignInCode
             | PaletteCommand::SyncSettingsNow
             | PaletteCommand::OpenCommunityLapInBrowser => {}
             PaletteCommand::Quit => self.send_shell_command(ShellCommand::QuitRequested),
@@ -4802,7 +4825,7 @@ impl AppState {
                             .focus_handle()
                             .is_focused(window)
                     {
-                        self.submit_auth_primary(window, cx);
+                        self.submit_auth_primary(cx);
                     } else if self.owner_field.read(cx).focus_handle().is_focused(window) {
                         self.save_owner_psn(window, cx);
                     } else if self
@@ -4820,7 +4843,7 @@ impl AppState {
                     if self.community_signed_in() {
                         self.start_community_browse(true, cx);
                     } else {
-                        self.submit_auth_primary(window, cx);
+                        self.submit_auth_primary(cx);
                     }
                 }
                 Section::Library => self.open_selected_lap(cx),
@@ -7370,7 +7393,7 @@ impl AppState {
                     .child(
                         settings_row(
                             "Usage analytics and crash reports",
-                            "Opt-in and off by default. Sends anonymous events to help find bugs and see which parts get used. Never sends account email, PSN ID, lap times, car or event names, or file names.",
+                            "Opt-in and off by default. Shares anonymous event counts and crash reports with PostHog to help find bugs and see which parts get used. Never sends account email, PSN ID, lap times, car or event names, file names or telemetry contents.",
                         )
                         .child(
                             div()
@@ -9295,6 +9318,11 @@ impl AppState {
                 "⌘⇧Y  ·  ⌘⇧G  ·  ⌘⇧N",
                 "Settings sync, usage analytics, sync settings now",
             ))
+            .child(shortcut_row(
+                "⌘⇧H  ·  ⌘⇧Z  ·  ⌘⇧Q",
+                "Auto-publish, cancel replay upload or download",
+            ))
+            .child(shortcut_row("⌘⇧2", "Send a new community sign in code"))
             .child(
                 div()
                     .pt(px(6.))
@@ -10132,6 +10160,10 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_remove_fetched_selected))
             .on_action(cx.listener(Self::on_toggle_settings_sync))
             .on_action(cx.listener(Self::on_toggle_analytics_consent))
+            .on_action(cx.listener(Self::on_toggle_auto_publish))
+            .on_action(cx.listener(Self::on_cancel_upload))
+            .on_action(cx.listener(Self::on_cancel_download))
+            .on_action(cx.listener(Self::on_resend_community_code))
             .on_action(cx.listener(Self::on_sync_settings_now))
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_open_help))
@@ -11342,6 +11374,30 @@ pub(crate) fn bind_keys(cx: &mut App) {
             "secondary-shift-g",
             Box::new(ToggleAnalyticsConsent),
             Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-h",
+            Box::new(ToggleAutoPublish),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-z",
+            Box::new(CancelUpload),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-q",
+            Box::new(CancelDownload),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-2",
+            Box::new(ResendCommunityCode),
+            Some("Shell"),
         ),
         load_binding(
             cx,
@@ -12577,12 +12633,14 @@ mod tests {
     #[test]
     fn palette_lists_replay_commands() {
         let replay = filter_palette("replay");
-        assert_eq!(replay.len(), 21);
+        assert_eq!(replay.len(), 23);
         assert!(replay.contains(&PaletteCommand::OpenReplay));
         assert!(replay.contains(&PaletteCommand::SaveReplayClip));
         assert!(replay.contains(&PaletteCommand::DiscardPendingClip));
         assert!(replay.contains(&PaletteCommand::UploadReplay));
         assert!(replay.contains(&PaletteCommand::DownloadReplay));
+        assert!(replay.contains(&PaletteCommand::CancelUpload));
+        assert!(replay.contains(&PaletteCommand::CancelDownload));
     }
 
     #[test]

@@ -151,6 +151,7 @@ pub struct SyncReport {
     pub push_failed: bool,
 }
 
+#[derive(Clone)]
 pub struct SettingsSync {
     last_synced: Option<BTreeMap<String, String>>,
     state_path: Option<PathBuf>,
@@ -195,6 +196,10 @@ impl SettingsSync {
 
     pub fn last_synced(&self) -> Option<&BTreeMap<String, String>> {
         self.last_synced.as_ref()
+    }
+
+    pub fn adopt_synced_state(&mut self, other: &SettingsSync) {
+        self.last_synced = other.last_synced.clone();
     }
 
     pub fn record_change(&mut self, now_ms: u64) {
@@ -471,6 +476,30 @@ fn apply_settings(
         }
     }
     applied
+}
+
+pub fn apply_syncable_fields(
+    target: &mut Settings,
+    snapshot: &Settings,
+    source: &Settings,
+) -> bool {
+    let before = target.clone();
+    let target_values = sync_snapshot(target);
+    let snapshot_values = sync_snapshot(snapshot);
+    let updates: BTreeMap<String, String> = sync_snapshot(source)
+        .into_iter()
+        .filter(|(key, value)| {
+            let old = snapshot_values.get(key);
+            target_values.get(key) == old
+                && old != Some(value)
+                && target_values.get(key) != Some(value)
+        })
+        .collect();
+    if updates.is_empty() {
+        return false;
+    }
+    let _ = apply_settings(target, &updates);
+    *target != before
 }
 
 fn bool_value(value: bool) -> String {

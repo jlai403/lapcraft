@@ -7,10 +7,9 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb, rgba};
-use lapcraft_app::analytics::{AnalyticsEvent, AnalyticsSender};
 use lapcraft_app::{
-    FetchReport, SettingsSync, SyncReport, download_fetched_replay, fetch_lap_to_library,
-    local_remove_lap, unpublish_lap,
+    FetchReport, SettingsSync, SyncReport, apply_syncable_fields, download_fetched_replay,
+    fetch_lap_to_library, local_remove_lap, unpublish_lap,
 };
 use lapcraft_community::{
     AccountProfile, BoardLap, BoardPage, BoardSort, BrowseQuery, ClipDownload, ClipPart, ClipSink,
@@ -30,16 +29,6 @@ use crate::theme;
 pub(crate) const COMMUNITY_BASE_URL: &str = "https://preview.api.lapcraft.jlai.ca";
 const COMMUNITY_LINK_BASE: &str = "https://lapcraft.jlai.ca/l/";
 
-pub(crate) struct NoopAnalyticsSender;
-
-impl AnalyticsSender for NoopAnalyticsSender {
-    fn send(&self, _event: &AnalyticsEvent) {}
-
-    fn opt_in(&self) {}
-
-    fn opt_out(&self) {}
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CommunityTab {
     Browse,
@@ -57,6 +46,7 @@ pub(crate) struct PublishFlow {
     pub step: PublishStep,
     pub key: PublishKey,
     pub busy: bool,
+    pub auto: bool,
     pub error: Option<String>,
 }
 
@@ -97,13 +87,18 @@ pub(crate) struct AccountSyncOutcome {
     psn_update_failed: bool,
 }
 
+type BrowseTask = (bool, Receiver<(u64, Result<BoardPage, CommunityError>)>);
+type PublishTask = Receiver<(u64, String, Result<PublishedLap, CommunityError>)>;
+type UnpublishTask = Receiver<(u64, String, Result<String, CommunityError>)>;
+
 pub(crate) struct CommunityUi {
+    pub generation: u64,
     pub tab: CommunityTab,
     pub email_sent: bool,
     pub auth_busy: bool,
-    pub auth_task: Option<Receiver<Result<String, CommunityError>>>,
-    pub auth_request_task: Option<Receiver<Result<(), CommunityError>>>,
-    pub account_task: Option<Receiver<Result<AccountSyncOutcome, CommunityError>>>,
+    pub auth_task: Option<Receiver<(u64, Result<String, CommunityError>)>>,
+    pub auth_request_task: Option<Receiver<(u64, Result<(), CommunityError>)>>,
+    pub account_task: Option<Receiver<(u64, Result<AccountSyncOutcome, CommunityError>)>>,
     pub account_profile: Option<AccountProfile>,
     pub status: Option<String>,
     pub error: Option<String>,
@@ -112,7 +107,7 @@ pub(crate) struct CommunityUi {
     pub browse_loading: bool,
     pub browse_loading_more: bool,
     pub browse_error: Option<String>,
-    pub browse_task: Option<(bool, Receiver<Result<BoardPage, CommunityError>>)>,
+    pub browse_task: Option<BrowseTask>,
     pub browse_selected: usize,
     pub browse_kind: Option<EventKind>,
     pub browse_sort: BoardSort,
@@ -120,9 +115,10 @@ pub(crate) struct CommunityUi {
     pub fetch: Option<BoardLap>,
     pub fetch_running: bool,
     pub fetch_error: Option<String>,
-    pub fetch_task: Option<Receiver<Result<FetchReport, CommunityError>>>,
+    pub fetch_task: Option<Receiver<(u64, Result<FetchReport, CommunityError>)>>,
+    pub fetch_cancel: Option<Arc<AtomicBool>>,
     pub publish: Option<PublishFlow>,
-    pub publish_task: Option<Receiver<(String, Result<PublishedLap, CommunityError>)>>,
+    pub publish_task: Option<PublishTask>,
     pub pending_publish_keys: HashMap<String, PublishKey>,
     pub upload: Option<UploadJob>,
     pub upload_task: Option<Receiver<UploadMessage>>,
@@ -131,16 +127,19 @@ pub(crate) struct CommunityUi {
     pub unpublish_lap: Option<String>,
     pub unpublish_running: bool,
     pub unpublish_error: Option<String>,
-    pub unpublish_task: Option<Receiver<Result<String, CommunityError>>>,
+    pub unpublish_task: Option<UnpublishTask>,
+    pub unpublish_cancel: Option<Arc<AtomicBool>>,
     pub remove_fetched: Option<String>,
     pub without_clip: HashSet<String>,
-    pub sync_task: Option<Receiver<(SettingsSync, lapcraft_storage::Settings, SyncReport)>>,
+    pub sync_task: Option<Receiver<(u64, SettingsSync, lapcraft_storage::Settings, SyncReport)>>,
     pub sync_running: bool,
+    pub sync_snapshot: Option<lapcraft_storage::Settings>,
 }
 
 impl Default for CommunityUi {
     fn default() -> Self {
         Self {
+            generation: 0,
             tab: CommunityTab::Browse,
             email_sent: false,
             auth_busy: false,
@@ -164,6 +163,7 @@ impl Default for CommunityUi {
             fetch_running: false,
             fetch_error: None,
             fetch_task: None,
+            fetch_cancel: None,
             publish: None,
             publish_task: None,
             pending_publish_keys: HashMap::new(),
@@ -175,10 +175,12 @@ impl Default for CommunityUi {
             unpublish_running: false,
             unpublish_error: None,
             unpublish_task: None,
+            unpublish_cancel: None,
             remove_fetched: None,
             without_clip: HashSet::new(),
             sync_task: None,
             sync_running: false,
+            sync_snapshot: None,
         }
     }
 }
@@ -271,7 +273,14 @@ impl CommunityApi for CancelableApi<'_> {
     }
 
     fn fetch(&self, server_id: &str) -> Result<FetchedLap, CommunityError> {
-        self.inner.fetch(server_id)
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(CommunityError::Failed("Fetch cancelled.".to_owned()));
+        }
+        let fetched = self.inner.fetch(server_id)?;
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(CommunityError::Failed("Fetch cancelled.".to_owned()));
+        }
+        Ok(fetched)
     }
 
     fn begin_clip(&self, server_id: &str, bytes: u64) -> Result<ClipTicket, CommunityError> {
@@ -328,7 +337,14 @@ impl CommunityApi for CancelableApi<'_> {
     }
 
     fn unpublish(&self, server_id: &str) -> Result<(), CommunityError> {
-        self.inner.unpublish(server_id)
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(CommunityError::Failed("Unpublish cancelled.".to_owned()));
+        }
+        self.inner.unpublish(server_id)?;
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(CommunityError::Failed("Unpublish cancelled.".to_owned()));
+        }
+        Ok(())
     }
 }
 
@@ -354,6 +370,67 @@ impl AppState {
 
     fn signed_in(&self) -> bool {
         self.community_signed_in()
+    }
+
+    fn community_action_available(&self) -> bool {
+        self.overlay.is_none()
+            && self.player.is_none()
+            && self.compare.is_none()
+            && self.replay_screen.is_none()
+    }
+
+    fn community_shortcuts_active(&self) -> bool {
+        self.section == Section::Community && self.community_action_available()
+    }
+
+    fn invalidate_community_tasks(&mut self) {
+        self.community.generation = self.community.generation.wrapping_add(1);
+        if let Some(job) = self.community.upload.as_ref() {
+            job.cancel_flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(job) = self.community.download.as_ref() {
+            job.cancel_flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(flag) = self.community.fetch_cancel.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(flag) = self.community.unpublish_cancel.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.community.auth_task = None;
+        self.community.auth_request_task = None;
+        self.community.auth_busy = false;
+        self.community.account_task = None;
+        self.community.browse_task = None;
+        self.community.browse_loading = false;
+        self.community.browse_loading_more = false;
+        self.community.fetch_task = None;
+        self.community.fetch_running = false;
+        self.community.publish_task = None;
+        self.community.upload_task = None;
+        self.community.download_task = None;
+        self.community.unpublish_task = None;
+        self.community.unpublish_running = false;
+        self.community.sync_task = None;
+        self.community.sync_running = false;
+        self.community.sync_snapshot = None;
+        self.settings_sync.cancel_pending();
+    }
+
+    fn cancel_download_for_lap(&mut self, lap_id: &str) {
+        let matches = self
+            .community
+            .download
+            .as_ref()
+            .is_some_and(|job| job.lap_id == lap_id);
+        if !matches {
+            return;
+        }
+        if let Some(job) = self.community.download.as_ref() {
+            job.cancel_flag.store(true, Ordering::SeqCst);
+        }
+        self.community.download = None;
+        self.community.download_task = None;
     }
 
     fn community_now_ms() -> u64 {
@@ -423,14 +500,21 @@ impl AppState {
     }
 
     fn expire_community_session(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_community_tasks();
         self.community_session.clear();
         self.settings.account_email.clear();
         let _ = self.settings.save(&self.settings_path);
         self.community.account_profile = None;
-        self.community.auth_busy = false;
-        self.community.browse_loading = false;
-        self.community.browse_loading_more = false;
-        self.community.fetch_running = false;
+        self.community.email_sent = false;
+        self.community.browse_laps.clear();
+        self.community.browse_next = None;
+        self.community.browse_error = None;
+        self.community.fetch = None;
+        self.community.publish = None;
+        self.community.upload = None;
+        self.community.download = None;
+        self.community.unpublish_lap = None;
+        self.community.remove_fetched = None;
         self.community.status = Some("Signed out. Sign in again.".to_owned());
         self.set_notice("Signed out. Sign in again.", NoticeKind::Error);
         self.refresh_diagnostics();
@@ -470,15 +554,16 @@ impl AppState {
         self.community.error = None;
         self.community.auth_busy = true;
         let api = self.community_api.clone();
+        let generation = self.community.generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(api.request_code(&email));
+            let _ = sender.send((generation, api.request_code(&email)));
         });
         self.community.auth_request_task = Some(receiver);
         cx.notify();
     }
 
-    pub(crate) fn submit_community_code(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_community_code(&mut self, cx: &mut Context<Self>) {
         if self.community.auth_busy || self.community.auth_task.is_some() {
             return;
         }
@@ -507,19 +592,20 @@ impl AppState {
         self.community.error = None;
         self.community.auth_busy = true;
         let api = self.community_api.clone();
+        let generation = self.community.generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(api.sign_in(&email, &code));
+            let _ = sender.send((generation, api.sign_in(&email, &code)));
         });
         self.community.auth_task = Some(receiver);
         cx.notify();
     }
 
-    pub(crate) fn submit_auth_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_auth_primary(&mut self, cx: &mut Context<Self>) {
         if !self.community.email_sent {
             self.submit_community_email(cx);
         } else {
-            self.submit_community_code(window, cx);
+            self.submit_community_code(cx);
         }
     }
 
@@ -532,6 +618,7 @@ impl AppState {
             .profile_book
             .owner()
             .map(|profile| profile.psn_id.clone());
+        let generation = self.community.generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let outcome = api.me().and_then(|profile| {
@@ -562,7 +649,7 @@ impl AppState {
                     psn_update_failed: false,
                 })
             });
-            let _ = sender.send(outcome);
+            let _ = sender.send((generation, outcome));
         });
         self.community.account_task = Some(receiver);
         cx.notify();
@@ -612,25 +699,26 @@ impl AppState {
             return;
         }
         let api = self.community_api.clone();
-        let was_signed_in = self.signed_in();
+        let token = self.community_session.token();
+        self.invalidate_community_tasks();
         let status = self.community_session.clear();
         self.community.account_profile = None;
+        self.community.email_sent = false;
         self.community.browse_laps.clear();
         self.community.browse_next = None;
         self.community.browse_error = None;
         self.community.fetch = None;
-        self.community.fetch_running = false;
         self.community.publish = None;
         self.community.upload = None;
         self.community.download = None;
         self.community.unpublish_lap = None;
         self.community.remove_fetched = None;
+        self.community.pending_publish_keys.clear();
         self.settings.account_email.clear();
         let _ = self.settings.save(&self.settings_path);
-        self.settings_sync.cancel_pending();
-        if was_signed_in {
+        if let Some(token) = token {
             std::thread::spawn(move || {
-                let _ = api.sign_out();
+                let _ = api.sign_out_with_token(&token);
             });
         }
         if let Some(notice) = status.notice() {
@@ -733,9 +821,10 @@ impl AppState {
         }
         self.community.browse_error = None;
         let api = self.community_api.clone();
+        let generation = self.community.generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(api.browse(&query));
+            let _ = sender.send((generation, api.browse(&query)));
         });
         self.community.browse_task = Some((reset, receiver));
         cx.notify();
@@ -902,9 +991,18 @@ impl AppState {
         self.community.fetch_error = None;
         let api = self.community_api.clone();
         let store = LapStore::new(self.paths.data_dir.clone());
+        let generation = self.community.generation;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let thread_cancel = cancel_flag.clone();
+        self.community.fetch_cancel = Some(cancel_flag);
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(fetch_lap_to_library(api.as_ref(), &store, &lap.id));
+            let cancel_api = CancelableApi {
+                inner: api.as_ref(),
+                cancel: thread_cancel,
+            };
+            let result = fetch_lap_to_library(&cancel_api, &store, &lap.id);
+            let _ = sender.send((generation, result));
         });
         self.community.fetch_task = Some(receiver);
         cx.notify();
@@ -961,6 +1059,7 @@ impl AppState {
             step: PublishStep::Metadata,
             key,
             busy: false,
+            auto: false,
             error: if gate.is_empty() {
                 None
             } else {
@@ -1069,11 +1168,12 @@ impl AppState {
             flow.error = None;
         }
         let api = self.community_api.clone();
+        let generation = self.community.generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         let thread_lap = lap_id.clone();
         std::thread::spawn(move || {
             let result = api.publish_lap(&record, &key, &telemetry);
-            let _ = sender.send((thread_lap, result));
+            let _ = sender.send((generation, thread_lap, result));
         });
         self.community.publish_task = Some(receiver);
         cx.notify();
@@ -1300,11 +1400,19 @@ impl AppState {
         self.community.unpublish_error = None;
         let api = self.community_api.clone();
         let store = LapStore::new(self.paths.data_dir.clone());
+        let generation = self.community.generation;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let thread_cancel = cancel_flag.clone();
+        self.community.unpublish_cancel = Some(cancel_flag);
         let (sender, receiver) = std::sync::mpsc::channel();
         let thread_lap = lap_id.clone();
         std::thread::spawn(move || {
-            let result = unpublish_lap(api.as_ref(), &store, &thread_lap).map(|report| report.id);
-            let _ = sender.send(result);
+            let cancel_api = CancelableApi {
+                inner: api.as_ref(),
+                cancel: thread_cancel,
+            };
+            let result = unpublish_lap(&cancel_api, &store, &thread_lap).map(|report| report.id);
+            let _ = sender.send((generation, thread_lap, result));
         });
         self.community.unpublish_task = Some(receiver);
         cx.notify();
@@ -1345,6 +1453,7 @@ impl AppState {
             return;
         };
         self.close_overlay(window, cx);
+        self.cancel_download_for_lap(&lap_id);
         if local_remove_lap(&self.store, &lap_id) {
             if self
                 .player
@@ -1535,6 +1644,32 @@ impl AppState {
         cx.notify();
     }
 
+    pub(crate) fn toggle_auto_publish(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_publish = !self.settings.auto_publish;
+        self.save_settings(cx);
+        self.set_notice(
+            if self.settings.auto_publish {
+                "Auto-publish on for laps you own"
+            } else {
+                "Auto-publish off"
+            },
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn resend_community_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.signed_in() {
+            self.set_notice("Already signed in", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        self.community.email_sent = false;
+        self.community_code_field
+            .update(cx, |field, cx| field.clear(window, cx));
+        self.submit_community_email(cx);
+    }
+
     pub(crate) fn toggle_analytics_consent(&mut self, cx: &mut Context<Self>) {
         let next = !self.settings.analytics_enabled;
         self.analytics.set_consent(&mut self.settings, next);
@@ -1574,17 +1709,21 @@ impl AppState {
             return;
         }
         let api = self.community_api.clone();
-        let sync = std::mem::take(&mut self.settings_sync);
+        if merge {
+            self.settings_sync.cancel_pending();
+        }
+        let mut sync = self.settings_sync.clone();
         let mut settings = self.settings.clone();
+        self.community.sync_snapshot = Some(self.settings.clone());
+        let generation = self.community.generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut sync = sync;
             let report = if merge {
                 sync.merge(api.as_ref(), &mut settings, true)
             } else {
                 sync.sync_now(api.as_ref(), &mut settings, true)
             };
-            let _ = sender.send((sync, settings, report));
+            let _ = sender.send((generation, sync, settings, report));
         });
         self.community.sync_task = Some(receiver);
         self.community.sync_running = true;
@@ -1615,13 +1754,15 @@ impl AppState {
             .is_some_and(|delay| delay == 0)
         {
             let api = self.community_api.clone();
-            let sync = std::mem::take(&mut self.settings_sync);
+            let mut sync = self.settings_sync.clone();
+            self.settings_sync.cancel_pending();
             let mut settings = self.settings.clone();
+            self.community.sync_snapshot = Some(self.settings.clone());
+            let generation = self.community.generation;
             let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let mut sync = sync;
                 let report = sync.flush_if_due(api.as_ref(), &mut settings, true, now);
-                let _ = sender.send((sync, settings, report));
+                let _ = sender.send((generation, sync, settings, report));
             });
             self.community.sync_task = Some(receiver);
             self.community.sync_running = true;
@@ -1629,6 +1770,43 @@ impl AppState {
             return true;
         }
         false
+    }
+
+    fn finish_settings_sync(
+        &mut self,
+        generation: u64,
+        sync: SettingsSync,
+        settings: lapcraft_storage::Settings,
+        report: SyncReport,
+    ) -> bool {
+        self.community.sync_task = None;
+        self.community.sync_running = false;
+        let snapshot = self.community.sync_snapshot.take();
+        if generation != self.community.generation || !self.signed_in() {
+            return true;
+        }
+        self.settings_sync.adopt_synced_state(&sync);
+        let Some(snapshot) = snapshot else {
+            return true;
+        };
+        let changed_settings = apply_syncable_fields(&mut self.settings, &snapshot, &settings);
+        if changed_settings {
+            let _ = self.settings.save(&self.settings_path);
+            self.refresh_diagnostics();
+        }
+        let now = Self::community_now_ms();
+        let pending_change = self.settings_sync.pending_delay_ms(now).is_some();
+        if report.push_failed {
+            self.settings_sync.record_change(now);
+            self.set_community_status("Settings sync failed. Changes will be sent later.");
+        } else if pending_change {
+            self.set_community_status("Settings changed. Syncing again.");
+        } else if !report.adopted.is_empty() {
+            self.set_community_status("Settings updated from your account.");
+        } else if !report.pushed.is_empty() || changed_settings {
+            self.set_community_status("Settings synced.");
+        }
+        true
     }
 
     pub(crate) fn poll_community_tasks(
@@ -1639,21 +1817,24 @@ impl AppState {
         let mut changed = self.maybe_flush_settings_sync(cx);
         if let Some(task) = self.community.auth_request_task.as_ref() {
             match task.try_recv() {
-                Ok(result) => {
+                Ok((generation, result)) => {
                     self.community.auth_request_task = None;
                     self.community.auth_busy = false;
                     changed = true;
-                    match result {
-                        Ok(()) => {
-                            self.community.email_sent = true;
-                            self.community.error = None;
-                            self.community.status = Some("Code sent. Check your email.".to_owned());
-                            let handle = self.community_code_field.read(cx).focus_handle();
-                            window.focus(&handle, cx);
-                        }
-                        Err(error) => {
-                            let message = Self::community_error_text(&error);
-                            self.set_community_error(message);
+                    if generation == self.community.generation {
+                        match result {
+                            Ok(()) => {
+                                self.community.email_sent = true;
+                                self.community.error = None;
+                                self.community.status =
+                                    Some("Code sent. Check your email.".to_owned());
+                                let handle = self.community_code_field.read(cx).focus_handle();
+                                window.focus(&handle, cx);
+                            }
+                            Err(error) => {
+                                let message = Self::community_error_text(&error);
+                                self.set_community_error(message);
+                            }
                         }
                     }
                 }
@@ -1668,90 +1849,106 @@ impl AppState {
         }
         let auth_outcome = match self.community.auth_task.as_ref() {
             Some(task) => match task.try_recv() {
-                Ok(result) => Some(result),
+                Ok((generation, result)) => Some((generation, result)),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(CommunityError::Failed(
-                    "Sign in stopped unexpectedly.".to_owned(),
-                ))),
+                Err(TryRecvError::Disconnected) => {
+                    self.community.auth_task = None;
+                    self.community.auth_busy = false;
+                    self.community.error = Some("Sign in stopped unexpectedly.".to_owned());
+                    changed = true;
+                    None
+                }
             },
             None => None,
         };
-        if let Some(result) = auth_outcome {
+        if let Some((generation, result)) = auth_outcome {
             self.community.auth_task = None;
             self.community.auth_busy = false;
             changed = true;
-            match result {
-                Ok(token) => self.finish_sign_in(token, window, cx),
-                Err(error) => {
-                    let message = Self::community_error_text(&error);
-                    self.community.error = Some(message);
+            if generation == self.community.generation {
+                match result {
+                    Ok(token) => self.finish_sign_in(token, window, cx),
+                    Err(error) => {
+                        let message = Self::community_error_text(&error);
+                        self.community.error = Some(message);
+                    }
                 }
             }
         }
         let account_outcome = match self.community.account_task.as_ref() {
             Some(task) => match task.try_recv() {
-                Ok(result) => Some(result),
+                Ok((generation, result)) => Some((generation, result)),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(CommunityError::Failed(
-                    "Account refresh stopped unexpectedly.".to_owned(),
-                ))),
+                Err(TryRecvError::Disconnected) => {
+                    self.community.account_task = None;
+                    changed = true;
+                    self.set_community_error("Account refresh stopped unexpectedly.");
+                    None
+                }
             },
             None => None,
         };
-        if let Some(result) = account_outcome {
+        if let Some((generation, result)) = account_outcome {
             self.community.account_task = None;
             changed = true;
-            match result {
-                Ok(_outcome) if !self.signed_in() => {}
-                Ok(outcome) => {
-                    let profile = outcome.profile;
-                    self.community.account_profile = Some(profile.clone());
-                    if self.settings.account_email != profile.email {
-                        self.settings.account_email = profile.email.clone();
-                        let _ = self.settings.save(&self.settings_path);
-                    }
-                    if let Some(psn) = profile.psn.as_ref().filter(|psn| !psn.trim().is_empty()) {
-                        let current_owner = self.profile_book.owner_psn.clone();
-                        if current_owner
-                            .as_deref()
-                            .is_none_or(|owner| !owner.eq_ignore_ascii_case(psn))
+            if generation != self.community.generation {
+                let _ = result;
+            } else {
+                match result {
+                    Ok(_outcome) if !self.signed_in() => {}
+                    Ok(outcome) => {
+                        let profile = outcome.profile;
+                        self.community.account_profile = Some(profile.clone());
+                        if self.settings.account_email != profile.email {
+                            self.settings.account_email = profile.email.clone();
+                            let _ = self.settings.save(&self.settings_path);
+                        }
+                        if let Some(psn) = profile.psn.as_ref().filter(|psn| !psn.trim().is_empty())
                         {
-                            let owner_profile = self.profile_book.profile(psn).cloned().unwrap_or(
-                                lapcraft_domain::profile::DriverProfile {
-                                    psn_id: psn.clone(),
-                                    nickname: psn.clone(),
-                                    country_code: None,
-                                    dr: None,
-                                    sr: None,
-                                    fetched_at_ms: None,
-                                    not_found: false,
-                                },
-                            );
-                            self.profile_book.set_owner(owner_profile);
-                            if let Err(error) = self.save_profile_book() {
-                                self.set_notice(error, NoticeKind::Error);
+                            let current_owner = self.profile_book.owner_psn.clone();
+                            if current_owner
+                                .as_deref()
+                                .is_none_or(|owner| !owner.eq_ignore_ascii_case(psn))
+                            {
+                                let owner_profile =
+                                    self.profile_book.profile(psn).cloned().unwrap_or(
+                                        lapcraft_domain::profile::DriverProfile {
+                                            psn_id: psn.clone(),
+                                            nickname: psn.clone(),
+                                            country_code: None,
+                                            dr: None,
+                                            sr: None,
+                                            fetched_at_ms: None,
+                                            not_found: false,
+                                        },
+                                    );
+                                self.profile_book.set_owner(owner_profile);
+                                if let Err(error) = self.save_profile_book() {
+                                    self.set_notice(error, NoticeKind::Error);
+                                }
                             }
                         }
+                        if outcome.psn_update_failed {
+                            self.set_community_status(
+                                "Saved the PSN on this device. The account did not update yet.",
+                            );
+                        }
+                        self.refresh_diagnostics();
+                        if self.settings.sync_settings {
+                            self.start_settings_sync(true, cx);
+                        }
                     }
-                    if outcome.psn_update_failed {
-                        self.set_community_status(
-                            "Saved the PSN on this device. The account did not update yet.",
-                        );
-                    }
-                    self.refresh_diagnostics();
-                    if self.settings.sync_settings {
-                        self.start_settings_sync(true, cx);
-                    }
+                    Err(error) => self.handle_community_error(error, cx),
                 }
-                Err(error) => self.handle_community_error(error, cx),
             }
         }
         let browse_outcome = match self.community.browse_task.as_ref() {
             Some((reset, task)) => match task.try_recv() {
-                Ok(result) => Some((*reset, result)),
+                Ok((generation, result)) => Some((*reset, generation, result)),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some((
                     *reset,
+                    self.community.generation,
                     Err(CommunityError::Failed(
                         "The community did not answer.".to_owned(),
                     )),
@@ -1759,89 +1956,98 @@ impl AppState {
             },
             None => None,
         };
-        if let Some((reset, result)) = browse_outcome {
+        if let Some((reset, generation, result)) = browse_outcome {
             self.community.browse_task = None;
             self.community.browse_loading = false;
             self.community.browse_loading_more = false;
             changed = true;
-            match result {
-                Ok(page) => {
-                    if reset {
-                        self.community.browse_laps = page.laps;
-                        self.community.browse_selected = 0;
-                    } else {
-                        for lap in page.laps {
-                            if !self
-                                .community
-                                .browse_laps
-                                .iter()
-                                .any(|existing| existing.id == lap.id)
-                            {
-                                self.community.browse_laps.push(lap);
+            if generation == self.community.generation {
+                match result {
+                    Ok(page) => {
+                        if reset {
+                            self.community.browse_laps = page.laps;
+                            self.community.browse_selected = 0;
+                        } else {
+                            for lap in page.laps {
+                                if !self
+                                    .community
+                                    .browse_laps
+                                    .iter()
+                                    .any(|existing| existing.id == lap.id)
+                                {
+                                    self.community.browse_laps.push(lap);
+                                }
                             }
                         }
+                        self.community.browse_next = page.next;
+                        self.community.browse_error = None;
+                        self.community.error = None;
                     }
-                    self.community.browse_next = page.next;
-                    self.community.browse_error = None;
-                    self.community.error = None;
-                }
-                Err(error) => {
-                    if matches!(error, CommunityError::Unauthorized) {
-                        self.expire_community_session(cx);
-                    } else {
-                        let message = Self::community_error_text(&error);
-                        self.community.browse_error = Some(message.clone());
-                        self.set_community_error(message);
+                    Err(error) => {
+                        if matches!(error, CommunityError::Unauthorized) {
+                            self.expire_community_session(cx);
+                        } else {
+                            let message = Self::community_error_text(&error);
+                            self.community.browse_error = Some(message.clone());
+                            self.set_community_error(message);
+                        }
                     }
                 }
             }
         }
         let fetch_outcome = match self.community.fetch_task.as_ref() {
             Some(task) => match task.try_recv() {
-                Ok(result) => Some(result),
+                Ok((generation, result)) => Some((generation, result)),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(CommunityError::Failed(
-                    "Fetch stopped unexpectedly.".to_owned(),
-                ))),
+                Err(TryRecvError::Disconnected) => Some((
+                    self.community.generation,
+                    Err(CommunityError::Failed(
+                        "Fetch stopped unexpectedly.".to_owned(),
+                    )),
+                )),
             },
             None => None,
         };
-        if let Some(result) = fetch_outcome {
+        if let Some((generation, result)) = fetch_outcome {
             self.community.fetch_task = None;
             self.community.fetch_running = false;
+            self.community.fetch_cancel = None;
             changed = true;
-            match result {
-                Ok(report) => {
-                    let lap_id = report.id;
-                    self.refresh_library();
-                    self.community.fetch = None;
-                    self.community.fetch_error = None;
-                    self.set_community_status(
-                        "Fetched lap. Replay stays locked until you download it.",
-                    );
-                    self.set_notice("Fetched lap", NoticeKind::Success);
-                    if self.overlay == Some(Overlay::FetchLap) {
-                        self.close_overlay(window, cx);
+            if generation == self.community.generation {
+                match result {
+                    Ok(report) => {
+                        let lap_id = report.id;
+                        self.refresh_library();
+                        self.community.fetch = None;
+                        self.community.fetch_error = None;
+                        self.set_community_status(
+                            "Fetched lap. Replay stays locked until you download it.",
+                        );
+                        self.set_notice("Fetched lap", NoticeKind::Success);
+                        if self.overlay == Some(Overlay::FetchLap) {
+                            self.close_overlay(window, cx);
+                        }
+                        self.open_lap(&lap_id, cx);
+                        self.analytics
+                            .capture("lap_fetched", Vec::<(String, String)>::new());
                     }
-                    self.open_lap(&lap_id, cx);
-                    self.analytics
-                        .capture("lap_fetched", Vec::<(String, String)>::new());
-                }
-                Err(error) => {
-                    if matches!(error, CommunityError::Unauthorized) {
-                        self.expire_community_session(cx);
-                    } else {
-                        let message = Self::community_error_text(&error);
-                        self.community.fetch_error = Some(message);
+                    Err(error) => {
+                        if matches!(error, CommunityError::Unauthorized) {
+                            self.expire_community_session(cx);
+                        } else {
+                            let message = Self::community_error_text(&error);
+                            self.community.fetch_error = Some(message);
+                        }
                     }
                 }
             }
         }
         let publish_outcome = match self.community.publish_task.as_ref() {
             Some(task) => match task.try_recv() {
-                Ok(result) => Some(result),
+                Ok((generation, lap_id, result)) => Some((generation, lap_id, result)),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some((
+                    self.community.generation,
                     self.community
                         .publish
                         .as_ref()
@@ -1853,75 +2059,106 @@ impl AppState {
             },
             None => None,
         };
-        if let Some((lap_id, result)) = publish_outcome {
+        if let Some((generation, lap_id, result)) = publish_outcome {
             self.community.publish_task = None;
             changed = true;
-            match result {
-                Ok(published) => {
-                    let saved = self
-                        .store
-                        .load(&lap_id)
-                        .map(|_| {
-                            self.store.mark_published(
-                                &lap_id,
-                                Some(PublishedRef {
-                                    id: published.id.clone(),
-                                    published_at: published.published_at.clone(),
-                                }),
-                            )
-                        })
-                        .unwrap_or(Ok(None));
-                    match saved {
-                        Ok(_) => {
-                            self.community.pending_publish_keys.remove(&lap_id);
-                            self.community.publish = None;
-                            if self.overlay == Some(Overlay::PublishLap) {
-                                self.close_overlay(window, cx);
+            if generation == self.community.generation {
+                match result {
+                    Ok(published) => {
+                        let saved = self
+                            .store
+                            .load(&lap_id)
+                            .map(|_| {
+                                self.store.mark_published(
+                                    &lap_id,
+                                    Some(PublishedRef {
+                                        id: published.id.clone(),
+                                        published_at: published.published_at.clone(),
+                                    }),
+                                )
+                            })
+                            .unwrap_or(Ok(None));
+                        match saved {
+                            Ok(_) => {
+                                self.community.pending_publish_keys.remove(&lap_id);
+                                let was_auto = self
+                                    .community
+                                    .publish
+                                    .as_ref()
+                                    .is_some_and(|flow| flow.auto);
+                                self.community.publish = None;
+                                if self.overlay == Some(Overlay::PublishLap) {
+                                    self.close_overlay(window, cx);
+                                }
+                                self.refresh_library();
+                                let has_replay = self
+                                    .library
+                                    .iter()
+                                    .find(|summary| summary.lap_id == lap_id)
+                                    .is_some_and(|summary| summary.has_replay);
+                                if has_replay {
+                                    self.set_community_status("Published. Uploading replay.");
+                                    self.set_notice(
+                                        if was_auto {
+                                            "Published automatically. Uploading replay."
+                                        } else {
+                                            "Published. Uploading replay."
+                                        },
+                                        NoticeKind::Success,
+                                    );
+                                    self.start_upload_replay(&lap_id, Some(published.id), cx);
+                                } else {
+                                    self.community.without_clip.insert(lap_id.clone());
+                                    self.set_community_status(
+                                        "Published without a replay. Add a replay to upload it.",
+                                    );
+                                    self.set_notice(
+                                        if was_auto {
+                                            "Published automatically."
+                                        } else {
+                                            "Published."
+                                        },
+                                        NoticeKind::Success,
+                                    );
+                                }
+                                self.analytics
+                                    .capture("lap_published", Vec::<(String, String)>::new());
                             }
-                            self.refresh_library();
-                            let has_replay = self
-                                .library
-                                .iter()
-                                .find(|summary| summary.lap_id == lap_id)
-                                .is_some_and(|summary| summary.has_replay);
-                            if has_replay {
-                                self.set_community_status("Published. Uploading replay.");
-                                self.set_notice(
-                                    "Published. Uploading replay.",
-                                    NoticeKind::Success,
-                                );
-                                self.start_upload_replay(&lap_id, Some(published.id), cx);
-                            } else {
-                                self.community.without_clip.insert(lap_id.clone());
-                                self.set_community_status(
-                                    "Published without a replay. Add a replay to upload it.",
-                                );
-                                self.set_notice("Published.", NoticeKind::Success);
-                            }
-                            self.analytics
-                                .capture("lap_published", Vec::<(String, String)>::new());
-                        }
-                        Err(error) => {
-                            if let Some(flow) = self.community.publish.as_mut() {
-                                flow.busy = false;
-                                flow.error = Some(format!(
+                            Err(error) => {
+                                let message = format!(
                                     "Published, but the local lap could not be updated: {error}"
-                                ));
+                                );
+                                if let Some(flow) = self.community.publish.as_mut() {
+                                    flow.busy = false;
+                                    flow.error = Some(message.clone());
+                                }
+                                self.set_notice(message, NoticeKind::Error);
                             }
                         }
                     }
-                }
-                Err(error) => {
-                    if matches!(error, CommunityError::Unauthorized) {
-                        if let Some(flow) = self.community.publish.as_mut() {
-                            flow.busy = false;
-                        }
-                        self.expire_community_session(cx);
-                    } else {
-                        let message = Self::community_error_text(&error);
-                        if let Some(flow) = self.community.publish.as_mut() {
-                            flow.busy = false;
-                            flow.error = Some(message);
+                    Err(error) => {
+                        if matches!(error, CommunityError::Unauthorized) {
+                            if let Some(flow) = self.community.publish.as_mut() {
+                                flow.busy = false;
+                            }
+                            self.expire_community_session(cx);
+                        } else {
+                            let message = Self::community_error_text(&error);
+                            let is_auto = self
+                                .community
+                                .publish
+                                .as_ref()
+                                .is_some_and(|flow| flow.auto);
+                            if is_auto {
+                                self.community.publish = None;
+                                self.set_community_status(format!(
+                                    "Auto-publish failed. {message}"
+                                ));
+                                self.set_notice(message, NoticeKind::Error);
+                            } else if let Some(flow) = self.community.publish.as_mut() {
+                                flow.busy = false;
+                                flow.error = Some(message);
+                            }
                         }
                     }
                 }
@@ -2104,70 +2341,71 @@ impl AppState {
             Some(task) => match task.try_recv() {
                 Ok(result) => Some(result),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err(CommunityError::Failed(
-                    "Unpublish stopped unexpectedly.".to_owned(),
-                ))),
+                Err(TryRecvError::Disconnected) => Some((
+                    self.community.generation,
+                    self.community.unpublish_lap.clone().unwrap_or_default(),
+                    Err(CommunityError::Failed(
+                        "Unpublish stopped unexpectedly.".to_owned(),
+                    )),
+                )),
             },
             None => None,
         };
-        if let Some(result) = unpublish_outcome {
+        if let Some((generation, lap_id, result)) = unpublish_outcome {
             self.community.unpublish_task = None;
             self.community.unpublish_running = false;
+            self.community.unpublish_cancel = None;
             changed = true;
-            match result {
-                Ok(server_id) => {
-                    self.community.unpublish_lap = None;
-                    self.community.unpublish_error = None;
-                    if self.overlay == Some(Overlay::ConfirmUnpublish) {
-                        self.close_overlay(window, cx);
+            if generation == self.community.generation {
+                match result {
+                    Ok(_server_id) => {
+                        self.community.unpublish_lap = None;
+                        self.community.unpublish_error = None;
+                        if self.overlay == Some(Overlay::ConfirmUnpublish) {
+                            self.close_overlay(window, cx);
+                        }
+                        self.community.without_clip.remove(&lap_id);
+                        self.refresh_library();
+                        self.set_community_status("Unpublished. The lap stays on this device.");
+                        self.set_notice(
+                            "Unpublished. The lap stays on this device.",
+                            NoticeKind::Success,
+                        );
+                        self.analytics
+                            .capture("lap_unpublished", Vec::<(String, String)>::new());
                     }
-                    self.community.without_clip.remove(&server_id);
-                    self.refresh_library();
-                    self.set_community_status("Unpublished. The lap stays on this device.");
-                    self.set_notice(
-                        "Unpublished. The lap stays on this device.",
-                        NoticeKind::Success,
-                    );
-                    self.analytics
-                        .capture("lap_unpublished", Vec::<(String, String)>::new());
-                }
-                Err(error) => {
-                    if matches!(error, CommunityError::Unauthorized) {
-                        self.expire_community_session(cx);
-                    } else {
-                        self.community.unpublish_error = Some(Self::community_error_text(&error));
+                    Err(error) => {
+                        if matches!(error, CommunityError::Unauthorized) {
+                            self.expire_community_session(cx);
+                        } else {
+                            self.community.unpublish_error =
+                                Some(Self::community_error_text(&error));
+                        }
                     }
                 }
             }
         }
         let sync_outcome = match self.community.sync_task.as_ref() {
             Some(task) => match task.try_recv() {
-                Ok(result) => Some(result),
+                Ok(result) => Some(Ok(result)),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Disconnected) => Some(Err(())),
             },
             None => None,
         };
-        if let Some((sync, settings, report)) = sync_outcome {
-            self.community.sync_task = None;
-            self.community.sync_running = false;
-            self.settings_sync = sync;
-            changed = true;
-            if !self.signed_in() {
-                return changed;
+        match sync_outcome {
+            Some(Ok((generation, sync, settings, report))) => {
+                changed |= self.finish_settings_sync(generation, sync, settings, report);
             }
-            let changed_settings = apply_synced_settings(&mut self.settings, &settings);
-            if changed_settings {
-                let _ = self.settings.save(&self.settings_path);
-                self.refresh_diagnostics();
+            Some(Err(())) => {
+                self.community.sync_task = None;
+                self.community.sync_running = false;
+                self.community.sync_snapshot = None;
+                self.set_community_status("Settings sync stopped unexpectedly.");
+                self.set_notice("Settings sync stopped unexpectedly.", NoticeKind::Error);
+                changed = true;
             }
-            if report.push_failed {
-                self.set_community_status("Settings sync failed. Changes will be sent later.");
-            } else if !report.adopted.is_empty() {
-                self.set_community_status("Settings updated from your account.");
-            } else if !report.pushed.is_empty() || changed_settings {
-                self.set_community_status("Settings synced.");
-            }
+            None => {}
         }
         if changed {
             cx.notify();
@@ -2375,17 +2613,14 @@ impl AppState {
                                 "↵",
                                 true,
                             )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| this.submit_auth_primary(window, cx),
-                            )),
+                            .on_click(
+                                cx.listener(|this, _, _window, cx| this.submit_auth_primary(cx)),
+                            ),
                         )
                         .children(self.community.email_sent.then(|| {
                             action_button("community-resend-code", "Send a new code", "", false)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.community.email_sent = false;
-                                    this.community_code_field
-                                        .update(cx, |field, cx| field.clear(window, cx));
-                                    this.submit_community_email(cx);
+                                    this.resend_community_code(window, cx);
                                 }))
                         })),
                 )
@@ -2460,7 +2695,7 @@ impl AppState {
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
-                    .child("↑↓ select · Enter open or fetch · / search · Y browse or Yours · ⌘K commands"),
+                    .child("↑↓ select · Enter open or fetch · Enter in search to search · / search · Y browse or Yours · ⌘K commands"),
             )
     }
 
@@ -2516,6 +2751,12 @@ impl AppState {
                             .child("/"),
                     )
                     .child(div().flex_1().child(self.community_search_field.clone())),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("Press Enter to search"),
             )
             .child(
                 div()
@@ -3203,7 +3444,7 @@ impl AppState {
                     "↵",
                     true,
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.submit_auth_primary(window, cx))),
+                .on_click(cx.listener(|this, _, _window, cx| this.submit_auth_primary(cx))),
             );
             panel = panel
                 .child(
@@ -3218,14 +3459,11 @@ impl AppState {
                         "Settings sync",
                         "Sign in to sync display, replay, and capture preferences.",
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(segment_button("settings-sync-on", "On", self.settings.sync_settings))
-                            .child(segment_button("settings-sync-off", "Off", !self.settings.sync_settings)),
-                    ),
+                    .child(div().opacity(0.55).child(pill(
+                        "Sign in required",
+                        theme::MUTED,
+                        rgb(theme::PANEL_RAISED),
+                    ))),
                 );
         }
         panel
@@ -3413,12 +3651,7 @@ impl AppState {
                             .on_click(cx.listener(
                                 |this, _, _window, cx| {
                                     if !this.settings.auto_publish {
-                                        this.settings.auto_publish = true;
-                                        this.save_settings(cx);
-                                        this.set_notice(
-                                            "Auto-publish on for laps you own",
-                                            NoticeKind::Info,
-                                        );
+                                        this.toggle_auto_publish(cx);
                                     }
                                 },
                             )),
@@ -3427,9 +3660,7 @@ impl AppState {
                             segment_button("publish-auto-off", "Off", !self.settings.auto_publish)
                                 .on_click(cx.listener(|this, _, _window, cx| {
                                     if this.settings.auto_publish {
-                                        this.settings.auto_publish = false;
-                                        this.save_settings(cx);
-                                        this.set_notice("Auto-publish off", NoticeKind::Info);
+                                        this.toggle_auto_publish(cx);
                                     }
                                 })),
                         ),
@@ -3806,14 +4037,16 @@ impl AppState {
             step: PublishStep::Telemetry,
             key: key.clone(),
             busy: true,
+            auto: true,
             error: None,
         });
         let api = self.community_api.clone();
+        let generation = self.community.generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         let thread_lap = lap_id.to_owned();
         std::thread::spawn(move || {
             let result = api.publish_lap(&record, &key, &telemetry);
-            let _ = sender.send((thread_lap, result));
+            let _ = sender.send((generation, thread_lap, result));
         });
         self.community.publish_task = Some(receiver);
         let _ = cx;
@@ -3834,7 +4067,9 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.toggle_community_tab(cx);
+        if self.community_shortcuts_active() {
+            self.toggle_community_tab(cx);
+        }
     }
 
     pub(crate) fn on_cycle_community_kind(
@@ -3843,7 +4078,7 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.section == Section::Community {
+        if self.community_shortcuts_active() {
             self.cycle_community_kind(cx);
         }
     }
@@ -3854,7 +4089,7 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.section == Section::Community {
+        if self.community_shortcuts_active() {
             self.cycle_community_sort(cx);
         }
     }
@@ -3865,7 +4100,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.signed_in() {
+        if self.community_action_available() && !self.signed_in() {
             self.set_section(Section::Community, window, cx);
             self.open_account_focus(window, cx);
         }
@@ -3877,7 +4112,20 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sign_out_community(cx);
+        if self.community_action_available() {
+            self.sign_out_community(cx);
+        }
+    }
+
+    pub(crate) fn on_resend_community_code(
+        &mut self,
+        _: &super::ResendCommunityCode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.community_action_available() {
+            self.resend_community_code(window, cx);
+        }
     }
 
     pub(crate) fn on_retry_community(
@@ -3886,7 +4134,9 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.retry_community_browse(cx);
+        if self.community_shortcuts_active() {
+            self.retry_community_browse(cx);
+        }
     }
 
     pub(crate) fn on_load_more_community(
@@ -3895,7 +4145,9 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load_more_community(cx);
+        if self.community_shortcuts_active() {
+            self.load_more_community(cx);
+        }
     }
 
     pub(crate) fn on_publish_selected(
@@ -3904,7 +4156,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay.is_none() {
+        if self.community_action_available() {
             self.request_publish_selected(window, cx);
         }
     }
@@ -3915,7 +4167,7 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay.is_none() {
+        if self.community_action_available() {
             self.request_upload_replay_selected(cx);
         }
     }
@@ -3926,7 +4178,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay.is_none() {
+        if self.community_action_available() {
             self.request_unpublish_selected(window, cx);
         }
     }
@@ -3937,7 +4189,7 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay.is_none() {
+        if self.community_action_available() {
             self.request_download_replay_selected(cx);
         }
     }
@@ -3948,8 +4200,41 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay.is_none() {
+        if self.community_action_available() {
             self.request_remove_fetched_selected(window, cx);
+        }
+    }
+
+    pub(crate) fn on_toggle_auto_publish(
+        &mut self,
+        _: &super::ToggleAutoPublish,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.community_action_available() {
+            self.toggle_auto_publish(cx);
+        }
+    }
+
+    pub(crate) fn on_cancel_upload(
+        &mut self,
+        _: &super::CancelUpload,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.community_action_available() {
+            self.cancel_upload_replay(cx);
+        }
+    }
+
+    pub(crate) fn on_cancel_download(
+        &mut self,
+        _: &super::CancelDownload,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.community_action_available() {
+            self.cancel_download_replay(cx);
         }
     }
 
@@ -3998,40 +4283,25 @@ fn progress_percent(done: u64, total: u64) -> u64 {
         .min(100)
 }
 
-fn apply_synced_settings(
-    target: &mut lapcraft_storage::Settings,
-    source: &lapcraft_storage::Settings,
-) -> bool {
-    let before = target.clone();
-    target.imperial_units = source.imperial_units;
-    target.telemetry_hud = source.telemetry_hud;
-    target.default_playback_speed = source.default_playback_speed;
-    target.chart_window_seconds = source.chart_window_seconds;
-    target.replay_preset = source.replay_preset;
-    target.replay_keyframes = source.replay_keyframes;
-    target.replay_audio = source.replay_audio;
-    target.replay_resolution = source.replay_resolution;
-    target.replay_codec = source.replay_codec;
-    target.open_edit_after_capture = source.open_edit_after_capture;
-    target.event_tags = source.event_tags;
-    target.library_grouping = source.library_grouping;
-    *target != before
-}
-
 fn auto_publish_eligible(record: &LapRecord, owner_psn: Option<&str>) -> bool {
-    if publish_issues(record)
-        .iter()
-        .any(|issue| !issue.contains("already published"))
+    if record.origin == LapOrigin::Fetched
+        || record.published.is_some()
+        || record.track_id.trim().is_empty()
+        || validate_record(record).is_err()
     {
         return false;
     }
+    let Some(driver) = record
+        .driver_psn_id
+        .as_deref()
+        .filter(|driver| !driver.trim().is_empty())
+    else {
+        return false;
+    };
     let Some(owner) = owner_psn.filter(|owner| !owner.trim().is_empty()) else {
         return false;
     };
-    record
-        .driver_psn_id
-        .as_deref()
-        .is_some_and(|driver| driver.eq_ignore_ascii_case(owner))
+    driver.eq_ignore_ascii_case(owner)
 }
 
 pub(crate) fn run_community_palette(
@@ -4062,6 +4332,10 @@ pub(crate) fn run_community_palette(
         PaletteCommand::UnpublishLap => app.request_unpublish_selected(window, cx),
         PaletteCommand::DownloadReplay => app.request_download_replay_selected(cx),
         PaletteCommand::RemoveFetchedLap => app.request_remove_fetched_selected(window, cx),
+        PaletteCommand::ToggleAutoPublish => app.toggle_auto_publish(cx),
+        PaletteCommand::CancelUpload => app.cancel_upload_replay(cx),
+        PaletteCommand::CancelDownload => app.cancel_download_replay(cx),
+        PaletteCommand::ResendSignInCode => app.resend_community_code(window, cx),
         PaletteCommand::ToggleSettingsSync => app.toggle_settings_sync(cx),
         PaletteCommand::ToggleAnalyticsConsent => app.toggle_analytics_consent(cx),
         PaletteCommand::SyncSettingsNow => app.sync_settings_now(cx),

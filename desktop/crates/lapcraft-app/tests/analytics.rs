@@ -227,3 +227,131 @@ fn payloads_exclude_secrets_paths_and_personal_values() {
         Some("Suzuka Circuit")
     );
 }
+
+struct FakePostTransport {
+    posts: Mutex<Vec<(String, String)>>,
+}
+
+impl FakePostTransport {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            posts: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn posts(&self) -> Vec<(String, String)> {
+        self.posts.lock().unwrap().clone()
+    }
+
+    fn wait_for(&self, count: usize) -> Vec<(String, String)> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let posts = self.posts();
+            if posts.len() >= count || std::time::Instant::now() >= deadline {
+                return posts;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+impl lapcraft_app::HttpTransport for FakePostTransport {
+    fn get(
+        &self,
+        _request: &lapcraft_app::HttpRequest,
+    ) -> Result<lapcraft_app::HttpResponse, String> {
+        Err("unused".to_owned())
+    }
+
+    fn post_json(&self, url: &str, body: &str) -> Result<lapcraft_app::HttpResponse, String> {
+        self.posts
+            .lock()
+            .unwrap()
+            .push((url.to_owned(), body.to_owned()));
+        Ok(lapcraft_app::HttpResponse {
+            status: 200,
+            body: "{}".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn posthog_sender_has_no_queue_before_opt_in_and_respects_consent_internal_and_sanitization() {
+    use lapcraft_app::{PostHogConfig, PostHogSender};
+
+    let transport = FakePostTransport::new();
+    let config = PostHogConfig::new(
+        "phc_test_project_key_1234567890",
+        "https://us.i.posthog.com/",
+        "preview",
+    );
+    assert_eq!(config.host, "https://us.i.posthog.com");
+    assert_eq!(config.capture_url(), "https://us.i.posthog.com/capture/");
+    let sender = PostHogSender::new(transport.clone(), config);
+    let event = AnalyticsEvent {
+        name: "screen_viewed".to_owned(),
+        properties: BTreeMap::from([
+            ("screen".to_owned(), "library".to_owned()),
+            ("email".to_owned(), "driver@example.com".to_owned()),
+            ("psn_id".to_owned(), "driver_one".to_owned()),
+            ("note".to_owned(), "see /Users/driver/lap.mp4".to_owned()),
+        ]),
+    };
+    sender.send(&event);
+    assert!(transport.posts().is_empty());
+
+    sender.opt_in();
+    sender.send(&event);
+    let posts = transport.wait_for(1);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, "https://us.i.posthog.com/capture/");
+    let body: serde_json::Value = serde_json::from_str(&posts[0].1).unwrap();
+    assert_eq!(body["api_key"], "phc_test_project_key_1234567890");
+    assert_eq!(body["event"], "screen_viewed");
+    assert_eq!(body["properties"]["surface"], "desktop");
+    assert_eq!(body["properties"]["channel"], "preview");
+    assert_eq!(body["properties"]["screen"], "library");
+    assert!(body["properties"]["distinct_id"].as_str().is_some());
+    assert!(body["properties"].get("email").is_none());
+    assert!(body["properties"].get("psn_id").is_none());
+    assert!(body["properties"].get("note").is_none());
+
+    sender.opt_out();
+    sender.send(&event);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(transport.posts().len(), 1);
+
+    sender.opt_in();
+    sender.set_internal(true);
+    sender.send(&event);
+    sender.capture_crash("boom /Users/driver/secret");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(transport.posts().len(), 1);
+
+    sender.set_internal(false);
+    sender.capture_crash("boom");
+    let posts = transport.wait_for(2);
+    assert_eq!(posts.len(), 2);
+    let body: serde_json::Value = serde_json::from_str(&posts[1].1).unwrap();
+    assert_eq!(body["event"], "$exception");
+    assert_eq!(body["properties"]["$exception_message"], "boom");
+}
+
+#[test]
+fn posthog_config_rejects_invalid_host_and_handles_missing_project_key() {
+    use lapcraft_app::{PostHogConfig, PostHogSender};
+
+    let config = PostHogConfig::new("", "https://evil.example.com", "preview");
+    assert_eq!(config.host, lapcraft_app::POSTHOG_DEFAULT_HOST);
+    assert!(!config.has_project_key());
+    let transport = FakePostTransport::new();
+    let sender = PostHogSender::new(transport.clone(), config);
+    sender.opt_in();
+    sender.send(&AnalyticsEvent {
+        name: "screen_viewed".to_owned(),
+        properties: BTreeMap::new(),
+    });
+    sender.capture_crash("boom");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(transport.posts().is_empty());
+}

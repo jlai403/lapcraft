@@ -32,6 +32,11 @@ pub struct HttpResponse {
 
 pub trait HttpTransport: Send + Sync {
     fn get(&self, request: &HttpRequest) -> Result<HttpResponse, String>;
+
+    fn post_json(&self, url: &str, body: &str) -> Result<HttpResponse, String> {
+        let _ = (url, body);
+        Err("HTTP POST is not available".to_owned())
+    }
 }
 
 pub struct UreqTransport {
@@ -70,6 +75,20 @@ impl HttpTransport for UreqTransport {
             Err(ureq::Error::Status(_, response)) => read_response(response),
             Err(ureq::Error::Transport(error)) => Err(error.to_string()),
         }
+    }
+
+    fn post_json(&self, url: &str, body: &str) -> Result<HttpResponse, String> {
+        let result = self
+            .agent
+            .post(url)
+            .set("Content-Type", "application/json")
+            .send_string(body);
+        let response = match result {
+            Ok(response) => response,
+            Err(ureq::Error::Status(_, response)) => response,
+            Err(ureq::Error::Transport(error)) => return Err(error.to_string()),
+        };
+        read_response(response)
     }
 }
 

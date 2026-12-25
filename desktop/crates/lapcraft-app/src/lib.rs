@@ -14,7 +14,10 @@ mod replay;
 pub mod secrets;
 pub mod settings_sync;
 
-pub use analytics::{AnalyticsEvent, AnalyticsGate, AnalyticsSender, sanitize_properties};
+pub use analytics::{
+    AnalyticsEvent, AnalyticsGate, AnalyticsSender, POSTHOG_DEFAULT_HOST, POSTHOG_SURFACE,
+    PostHogConfig, PostHogSender, install_crash_reporter, sanitize_properties,
+};
 pub use capture::{
     CaptureConfig, CaptureEvent, CaptureHandle, PS5_ADDRESS_NOTICE, TelemetryUiState,
     capture_config_from_settings, capture_save_lap, ps5_configured, start_capture,
@@ -52,6 +55,6 @@ pub use secrets::{
     SESSION_REMOVE_FAILED_NOTICE, SessionStatus,
 };
 pub use settings_sync::{
-    SYNC_DEBOUNCE_MS, SettingsSync, SyncReport, SyncState, sync_allowlist, sync_defaults,
-    sync_excluded_keys, sync_snapshot,
+    SYNC_DEBOUNCE_MS, SettingsSync, SyncReport, SyncState, apply_syncable_fields, sync_allowlist,
+    sync_defaults, sync_excluded_keys, sync_snapshot,
 };

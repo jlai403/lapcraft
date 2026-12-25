@@ -1,7 +1,13 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use lapcraft_storage::Settings;
+
+use crate::net::HttpTransport;
+
+pub const POSTHOG_DEFAULT_HOST: &str = "https://us.i.posthog.com";
+pub const POSTHOG_SURFACE: &str = "desktop";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnalyticsEvent {
@@ -16,6 +22,185 @@ pub trait AnalyticsSender: Send + Sync {
     fn set_internal(&self, internal: bool) {
         let _ = internal;
     }
+    fn capture_crash(&self, message: &str) {
+        let _ = message;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostHogConfig {
+    pub project_key: String,
+    pub host: String,
+    pub channel: String,
+    pub surface: String,
+}
+
+impl PostHogConfig {
+    pub fn new(
+        project_key: impl Into<String>,
+        host: impl Into<String>,
+        channel: impl Into<String>,
+    ) -> Self {
+        Self {
+            project_key: project_key.into().trim().to_owned(),
+            host: normalize_posthog_host(host.into().trim()),
+            channel: channel.into(),
+            surface: POSTHOG_SURFACE.to_owned(),
+        }
+    }
+
+    pub fn from_build_env(channel: impl Into<String>) -> Self {
+        let project_key = std::env::var("PUBLIC_POSTHOG_KEY")
+            .ok()
+            .or_else(|| option_env!("PUBLIC_POSTHOG_KEY").map(str::to_owned))
+            .unwrap_or_default();
+        let host = std::env::var("PUBLIC_POSTHOG_HOST")
+            .ok()
+            .or_else(|| option_env!("PUBLIC_POSTHOG_HOST").map(str::to_owned))
+            .unwrap_or_else(|| POSTHOG_DEFAULT_HOST.to_owned());
+        Self::new(project_key, host, channel)
+    }
+
+    pub fn capture_url(&self) -> String {
+        format!("{}/capture/", self.host.trim_end_matches('/'))
+    }
+
+    pub fn has_project_key(&self) -> bool {
+        !self.project_key.is_empty()
+    }
+}
+
+fn normalize_posthog_host(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches('/');
+    let valid = trimmed.strip_prefix("https://").is_some_and(|host| {
+        host.ends_with(".i.posthog.com")
+            && host.len() > ".i.posthog.com".len()
+            && host.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-')
+            })
+    });
+    if valid {
+        trimmed.to_owned()
+    } else {
+        POSTHOG_DEFAULT_HOST.to_owned()
+    }
+}
+
+pub struct PostHogSender {
+    transport: Arc<dyn HttpTransport>,
+    config: PostHogConfig,
+    distinct_id: String,
+    enabled: Arc<AtomicBool>,
+    internal: Arc<AtomicBool>,
+}
+
+impl PostHogSender {
+    pub fn new(transport: Arc<dyn HttpTransport>, config: PostHogConfig) -> Self {
+        Self {
+            transport,
+            config,
+            distinct_id: format!("lapcraft-desktop-{}", uuid::Uuid::new_v4()),
+            enabled: Arc::new(AtomicBool::new(false)),
+            internal: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn from_build_env(transport: Arc<dyn HttpTransport>, channel: &str) -> Self {
+        Self::new(transport, PostHogConfig::from_build_env(channel))
+    }
+
+    pub fn config(&self) -> &PostHogConfig {
+        &self.config
+    }
+
+    fn deliver(&self, event: &str, properties: BTreeMap<String, String>) {
+        if !self.enabled.load(Ordering::SeqCst)
+            || self.internal.load(Ordering::SeqCst)
+            || !self.config.has_project_key()
+        {
+            return;
+        }
+        let mut payload_properties = sanitize_properties(properties);
+        payload_properties.insert("distinct_id".to_owned(), self.distinct_id.clone());
+        payload_properties.insert("surface".to_owned(), self.config.surface.clone());
+        payload_properties.insert("channel".to_owned(), self.config.channel.clone());
+        let payload = serde_json::json!({
+            "api_key": self.config.project_key,
+            "event": event,
+            "properties": payload_properties,
+        });
+        let Ok(body) = serde_json::to_string(&payload) else {
+            return;
+        };
+        let url = self.config.capture_url();
+        let transport = self.transport.clone();
+        let enabled = self.enabled.clone();
+        let internal = self.internal.clone();
+        std::thread::spawn(move || {
+            if enabled.load(Ordering::SeqCst) && !internal.load(Ordering::SeqCst) {
+                let _ = transport.post_json(&url, &body);
+            }
+        });
+    }
+}
+
+impl AnalyticsSender for PostHogSender {
+    fn send(&self, event: &AnalyticsEvent) {
+        self.deliver(&event.name, event.properties.clone());
+    }
+
+    fn opt_in(&self) {
+        self.enabled.store(true, Ordering::SeqCst);
+    }
+
+    fn opt_out(&self) {
+        self.enabled.store(false, Ordering::SeqCst);
+    }
+
+    fn set_internal(&self, internal: bool) {
+        self.internal.store(internal, Ordering::SeqCst);
+    }
+
+    fn capture_crash(&self, message: &str) {
+        if !self.enabled.load(Ordering::SeqCst) || self.internal.load(Ordering::SeqCst) {
+            return;
+        }
+        let properties = BTreeMap::from([
+            ("$exception_message".to_owned(), message.to_owned()),
+            ("$exception_type".to_owned(), "panic".to_owned()),
+        ]);
+        self.deliver("$exception", properties);
+    }
+}
+
+static CRASH_SENDER: OnceLock<Mutex<Option<Arc<dyn AnalyticsSender>>>> = OnceLock::new();
+static CRASH_HOOK: OnceLock<()> = OnceLock::new();
+
+pub fn install_crash_reporter(sender: Arc<dyn AnalyticsSender>) {
+    let slot = CRASH_SENDER.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender);
+    if CRASH_HOOK.set(()).is_err() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let sender = CRASH_SENDER.get().and_then(|slot| {
+            slot.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        });
+        if let Some(sender) = sender {
+            let message = if let Some(message) = info.payload().downcast_ref::<&str>() {
+                (*message).to_owned()
+            } else if let Some(message) = info.payload().downcast_ref::<String>() {
+                message.clone()
+            } else {
+                "panic".to_owned()
+            };
+            sender.capture_crash(&message);
+        }
+        previous(info);
+    }));
 }
 
 pub struct AnalyticsGate {

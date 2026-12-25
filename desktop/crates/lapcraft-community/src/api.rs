@@ -164,6 +164,11 @@ pub trait CommunityApi: Send + Sync {
     fn request_code(&self, email: &str) -> Result<(), CommunityError>;
     fn sign_in(&self, email: &str, code: &str) -> Result<String, CommunityError>;
     fn sign_out(&self) -> Result<(), CommunityError>;
+
+    fn sign_out_with_token(&self, token: &str) -> Result<(), CommunityError> {
+        let _ = token;
+        self.sign_out()
+    }
     fn me(&self) -> Result<AccountProfile, CommunityError>;
     fn set_psn(&self, psn: Option<&str>) -> Result<AccountProfile, CommunityError>;
     fn settings(&self) -> Result<BTreeMap<String, String>, CommunityError>;
@@ -261,12 +266,24 @@ impl<T: HttpTransport> HttpCommunityApi<T> {
         content_type: Option<&str>,
         accept: &str,
     ) -> HttpRequest {
+        self.request_with_token(method, path, body, content_type, accept, (self.token)())
+    }
+
+    fn request_with_token(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+        accept: &str,
+        token: Option<String>,
+    ) -> HttpRequest {
         let mut headers = BTreeMap::new();
         headers.insert("Accept".to_owned(), accept.to_owned());
         if let Some(content_type) = content_type {
             headers.insert("Content-Type".to_owned(), content_type.to_owned());
         }
-        if let Some(token) = (self.token)() {
+        if let Some(token) = token {
             headers.insert("Authorization".to_owned(), format!("Bearer {token}"));
         }
         HttpRequest {
@@ -384,6 +401,21 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
     fn sign_out(&self) -> Result<(), CommunityError> {
         let body = serde_json::json!({});
         let response = self.send_json(HttpMethod::Post, SIGN_OUT_PATH, &body)?;
+        self.ensure_ok(&response)
+    }
+
+    fn sign_out_with_token(&self, token: &str) -> Result<(), CommunityError> {
+        let body = serde_json::json!({});
+        let bytes = self.json_body(&body)?;
+        let request = self.request_with_token(
+            HttpMethod::Post,
+            SIGN_OUT_PATH,
+            Some(bytes),
+            Some(JSON),
+            JSON,
+            Some(token.to_owned()),
+        );
+        let response = self.send_request(&request)?;
         self.ensure_ok(&response)
     }
 

@@ -942,3 +942,18 @@ fn default_transport_stream_buffers_body_into_send() {
     assert_eq!(response.status, 200);
     assert_eq!(transport.requests.lock().unwrap()[0].body, b"part");
 }
+
+#[test]
+fn sign_out_with_token_uses_snapshot_token() {
+    let transport = FakeTransport::new();
+    transport.empty(200);
+    let api = HttpCommunityApi::new("https://api.example.test/", transport.clone(), || None);
+    api.sign_out_with_token("snapshot-token").unwrap();
+    let request = transport.request(0);
+    assert_eq!(request.method.as_str(), "POST");
+    assert_eq!(request.url, "https://api.example.test/api/auth/sign-out");
+    assert_eq!(
+        request.header("Authorization"),
+        Some("Bearer snapshot-token")
+    );
+}
