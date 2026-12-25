@@ -1,11 +1,16 @@
 mod catalog;
 mod csv;
+mod events_feed;
 mod record;
 mod replay;
 mod telemetry;
 
 pub use catalog::{CarInfo, decode_car_catalog, decode_track_signatures};
 pub use csv::export_csv;
+pub use events_feed::{
+    parse_gridstats_dailies, parse_gridstats_time_trials, parse_polyphony_active,
+    polyphony_region_folder,
+};
 pub use record::{
     BRAKE_BALANCE_LEVELS, EventKind, EventTag, LapOrigin, LapRecord, LapTimeSource, PublishedRef,
     TCS_LEVELS, TyreCompound, TyreTier, brake_balance_label, setup_label, tcs_label,

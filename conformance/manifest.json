@@ -84,6 +84,12 @@
       "area": "events",
       "path": "events/groups.json",
       "sha256": "b5f88c2a6782d287a09991f126f50d7fb679da5875b250200afa901e4ad12d9a"
+    },
+    {
+      "id": "events/feeds",
+      "area": "events",
+      "path": "events/feeds.json",
+      "sha256": "2fb105e87bbdc9c60c9116a81ff744744049e5d2d89abff61985f7dc8cc4e905"
     }
   ]
 }
