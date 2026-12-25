@@ -16,6 +16,7 @@ use crate::net::{HttpRequest, HttpTransport};
 const CDN_BASE: &str = "https://static.gt7.game.gran-turismo.com/championship/seasons";
 const GRIDSTATS_BASE: &str = "https://gt-gridstats.com";
 const JSON_ACCEPT: &str = "application/json";
+const MAX_SUGGESTIONS: usize = 5;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RefreshResult {
@@ -44,7 +45,7 @@ pub fn refresh_events(
     {
         let url = format!("{CDN_BASE}/{region_folder}/active.json");
         match fetch_optional(transport, url, None) {
-            Ok(Some(body)) => {
+            Ok(Some(body)) if is_json_object(&body) => {
                 let events = parse_polyphony_active(&body, now_ms);
                 match cache.replace_polyphony(&events, now_ms, region_folder) {
                     Ok(_) => {
@@ -55,7 +56,7 @@ pub fn refresh_events(
                     Err(error) => result.errors.push(format!("CDN: {error}")),
                 }
             }
-            Ok(None) => result.errors.push("CDN: unavailable".to_owned()),
+            Ok(Some(_)) | Ok(None) => result.errors.push("CDN: unavailable".to_owned()),
             Err(message) => result.errors.push(format!("CDN: {message}")),
         }
     }
@@ -119,7 +120,11 @@ fn fetch_gridstats_events(
         )?,
         None => None,
     };
-    if this_week.is_none() && next_week.is_none() && tt_live.is_none() {
+    let malformed = [&this_week, &next_week, &tt_live, &owner_daily, &owner_tt]
+        .into_iter()
+        .flatten()
+        .any(|body| !is_json_object(body));
+    if malformed || (this_week.is_none() && next_week.is_none() && tt_live.is_none()) {
         return Ok(None);
     }
     let mut events = parse_gridstats_dailies(
@@ -148,6 +153,13 @@ fn fetch_optional(
     };
     let response = transport.get(&request)?;
     Ok((response.status == 200).then_some(response.body))
+}
+
+fn is_json_object(body: &str) -> bool {
+    matches!(
+        serde_json::from_str::<serde_json::Value>(body),
+        Ok(serde_json::Value::Object(_))
+    )
 }
 
 pub fn repair_daily_tags(store: &LapStore, summaries: &[LapSummary]) -> bool {
@@ -261,6 +273,10 @@ pub fn auto_tag_lap(
         tyre,
         catalog,
     );
+    let record = store.load(lap_id)?;
+    if record.event.is_some() {
+        return None;
+    }
     let tag = match_event(&facts, &events).tag?;
     store.set_event(lap_id, Some(tag.clone())).ok().flatten()?;
     Some(tag)
@@ -302,12 +318,19 @@ pub fn event_suggestions(
         tyre,
         catalog,
     );
-    let mut suggestions = match_event(&facts, &merged).suggestions;
-    suggestions.sort_by_key(|suggestion| {
-        let contains =
-            suggestion.event.start_ms <= created_at_ms && created_at_ms <= suggestion.event.end_ms;
-        std::cmp::Reverse(contains)
-    });
+    let (active, inactive): (Vec<CachedEvent>, Vec<CachedEvent>) = merged
+        .into_iter()
+        .partition(|event| event.start_ms <= created_at_ms && created_at_ms <= event.end_ms);
+    let mut suggestions = match_event(&facts, &active).suggestions;
+    let remaining = MAX_SUGGESTIONS.saturating_sub(suggestions.len());
+    if remaining > 0 {
+        suggestions.extend(
+            match_event(&facts, &inactive)
+                .suggestions
+                .into_iter()
+                .take(remaining),
+        );
+    }
     suggestions
 }
 

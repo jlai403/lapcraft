@@ -987,6 +987,220 @@ fn suggestions_merge_library_tags_and_rank_active_windows_first() {
     assert_eq!(suggestions[1].event.id, "daily-cached");
 }
 
+#[test]
+fn malformed_cdn_body_preserves_cache_and_lap_tags() {
+    let root = temp_root("malformed-cdn");
+    let store = LapStore::new(root.join("laps"));
+    let cache = EventCacheStore::new(&root.join("cache"));
+    let original = EventCacheFile {
+        gridstats_fetched_at_ms: 100,
+        polyphony_fetched_at_ms: 200,
+        polyphony_folder: 6,
+        events: vec![
+            cached_event("champ-old", EventKind::Championship, "Old", 0, 1_000),
+            cached_event("daily-old", EventKind::Daily, "Old daily", 0, 1_000),
+        ],
+    };
+    cache.save(&original).unwrap();
+    let tag = EventTag {
+        id: "daily-old".to_owned(),
+        kind: EventKind::Daily,
+        label: "Old daily".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: false,
+        start_ms: Some(0),
+        end_ms: Some(1_000),
+    };
+    save_lap_with_event(&store, "lap-1", "2026-11-17T12:00:00Z", Some(tag.clone()));
+    let transport = FakeTransport::new([ok("{broken")]);
+
+    let result = refresh_events(
+        &transport,
+        &cache,
+        &store,
+        &Settings::default(),
+        None,
+        None,
+        NOW_MS,
+        true,
+        6,
+    );
+
+    assert_eq!(result.errors, vec!["CDN: unavailable"]);
+    assert!(!result.polyphony_written);
+    assert!(!result.grid_stats_written);
+    assert_eq!(cache.load(), original);
+    assert_eq!(store.load("lap-1").unwrap().event, Some(tag));
+    assert_eq!(transport.urls(), vec![format!("{CDN_BASE}/6/active.json")]);
+}
+
+#[test]
+fn malformed_gridstats_body_preserves_cache_and_tags() {
+    let root = temp_root("malformed-gridstats");
+    let store = LapStore::new(root.join("laps"));
+    let cache = EventCacheStore::new(&root.join("cache"));
+    let old_gridstats = cached_event("daily-old", EventKind::Daily, "Old daily", 0, 1_000);
+    cache
+        .save(&EventCacheFile {
+            gridstats_fetched_at_ms: 100,
+            polyphony_fetched_at_ms: 200,
+            polyphony_folder: 6,
+            events: vec![old_gridstats.clone()],
+        })
+        .unwrap();
+    let tag = EventTag {
+        id: "daily-old".to_owned(),
+        kind: EventKind::Daily,
+        label: "Old daily".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: false,
+        start_ms: Some(0),
+        end_ms: Some(1_000),
+    };
+    save_lap_with_event(&store, "lap-1", "2026-11-17T12:00:00Z", Some(tag.clone()));
+    let transport = FakeTransport::new([
+        ok(r#"{"result":[]}"#),
+        ok("{broken"),
+        ok(r#"{"data":[]}"#),
+        ok(r#"{"data":[]}"#),
+    ]);
+
+    let result = refresh_events(
+        &transport,
+        &cache,
+        &store,
+        &Settings::default(),
+        Some("key_test"),
+        None,
+        NOW_MS,
+        true,
+        6,
+    );
+
+    assert!(result.polyphony_written);
+    assert!(!result.grid_stats_written);
+    assert_eq!(result.errors, vec!["GridStats: unavailable"]);
+    assert_eq!(cache.load().events, vec![old_gridstats]);
+    assert_eq!(store.load("lap-1").unwrap().event, Some(tag));
+}
+
+#[test]
+fn auto_tag_preserves_existing_lap_event() {
+    let catalog = Catalog::new();
+    let root = temp_root("auto-tag-preserve");
+    let store = LapStore::new(root.join("laps"));
+    let cache = EventCacheStore::new(&root.join("cache"));
+    let event = matched_event("daily-Daily Race C-2026-11-16 00:00:00");
+    cache
+        .save(&EventCacheFile {
+            events: vec![event],
+            ..EventCacheFile::default()
+        })
+        .unwrap();
+    let manual = EventTag {
+        id: "manual-existing".to_owned(),
+        kind: EventKind::Championship,
+        label: "My manual event".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: false,
+        start_ms: None,
+        end_ms: None,
+    };
+    save_lap_with_event(
+        &store,
+        "lap-1",
+        "2026-11-17T12:00:00Z",
+        Some(manual.clone()),
+    );
+
+    let tag = auto_tag_lap(
+        &store,
+        "lap-1",
+        24,
+        "Suzuka Circuit",
+        NOW_MS,
+        1,
+        Some(TyreCompound::RacingSoft),
+        &catalog,
+        &cache,
+        true,
+    );
+
+    assert_eq!(tag, None);
+    assert_eq!(store.load("lap-1").unwrap().event, Some(manual));
+}
+
+#[test]
+fn suggestions_keep_active_library_tag_before_five_event_truncation() {
+    let catalog = Catalog::new();
+    let root = temp_root("suggestions-truncation");
+    let store = LapStore::new(root.join("laps"));
+    let cache = EventCacheStore::new(&root.join("cache"));
+    let mut cached_events = Vec::new();
+    for index in 0..6 {
+        let start_ms = NOW_MS + (index + 1) * HOUR_MS;
+        cached_events.push(CachedEvent {
+            track_name: Some("Suzuka Circuit".to_owned()),
+            car_class: Some("Gr.N".to_owned()),
+            cars: vec!["Nissan 180SX Type X '96".to_owned()],
+            start_ms,
+            end_ms: start_ms + HOUR_MS,
+            ..matched_event(&format!("cached-{index}"))
+        });
+    }
+    cache
+        .save(&EventCacheFile {
+            events: cached_events,
+            ..EventCacheFile::default()
+        })
+        .unwrap();
+    let manual = EventTag {
+        id: "manual-first".to_owned(),
+        kind: EventKind::Championship,
+        label: "Suzuka Spring Cup".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: false,
+        start_ms: Some(NOW_MS - HOUR_MS),
+        end_ms: Some(NOW_MS + HOUR_MS),
+    };
+    save_lap_with_event(
+        &store,
+        "history-1",
+        "2026-11-17T11:30:00Z",
+        Some(manual.clone()),
+    );
+
+    let suggestions = event_suggestions(
+        &store,
+        24,
+        "Suzuka Circuit",
+        NOW_MS,
+        1,
+        None,
+        &catalog,
+        &cache,
+    );
+
+    assert_eq!(suggestions.len(), 5);
+    assert_eq!(suggestions[0].event.id, "manual-first");
+    assert_eq!(suggestions[0].event.source, "library");
+    assert_eq!(suggestions[0].event.start_ms, manual.start_ms.unwrap());
+    assert_eq!(suggestions[0].event.end_ms, manual.end_ms.unwrap());
+    assert!(
+        suggestions[1..]
+            .iter()
+            .all(|suggestion| suggestion.event.id != "manual-first")
+    );
+}
+
 fn matched_event(id: &str) -> CachedEvent {
     CachedEvent {
         id: id.to_owned(),
