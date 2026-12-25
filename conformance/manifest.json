@@ -90,6 +90,18 @@
       "area": "events",
       "path": "events/feeds.json",
       "sha256": "2fb105e87bbdc9c60c9116a81ff744744049e5d2d89abff61985f7dc8cc4e905"
+    },
+    {
+      "id": "profiles/rules",
+      "area": "profiles",
+      "path": "profiles/rules.json",
+      "sha256": "4a774bf16e7e1518841850a1e9e7688ee79febd16a496663488b7d4a331610c8"
+    },
+    {
+      "id": "profiles/parsing",
+      "area": "profiles",
+      "path": "profiles/parsing.json",
+      "sha256": "846e16463eb697dc4e0307c5955a93709dd890bc4860216883091e7053f4cdb5"
     }
   ]
 }

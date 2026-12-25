@@ -6,6 +6,7 @@ pub mod lap;
 pub mod model;
 pub mod network;
 pub mod packet;
+pub mod profile;
 pub mod protocol;
 pub mod salsa20;
 pub mod track;

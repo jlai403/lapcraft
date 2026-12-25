@@ -17,14 +17,16 @@ Fixtures are generated from the Android implementation or the repository
 reference tools, not written by hand. The opt-in Android
 `ConformanceWriteTest`, `SessionConformanceWriteTest`,
 `ReplayConformanceWriteTest`, `CompareConformanceWriteTest`,
-`EventTagsConformanceWriteTest`, `EventMatchingConformanceWriteTest` and
-`EventFeedsConformanceWriteTest` write `protocol/packet-a-basic.json`,
-`records/lap-record-v3.json`, `telemetry/lap-telemetry-v2.json`,
-`archive/library-format2.zip`, `replay/clip-rules.json`, `replay/hud-sync.json`,
-`compare/alignment.json`, `events/tags.json`, `events/matching.json`,
-`events/groups.json` and `events/feeds.json` when `LAPCRAFT_WRITE_CONFORMANCE`
-points at this directory. The archive fixture uses a fixed export timestamp and
-fixed zip entry times so the bytes stay deterministic.
+`EventTagsConformanceWriteTest`, `EventMatchingConformanceWriteTest`,
+`EventFeedsConformanceWriteTest` and `ProfileConformanceWriteTest` write
+`protocol/packet-a-basic.json`, `records/lap-record-v3.json`,
+`telemetry/lap-telemetry-v2.json`, `archive/library-format2.zip`,
+`replay/clip-rules.json`, `replay/hud-sync.json`, `compare/alignment.json`,
+`events/tags.json`, `events/matching.json`, `events/groups.json`,
+`events/feeds.json`, `profiles/rules.json` and `profiles/parsing.json` when
+`LAPCRAFT_WRITE_CONFORMANCE` points at this directory. The archive fixture uses
+a fixed export timestamp and fixed zip entry times so the bytes stay
+deterministic.
 
 The HUD corpus under `conformance/hud` and `conformance/hud1080` holds the
 timer frames and atlas used by both clients. Android keeps its runtime atlas
