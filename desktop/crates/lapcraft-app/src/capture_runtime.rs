@@ -32,7 +32,7 @@ impl Drop for RuntimeShared {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             inner.stop_pending = true;
-            inner.state = TelemetryUiState::default();
+            inner.state = stopped_state();
             inner.handle.take()
         };
         if let Some(handle) = handle {
@@ -85,6 +85,9 @@ impl CaptureRuntime {
         let handle = starter(config)?;
         inner.handle = Some(handle);
         inner.state = TelemetryUiState::default();
+        inner
+            .pending_events
+            .retain(|event| matches!(event, CaptureEvent::LapSaved { .. }));
         Ok(())
     }
 
@@ -97,17 +100,20 @@ impl CaptureRuntime {
                 continue;
             }
             inner.stop_pending = true;
-            inner.state = TelemetryUiState::default();
+            inner.state = stopped_state();
             break inner.handle.take();
         };
         if let Some(handle) = handle {
             let events = handle.stop_and_collect();
             let mut inner = self.shared.lock();
+            inner.state = stopped_state();
             for event in events {
                 push_pending_event(&mut inner.pending_events, event);
             }
         }
-        self.shared.lock().stop_pending = false;
+        let mut inner = self.shared.lock();
+        inner.state = stopped_state();
+        inner.stop_pending = false;
     }
 
     pub fn is_running(&self) -> bool {
@@ -154,10 +160,10 @@ impl CaptureRuntime {
                     push_pending_event(pending_events, CaptureEvent::State(next));
                 }
                 CaptureEvent::Stopped => {
-                    *state = TelemetryUiState::default();
+                    *state = stopped_state();
                     push_pending_event(pending_events, CaptureEvent::Stopped);
                 }
-                other => pending_events.push_back(other),
+                other => push_pending_event(pending_events, other),
             }
         }
     }
@@ -170,24 +176,41 @@ impl CaptureRuntime {
             pending_events,
             ..
         } = &mut *inner;
-        let mut events: Vec<CaptureEvent> = pending_events.drain(..).collect();
+        let mut events = VecDeque::new();
+        for event in pending_events.drain(..) {
+            push_pending_event(&mut events, event);
+        }
         if let Some(handle) = handle.as_ref() {
             while let Ok(event) = handle.events.try_recv() {
                 match &event {
                     CaptureEvent::State(next) => *state = next.clone(),
-                    CaptureEvent::Stopped => *state = TelemetryUiState::default(),
+                    CaptureEvent::Stopped => *state = stopped_state(),
                     CaptureEvent::LapSaved { .. } | CaptureEvent::Error(_) => {}
                 }
-                events.push(event);
+                push_pending_event(&mut events, event);
             }
         }
-        events
+        events.into_iter().collect()
     }
 }
 
 fn push_pending_event(pending: &mut VecDeque<CaptureEvent>, event: CaptureEvent) {
-    if matches!(event, CaptureEvent::State(_) | CaptureEvent::Stopped) {
-        pending.retain(|queued| !matches!(queued, CaptureEvent::State(_) | CaptureEvent::Stopped));
+    match event {
+        CaptureEvent::State(_) | CaptureEvent::Stopped => {
+            pending
+                .retain(|queued| !matches!(queued, CaptureEvent::State(_) | CaptureEvent::Stopped));
+        }
+        CaptureEvent::Error(_) => {
+            pending.retain(|queued| !matches!(queued, CaptureEvent::Error(_)));
+        }
+        CaptureEvent::LapSaved { .. } => {}
     }
     pending.push_back(event);
+}
+
+fn stopped_state() -> TelemetryUiState {
+    TelemetryUiState {
+        running: false,
+        ..Default::default()
+    }
 }

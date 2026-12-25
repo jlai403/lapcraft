@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,7 +37,10 @@ use lapcraft_formats::{
     EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv,
     polyphony_region_folder_for_country, setup_label,
 };
-use lapcraft_platform::{ActivationPolicy, InstanceBridge, InstanceError, SingleInstance};
+use lapcraft_platform::{
+    ActivationPolicy, INSTANCE_SEND_RETRY_INTERVAL, INSTANCE_SEND_RETRY_TIMEOUT, InstanceBridge,
+    InstanceError, SingleInstance,
+};
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
     AppPaths, DriverProfileStore, EventCacheFile, EventCacheStore, ImportReport, LapStore,
@@ -150,7 +152,7 @@ actions!(
         ToggleAnalyticsInternal,
         OpenGridStats,
         OpenGranTurismo,
-        NewWindow,
+        FocusWindow,
         Quit,
     ]
 );
@@ -1218,7 +1220,6 @@ pub(crate) struct AppState {
     compare_mode: bool,
     compare_primary_id: Option<String>,
     capture: Arc<CaptureRuntime>,
-    close_allowed: Arc<AtomicBool>,
     commands: Sender<ShellCommand>,
     notice: Option<Notice>,
     overlay: Option<Overlay>,
@@ -1360,7 +1361,6 @@ impl AppState {
             status: _,
             commands,
             command_rx: _,
-            close_allowed,
         } = services.as_ref();
         let paths = paths.clone();
         let catalog = catalog.clone();
@@ -1466,7 +1466,6 @@ impl AppState {
             compare_mode: false,
             compare_primary_id: None,
             capture: runtime,
-            close_allowed: close_allowed.clone(),
             commands,
             notice: None,
             overlay: None,
@@ -1866,14 +1865,19 @@ impl AppState {
         self.notice.as_ref().map(|notice| notice.text.as_str())
     }
 
-    fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.settings.save(&self.settings_path) {
-            self.set_notice(
-                format!("Could not save settings: {error}"),
-                NoticeKind::Error,
-            );
-        } else {
-            cx.notify();
+    fn save_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.settings.save(&self.settings_path) {
+            Ok(()) => {
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.set_notice(
+                    format!("Could not save settings: {error}"),
+                    NoticeKind::Error,
+                );
+                false
+            }
         }
     }
 
@@ -2404,9 +2408,7 @@ impl AppState {
         match kind {
             QuitWarningKind::Quit => cx.quit(),
             QuitWarningKind::CloseWindow => {
-                self.close_allowed.store(true, Ordering::SeqCst);
                 window.remove_window();
-                self.close_allowed.store(false, Ordering::SeqCst);
             }
         }
     }
@@ -3835,11 +3837,19 @@ impl AppState {
             cx.notify();
             return;
         }
-        self.settings.hide_from_dock = !self.settings.hide_from_dock;
-        self.save_settings(cx);
-        self.activation.set(self.settings.hide_from_dock);
+        let next = !self.settings.hide_from_dock;
+        self.settings.hide_from_dock = next;
+        if !self.save_settings(cx) {
+            self.settings.hide_from_dock = !next;
+            cx.notify();
+            return;
+        }
+        self.activation.set(next);
+        if !next {
+            cx.activate(true);
+        }
         self.set_notice(
-            if self.settings.hide_from_dock {
+            if next {
                 "Hide from Dock on"
             } else {
                 "Hide from Dock off"
@@ -5246,8 +5256,8 @@ impl AppState {
         let _ = self.commands.send(command);
     }
 
-    fn on_new_window(&mut self, _: &NewWindow, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_shell_command(ShellCommand::OpenWindow);
+    fn on_focus_window(&mut self, _: &FocusWindow, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_shell_command(ShellCommand::FocusWindow);
     }
 
     fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
@@ -9802,7 +9812,7 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_toggle_analytics_internal))
             .on_action(cx.listener(Self::on_open_gridstats))
             .on_action(cx.listener(Self::on_open_gran_turismo))
-            .on_action(cx.listener(Self::on_new_window))
+            .on_action(cx.listener(Self::on_focus_window))
             .on_action(cx.listener(Self::on_quit))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_dropped_paths(paths, window, cx)
@@ -11009,7 +11019,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             Some("Shell && !TextInput"),
         ),
         load_binding(cx, "secondary-s", Box::new(ReplaySave), Some("Shell")),
-        load_binding(cx, "secondary-n", Box::new(NewWindow), Some("Shell")),
+        load_binding(cx, "secondary-n", Box::new(FocusWindow), Some("Shell")),
         load_binding(cx, "secondary-q", Box::new(Quit), Some("Shell")),
         load_binding(cx, "u", Box::new(ToggleUnits), Some("Shell && !TextInput")),
         load_binding(
@@ -11186,10 +11196,17 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
     let lock = match SingleInstance::acquire(&paths.cache_dir, crate::shell::INSTANCE_ID) {
         Ok(lock) => lock,
         Err(InstanceError::AlreadyRunning) => {
-            let _ = InstanceBridge::send(
+            if let Err(error) = InstanceBridge::send_retrying(
                 instance_bridge_path(&paths),
                 &launch_command(launch_args.clone()),
-            );
+                INSTANCE_SEND_RETRY_TIMEOUT,
+                INSTANCE_SEND_RETRY_INTERVAL,
+            ) {
+                return Err(std::io::Error::other(format!(
+                    "could not forward to the running LapCraft instance: {error}"
+                ))
+                .into());
+            }
             return Ok(());
         }
         Err(InstanceError::Io(error)) => {
@@ -11199,7 +11216,13 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
             .into());
         }
     };
-    let bridge = InstanceBridge::bind(instance_bridge_path(&paths)).ok();
+    let bridge = match InstanceBridge::bind(instance_bridge_path(&paths)) {
+        Ok(bridge) => Some(bridge),
+        Err(error) => {
+            eprintln!("lapcraft: could not bind the instance bridge: {error}");
+            None
+        }
+    };
     let queued_open_paths = Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
     let open_url_commands = Arc::new(std::sync::Mutex::new(None::<Sender<ShellCommand>>));
     let callback_paths = queued_open_paths.clone();
@@ -11891,7 +11914,6 @@ mod tests {
             cx.simulate_keystrokes("escape");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, None);
-                assert!(!app.close_allowed.load(Ordering::SeqCst));
             });
             assert!(runtime.is_running());
             assert!(runtime.snapshot().connected);
@@ -11904,7 +11926,6 @@ mod tests {
             cx.simulate_keystrokes("enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, None);
-                assert!(!app.close_allowed.load(Ordering::SeqCst));
             });
             assert!(!runtime.is_running());
         });
@@ -12914,6 +12935,35 @@ mod tests {
             });
             assert!(!Settings::load(&config_path).hide_from_dock);
             assert_eq!(activation.calls(), vec![true, false]);
+        });
+    }
+
+    #[test]
+    fn hide_from_dock_save_failure_keeps_setting_and_error_notice() {
+        let paths = temp_paths("hide-from-dock-save-failure");
+        let config_dir = paths.config_dir.clone();
+        let config_path = paths.config_dir.join("settings.json");
+        let activation = RecordingActivationPolicy::new();
+        with_app_platform(paths, activation.clone(), true, |entity, cx| {
+            fs::remove_dir_all(&config_dir).unwrap();
+            fs::write(&config_dir, b"not a directory").unwrap();
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.hide_from_dock);
+                let notice = app.notice.as_ref().expect("save error notice");
+                assert_eq!(notice.kind, NoticeKind::Error);
+                assert!(notice.text.contains("Could not save settings"));
+                assert!(!notice.text.contains("Hide from Dock"));
+            });
+            assert!(!Settings::load(&config_path).hide_from_dock);
+            assert_eq!(activation.calls(), vec![false]);
         });
     }
 
@@ -14462,7 +14512,7 @@ mod tests {
     }
 
     #[test]
-    fn new_window_shortcut_uses_shared_services_and_enqueues_open_window() {
+    fn new_window_shortcut_uses_shared_services_and_focuses_existing_window() {
         let paths = temp_paths("new-window-shortcut");
         let runtime = Arc::new(CaptureRuntime::new());
         let services = Arc::new(AppServices::new(
@@ -14480,7 +14530,7 @@ mod tests {
         let window_runtime = entity.read_with(cx, |app, _| app.capture_runtime());
         assert!(Arc::ptr_eq(&window_runtime, &runtime));
         cx.simulate_keystrokes("secondary-n");
-        assert_eq!(services.try_recv_command(), Some(ShellCommand::OpenWindow));
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::FocusWindow));
     }
 
     #[test]

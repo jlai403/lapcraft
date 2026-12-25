@@ -145,13 +145,13 @@ Run fmt, clippy and workspace tests. Commit `refactor(desktop): own capture in a
 - Consumes: Task 2 `SingleInstance`, `InstanceBridge`, Task 3 `CaptureRuntime`.
 - Produces:
   - `AppServices { paths, catalog, runtime: Arc<CaptureRuntime>, secrets, activation, status: Arc<dyn StatusItem>, commands: Sender<ShellCommand>, command_rx: Mutex<Receiver<ShellCommand>> }` held by the run loop, not by a window view.
-  - `run_app` acquires the single-instance lock and bridge; when already running it sends `OpenFiles` or `Focus` and exits without opening a window. Otherwise it creates services, sets QuitMode::Default (macOS keeps running after window close, Linux quits on last close), opens the window, and spawns an app-level foreground task polled every 100 ms for `ShellCommand` and `InstanceCommand`. `OpenWindow` opens a new window with the same services and focuses it; `FocusWindow` activates an existing window or opens one.
+  - `run_app` acquires the single-instance lock and bridge; when already running it sends `OpenFiles` or `Focus` and exits without opening a window. Otherwise it creates services, sets QuitMode::Default (macOS keeps running after window close, Linux quits on last close), opens the window, and spawns an app-level foreground task polled every 100 ms for `ShellCommand` and `InstanceCommand`. `OpenWindow` and `FocusWindow` focus the existing main window with the same services or open one only when none exists, so the app keeps a single window.
   - Closing the window on macOS removes only the window; capture runtime and status item stay alive. On Linux closing the last window with capture connected triggers the close warning instead of quitting immediately.
-  - A menu bar Open LapCraft command and Cmd+N style shell command reopen the window with the same services.
+  - A menu bar Open LapCraft command and Cmd+N focus the existing main window or open one when none exists.
 
 - [x] **Step 1: Write failing tests**
 
-Test with fake runtime/status/instance: open window, close window, runtime still running; send OpenWindow, new window uses same runtime and library; second instance `OpenFiles` delivers to command channel; Linux close policy with disconnected capture allows quit, with connected capture routes warning. Use existing GPUI test patterns and injected fakes.
+Test with fake runtime/status/instance: open window, close window, runtime still running; send OpenWindow, existing window is reused and focused with the same runtime and library, and a closed window is reopened on demand; second instance `OpenFiles` delivers to command channel; Linux close policy with disconnected capture allows quit, with connected capture routes warning. Use existing GPUI test patterns and injected fakes.
 
 Run: `cd desktop && CARGO_INCREMENTAL=0 cargo test -p lapcraft-ui --offline shell`
 Expected: FAIL.
@@ -177,7 +177,7 @@ Run fmt, clippy and workspace tests. Commit `feat(desktop): keep capture alive a
 **Interfaces:**
 - Consumes: `CaptureRuntime` snapshot, `TelemetryUiState`, settings PS5 address, `ShellCommand`.
 - Produces:
-  - `MenuState { ps5_configured: bool, connection: ConnectionMenuState { Disconnected, Connecting, Connected, Capturing }, capture_eligible: bool, pending_capture: bool }` and labels: `LapCraft disconnected`, `LapCraft connecting`, `LapCraft connected`, `LapCraft capturing`; menu actions `Connect`/`Disconnect`, `Capture this lap`/`Cancel capture`, `Open LapCraft`, `Quit`; when address unset show `Set the PS5 address in LapCraft` disabled plus `Open LapCraft` and `Quit`.
+  - `MenuState { ps5_configured: bool, connection: ConnectionMenuState { Disconnected, Connecting, Connected, Capturing }, capture_eligible: bool, pending_capture: bool }` and labels: `LapCraft disconnected`, `LapCraft connecting`, `LapCraft connected`, `LapCraft capturing`; menu actions `Connect`/`Disconnect`, `Capture this lap`/`Cancel capture`, `Open LapCraft`, `Quit`; when address unset show `Set the PS5 address in LapCraft` disabled plus `Open LapCraft` and `Quit`, and while a connection or pending capture is active also keep `Disconnect` and `Cancel capture`.
   - `trait StatusItem: Send + Sync { fn update(&self, state: &MenuState); fn set_handler(&self, handler: Arc<dyn Fn(MenuAction) + Send + Sync>); }`.
   - `SystemStatusItem` macOS implementation using objc2-app-kit `NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength)`, `NSMenu`, `NSMenuItem`, and a defined Objective-C target class holding the callback. macOS-only code under `cfg(target_os = "macos")`; other platforms expose `UnavailableStatusItem` no-op.
   - Shell mapping from telemetry state to `MenuState` and `MenuAction` to `ShellCommand` (`Connect`, `Disconnect`, `CaptureLap`, `CancelCapture`, `OpenWindow`, `Quit`). Missing PS5 address maps Connect to `OpenWindow` plus a notice path, never to socket start.

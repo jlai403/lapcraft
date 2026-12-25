@@ -2,6 +2,10 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const INSTANCE_SEND_RETRY_TIMEOUT: Duration = Duration::from_secs(1);
+pub const INSTANCE_SEND_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 pub enum InstanceError {
@@ -114,6 +118,8 @@ mod bridge {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
     const FOCUS_TAG: u8 = 0;
@@ -170,6 +176,34 @@ mod bridge {
             let mut stream = UnixStream::connect(path.as_ref())?;
             stream.write_all(&encode_command(command))?;
             stream.flush()
+        }
+
+        pub fn send_retrying(
+            path: impl AsRef<Path>,
+            command: &InstanceCommand,
+            timeout: Duration,
+            interval: Duration,
+        ) -> io::Result<()> {
+            let path = path.as_ref();
+            let deadline = Instant::now() + timeout;
+            loop {
+                match Self::send(path, command) {
+                    Ok(()) => return Ok(()),
+                    Err(error)
+                        if error.kind() == io::ErrorKind::Unsupported
+                            || Instant::now() >= deadline =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            continue;
+                        }
+                        thread::sleep(interval.min(remaining));
+                    }
+                }
+            }
         }
 
         pub fn try_recv(&self) -> Option<InstanceCommand> {
@@ -333,6 +367,15 @@ impl InstanceBridge {
             io::ErrorKind::Unsupported,
             "instance bridge requires Unix domain sockets",
         ))
+    }
+
+    pub fn send_retrying(
+        path: impl AsRef<Path>,
+        command: &InstanceCommand,
+        _timeout: Duration,
+        _interval: Duration,
+    ) -> io::Result<()> {
+        Self::send(path, command)
     }
 
     pub fn try_recv(&self) -> Option<InstanceCommand> {

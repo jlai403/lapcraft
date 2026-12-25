@@ -45,26 +45,39 @@ impl MenuState {
     }
 
     pub fn menu_entries(&self) -> Vec<MenuEntry> {
+        let mut entries = Vec::with_capacity(5);
         if !self.ps5_configured {
-            return vec![
-                MenuEntry {
-                    label: "Set the PS5 address in LapCraft",
-                    action: None,
-                    enabled: false,
-                },
-                MenuEntry {
-                    label: "Open LapCraft",
-                    action: Some(MenuAction::OpenWindow),
+            entries.push(MenuEntry {
+                label: "Set the PS5 address in LapCraft",
+                action: None,
+                enabled: false,
+            });
+            if self.connection != ConnectionMenuState::Disconnected {
+                entries.push(MenuEntry {
+                    label: "Disconnect",
+                    action: Some(MenuAction::Disconnect),
                     enabled: true,
-                },
-                MenuEntry {
-                    label: "Quit",
-                    action: Some(MenuAction::Quit),
-                    enabled: true,
-                },
-            ];
+                });
+                if self.pending_capture {
+                    entries.push(MenuEntry {
+                        label: "Cancel capture",
+                        action: Some(MenuAction::CancelCapture),
+                        enabled: true,
+                    });
+                }
+            }
+            entries.push(MenuEntry {
+                label: "Open LapCraft",
+                action: Some(MenuAction::OpenWindow),
+                enabled: true,
+            });
+            entries.push(MenuEntry {
+                label: "Quit",
+                action: Some(MenuAction::Quit),
+                enabled: true,
+            });
+            return entries;
         }
-        let mut entries = Vec::with_capacity(4);
         if self.connection == ConnectionMenuState::Disconnected {
             entries.push(MenuEntry {
                 label: "Connect",
@@ -388,6 +401,46 @@ mod tests {
         assert!(!entries[0].enabled);
         assert_eq!(entries[1].label, "Open LapCraft");
         assert_eq!(entries[2].label, "Quit");
+    }
+
+    #[test]
+    fn menu_entries_keep_disconnect_and_cancel_when_address_unset_but_active() {
+        for connection in [
+            ConnectionMenuState::Connecting,
+            ConnectionMenuState::Connected,
+        ] {
+            let entries = MenuState {
+                ps5_configured: false,
+                connection,
+                capture_eligible: false,
+                pending_capture: false,
+            }
+            .menu_entries();
+            assert_eq!(entries.len(), 4);
+            assert_eq!(entries[0].label, "Set the PS5 address in LapCraft");
+            assert_eq!(entries[1].label, "Disconnect");
+            assert_eq!(entries[1].action, Some(MenuAction::Disconnect));
+            assert!(entries[1].enabled);
+            assert_eq!(entries[2].label, "Open LapCraft");
+            assert_eq!(entries[3].label, "Quit");
+        }
+
+        let capturing = MenuState {
+            ps5_configured: false,
+            connection: ConnectionMenuState::Capturing,
+            capture_eligible: false,
+            pending_capture: true,
+        }
+        .menu_entries();
+        assert_eq!(capturing.len(), 5);
+        assert_eq!(capturing[0].label, "Set the PS5 address in LapCraft");
+        assert_eq!(capturing[1].label, "Disconnect");
+        assert_eq!(capturing[1].action, Some(MenuAction::Disconnect));
+        assert_eq!(capturing[2].label, "Cancel capture");
+        assert_eq!(capturing[2].action, Some(MenuAction::CancelCapture));
+        assert!(capturing[2].enabled);
+        assert_eq!(capturing[3].label, "Open LapCraft");
+        assert_eq!(capturing[4].label, "Quit");
     }
 
     #[test]

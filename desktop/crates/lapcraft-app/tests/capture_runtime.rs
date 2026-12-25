@@ -1,9 +1,12 @@
 use std::net::UdpSocket;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use lapcraft_app::{CaptureConfig, CaptureRuntime, Catalog, TelemetryUiState};
+use lapcraft_app::{
+    CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, TelemetryUiState,
+};
 use lapcraft_domain::protocol::{Gt7PacketFormat, KEY};
 use lapcraft_domain::salsa20::apply_xor;
 
@@ -156,7 +159,15 @@ fn runtime_starts_controls_capture_and_stops_cleanly() {
 
     runtime.stop();
     assert!(!runtime.is_running());
-    assert_eq!(runtime.snapshot(), TelemetryUiState::default());
+    assert!(!runtime.snapshot().running);
+    assert!(!runtime.snapshot().connected);
+    assert_eq!(
+        runtime.snapshot(),
+        TelemetryUiState {
+            running: false,
+            ..Default::default()
+        }
+    );
     assert!(runtime.request_capture().is_err());
     let rebound = UdpSocket::bind(("0.0.0.0", fixture.receive_port)).unwrap();
     drop(rebound);
@@ -188,4 +199,130 @@ fn runtime_clones_share_state_and_last_clone_stops_listener() {
     drop(clone);
     let rebound = UdpSocket::bind(("0.0.0.0", fixture.receive_port)).unwrap();
     drop(rebound);
+}
+
+#[test]
+fn runtime_coalesces_errors_and_folds_state_events() {
+    let fixture = Fixture::new("coalesce-errors");
+    let runtime = CaptureRuntime::new();
+    let (sender, receiver) = mpsc::channel();
+    runtime
+        .start_with(fixture.config.clone(), |_| {
+            Ok(CaptureHandle::detached(receiver))
+        })
+        .unwrap();
+    sender
+        .send(CaptureEvent::LapSaved {
+            lap_id: "lap-one".to_owned(),
+            lap_time_ms: 90_000,
+        })
+        .unwrap();
+    sender
+        .send(CaptureEvent::Error("first error".to_owned()))
+        .unwrap();
+    sender
+        .send(CaptureEvent::Error("second error".to_owned()))
+        .unwrap();
+    sender
+        .send(CaptureEvent::LapSaved {
+            lap_id: "lap-two".to_owned(),
+            lap_time_ms: 91_000,
+        })
+        .unwrap();
+    sender
+        .send(CaptureEvent::Error("latest error".to_owned()))
+        .unwrap();
+    sender
+        .send(CaptureEvent::State(TelemetryUiState {
+            connected: true,
+            ..Default::default()
+        }))
+        .unwrap();
+    sender
+        .send(CaptureEvent::State(TelemetryUiState {
+            connected: false,
+            ..Default::default()
+        }))
+        .unwrap();
+
+    let events = runtime.poll_events();
+    let saved: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            CaptureEvent::LapSaved { lap_id, .. } => Some(lap_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved, vec!["lap-one", "lap-two"]);
+    let errors: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            CaptureEvent::Error(message) => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, vec!["latest error"]);
+    let states: Vec<&TelemetryUiState> = events
+        .iter()
+        .filter_map(|event| match event {
+            CaptureEvent::State(state) => Some(state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states.len(), 1);
+    assert!(!states[0].connected);
+    assert!(!runtime.snapshot().connected);
+
+    sender.send(CaptureEvent::Stopped).unwrap();
+    let events = runtime.poll_events();
+    assert!(matches!(events.as_slice(), [CaptureEvent::Stopped]));
+    assert!(!runtime.snapshot().running);
+}
+
+#[test]
+fn runtime_stop_leaves_stopped_snapshot_and_start_drops_stale_terminal_events() {
+    let fixture = Fixture::new("stop-start-events");
+    let runtime = CaptureRuntime::new();
+    let (sender, receiver) = mpsc::channel();
+    runtime
+        .start_with(fixture.config.clone(), |_| {
+            Ok(CaptureHandle::detached(receiver))
+        })
+        .unwrap();
+    sender
+        .send(CaptureEvent::LapSaved {
+            lap_id: "lap-before-stop".to_owned(),
+            lap_time_ms: 90_000,
+        })
+        .unwrap();
+    sender
+        .send(CaptureEvent::Error("stale error".to_owned()))
+        .unwrap();
+    sender
+        .send(CaptureEvent::State(TelemetryUiState {
+            running: false,
+            ..Default::default()
+        }))
+        .unwrap();
+    sender.send(CaptureEvent::Stopped).unwrap();
+
+    runtime.stop();
+    assert!(!runtime.is_running());
+    assert!(!runtime.snapshot().running);
+    assert!(!runtime.snapshot().connected);
+
+    let (_new_sender, new_receiver) = mpsc::channel();
+    runtime
+        .start_with(fixture.config.clone(), |_| {
+            Ok(CaptureHandle::detached(new_receiver))
+        })
+        .unwrap();
+    let events = runtime.poll_events();
+    assert!(matches!(
+        events.as_slice(),
+        [CaptureEvent::LapSaved { lap_id, lap_time_ms }]
+            if lap_id == "lap-before-stop" && *lap_time_ms == 90_000
+    ));
+    assert!(runtime.snapshot().running);
+    runtime.stop();
 }

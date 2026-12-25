@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -73,7 +72,6 @@ pub(crate) struct AppServices {
     pub(crate) status: Arc<dyn StatusItem>,
     pub(crate) commands: Sender<ShellCommand>,
     pub(crate) command_rx: Mutex<Receiver<ShellCommand>>,
-    pub(crate) close_allowed: Arc<AtomicBool>,
 }
 
 impl AppServices {
@@ -94,7 +92,6 @@ impl AppServices {
             status,
             commands,
             command_rx: Mutex::new(command_rx),
-            close_allowed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -402,9 +399,6 @@ impl Shell {
             },
             move |window, cx| {
                 window.on_window_should_close(cx, move |_window, cx| {
-                    if hook_services.close_allowed.load(Ordering::SeqCst) {
-                        return true;
-                    }
                     let last_window = cx.windows().len() <= 1;
                     let capture_active = capture_active(&hook_services.runtime);
                     match close_decision(os, last_window, capture_active) {
@@ -477,8 +471,7 @@ impl Shell {
 
     fn handle_command(&mut self, command: ShellCommand, cx: &mut App) {
         match command {
-            ShellCommand::OpenWindow => self.open_window(cx),
-            ShellCommand::FocusWindow => self.focus_or_open(cx),
+            ShellCommand::OpenWindow | ShellCommand::FocusWindow => self.focus_or_open(cx),
             ShellCommand::OpenFiles(paths) => self.open_files(paths, cx),
             ShellCommand::QuitRequested => self.request_quit(cx),
             ShellCommand::CloseRequested => self.request_close(cx),
@@ -521,9 +514,7 @@ impl Shell {
     }
 
     fn request_close(&mut self, cx: &mut App) {
-        if self.services.close_allowed.load(Ordering::SeqCst)
-            || !capture_active(&self.services.runtime)
-        {
+        if !capture_active(&self.services.runtime) {
             self.close_last_window(cx);
             return;
         }
@@ -539,6 +530,7 @@ impl Shell {
         {
             let _ = handle.update(cx, |app, window, cx| {
                 app.open_quit_warning(kind, window, cx);
+                window.activate_window();
             });
             cx.activate(true);
             return;
@@ -832,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn open_window_command_opens_new_window_with_same_runtime_and_library() {
+    fn open_window_command_reuses_existing_window_and_focuses_it() {
         let paths = temp_paths("open-window");
         let store = LapStore::new(&paths.data_dir);
         let mut record = LapRecord::new("2026-11-22T10:00:00Z", 90_000);
@@ -850,23 +842,39 @@ mod tests {
         });
         app.run_until_parked();
         assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        let handle = app.update(|cx| cx.windows()[0]);
+        let (window_runtime, library_ids) = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                let state = state.read(app);
+                (state.capture_runtime(), state.library_ids())
+            })
+            .unwrap();
+        assert!(Arc::ptr_eq(&window_runtime, &runtime));
+        assert_eq!(library_ids, vec!["lap-shell".to_owned()]);
+        {
+            let mut visual = VisualTestContext::from_window(handle, &app);
+            visual.deactivate_window();
+        }
+        assert_eq!(app.update(|cx| cx.active_window()), None);
 
         services.commands.send(ShellCommand::OpenWindow).unwrap();
         app.executor().advance_clock(POLL_INTERVAL);
         app.run_until_parked();
 
-        let handles = app.update(|cx| cx.windows());
-        assert_eq!(handles.len(), 2);
-        for handle in handles {
-            let (window_runtime, library_ids) = handle
-                .read::<AppState, _, _>(&app, |state, app| {
-                    let state = state.read(app);
-                    (state.capture_runtime(), state.library_ids())
-                })
+        assert_eq!(app.update(|cx| cx.windows()), vec![handle]);
+        assert_eq!(app.update(|cx| cx.active_window()), Some(handle));
+
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| window.remove_window())
                 .unwrap();
-            assert!(Arc::ptr_eq(&window_runtime, &runtime));
-            assert_eq!(library_ids, vec!["lap-shell".to_owned()]);
-        }
+        });
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+        services.commands.send(ShellCommand::OpenWindow).unwrap();
+        app.executor().advance_clock(POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
     }
 
     #[test]
@@ -883,11 +891,43 @@ mod tests {
         app.executor().advance_clock(POLL_INTERVAL);
         app.run_until_parked();
         assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        let handle = app.update(|cx| cx.windows()[0]);
+        {
+            let mut visual = VisualTestContext::from_window(handle, &app);
+            visual.deactivate_window();
+        }
+        assert_eq!(app.update(|cx| cx.active_window()), None);
 
         services.commands.send(ShellCommand::FocusWindow).unwrap();
         app.executor().advance_clock(POLL_INTERVAL);
         app.run_until_parked();
-        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        assert_eq!(app.update(|cx| cx.windows()), vec![handle]);
+        assert_eq!(app.update(|cx| cx.active_window()), Some(handle));
+    }
+
+    #[test]
+    fn menu_open_lapcraft_focuses_existing_window() {
+        let paths = temp_paths("menu-open-lapcraft");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime, status.clone());
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(|cx| {
+            shell.open_window(cx);
+            shell.spawn_command_loop(cx).detach();
+        });
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        {
+            let mut visual = VisualTestContext::from_window(handle, &app);
+            visual.deactivate_window();
+        }
+        status.trigger(MenuAction::OpenWindow);
+        app.executor().advance_clock(POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows()), vec![handle]);
+        assert_eq!(app.update(|cx| cx.active_window()), Some(handle));
     }
 
     #[test]
@@ -1107,7 +1147,6 @@ mod tests {
             cx.simulate_keystrokes("escape");
         }
         assert_eq!(quit_warning_for(&app, handle), None);
-        assert!(!services.close_allowed.load(Ordering::SeqCst));
         assert!(runtime.is_running());
         assert!(runtime.snapshot().connected);
         assert_eq!(
@@ -1135,7 +1174,6 @@ mod tests {
             let mut cx = VisualTestContext::from_window(handle, &app);
             cx.simulate_keystrokes("enter");
         }
-        assert!(!services.close_allowed.load(Ordering::SeqCst));
         assert!(!runtime.is_running());
         assert!(!runtime.snapshot().connected);
         assert_eq!(

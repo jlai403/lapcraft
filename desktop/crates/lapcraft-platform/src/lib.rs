@@ -4,7 +4,10 @@ use lapcraft_app::secrets::{SecretError, SecretStore};
 mod instance;
 mod status_item;
 
-pub use instance::{InstanceBridge, InstanceCommand, InstanceError, SingleInstance};
+pub use instance::{
+    INSTANCE_SEND_RETRY_INTERVAL, INSTANCE_SEND_RETRY_TIMEOUT, InstanceBridge, InstanceCommand,
+    InstanceError, SingleInstance,
+};
 pub use lapcraft_app::secrets::GRIDSTATS_API_KEY;
 #[cfg(target_os = "macos")]
 pub use status_item::SystemStatusItem;

@@ -118,6 +118,36 @@ mod instance_bridge {
     }
 
     #[test]
+    fn send_retrying_waits_for_late_bind_and_surfaces_timeout_failure() {
+        let dir = TempDir::new("retry");
+        let socket = dir.path.join("late.sock");
+        let bind_path = socket.clone();
+        let binder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            InstanceBridge::bind(&bind_path).unwrap()
+        });
+        InstanceBridge::send_retrying(
+            &socket,
+            &InstanceCommand::Focus,
+            Duration::from_millis(500),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+        let bridge = binder.join().unwrap();
+        assert_eq!(receive(&bridge), InstanceCommand::Focus);
+
+        let missing = dir.path.join("missing.sock");
+        let error = InstanceBridge::send_retrying(
+            &missing,
+            &InstanceCommand::Focus,
+            Duration::from_millis(40),
+            Duration::from_millis(5),
+        )
+        .unwrap_err();
+        assert!(!error.to_string().is_empty());
+    }
+
+    #[test]
     fn bridge_queues_multiple_commands() {
         let dir = TempDir::new("queue");
         let socket = dir.path.join("instance.sock");
