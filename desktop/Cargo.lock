@@ -3390,6 +3390,7 @@ dependencies = [
  "lapcraft-domain",
  "lapcraft-formats",
  "lapcraft-media",
+ "lapcraft-platform",
  "lapcraft-playback",
  "lapcraft-storage",
  "libc",

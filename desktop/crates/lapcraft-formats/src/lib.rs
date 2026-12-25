@@ -9,7 +9,7 @@ pub use catalog::{CarInfo, decode_car_catalog, decode_track_signatures};
 pub use csv::export_csv;
 pub use events_feed::{
     parse_gridstats_dailies, parse_gridstats_time_trials, parse_polyphony_active,
-    polyphony_region_folder,
+    polyphony_region_folder, polyphony_region_folder_for_country,
 };
 pub use record::{
     BRAKE_BALANCE_LEVELS, EventKind, EventTag, LapOrigin, LapRecord, LapTimeSource, PublishedRef,

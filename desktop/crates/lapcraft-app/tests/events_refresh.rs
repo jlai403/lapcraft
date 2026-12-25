@@ -1089,6 +1089,160 @@ fn malformed_gridstats_body_preserves_cache_and_tags() {
 }
 
 #[test]
+fn cdn_object_without_result_preserves_cache_and_lap_tags() {
+    let root = temp_root("cdn-missing-result");
+    let store = LapStore::new(root.join("laps"));
+    let cache = EventCacheStore::new(&root.join("cache"));
+    let original = EventCacheFile {
+        gridstats_fetched_at_ms: 100,
+        polyphony_fetched_at_ms: 200,
+        polyphony_folder: 6,
+        events: vec![
+            cached_event("champ-old", EventKind::Championship, "Old", 0, 1_000),
+            cached_event("daily-old", EventKind::Daily, "Old daily", 0, 1_000),
+        ],
+    };
+    cache.save(&original).unwrap();
+    let tag = EventTag {
+        id: "daily-old".to_owned(),
+        kind: EventKind::Daily,
+        label: "Old daily".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: false,
+        start_ms: Some(0),
+        end_ms: Some(1_000),
+    };
+    save_lap_with_event(&store, "lap-1", "2026-11-17T12:00:00Z", Some(tag.clone()));
+    let transport = FakeTransport::new([ok(r#"{"error":"maintenance"}"#)]);
+
+    let result = refresh_events(
+        &transport,
+        &cache,
+        &store,
+        &Settings::default(),
+        None,
+        None,
+        NOW_MS,
+        true,
+        6,
+    );
+
+    assert_eq!(result.errors, vec!["CDN: unavailable"]);
+    assert!(!result.polyphony_written);
+    assert!(!result.grid_stats_written);
+    assert_eq!(cache.load(), original);
+    assert_eq!(store.load("lap-1").unwrap().event, Some(tag));
+}
+
+#[test]
+fn gridstats_object_without_data_preserves_cache_and_tags() {
+    let root = temp_root("gridstats-missing-data");
+    let store = LapStore::new(root.join("laps"));
+    let cache = EventCacheStore::new(&root.join("cache"));
+    let old_gridstats = cached_event("daily-old", EventKind::Daily, "Old daily", 0, 1_000);
+    cache
+        .save(&EventCacheFile {
+            gridstats_fetched_at_ms: 100,
+            polyphony_fetched_at_ms: 200,
+            polyphony_folder: 6,
+            events: vec![old_gridstats.clone()],
+        })
+        .unwrap();
+    let tag = EventTag {
+        id: "daily-old".to_owned(),
+        kind: EventKind::Daily,
+        label: "Old daily".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: false,
+        start_ms: Some(0),
+        end_ms: Some(1_000),
+    };
+    save_lap_with_event(&store, "lap-1", "2026-11-17T12:00:00Z", Some(tag.clone()));
+    let transport = FakeTransport::new([
+        ok(r#"{"result":[]}"#),
+        ok(r#"{"error":"maintenance"}"#),
+        ok(r#"{"data":[]}"#),
+        ok(r#"{"data":[]}"#),
+    ]);
+
+    let result = refresh_events(
+        &transport,
+        &cache,
+        &store,
+        &Settings::default(),
+        Some("key_test"),
+        None,
+        NOW_MS,
+        true,
+        6,
+    );
+
+    assert!(result.polyphony_written);
+    assert!(!result.grid_stats_written);
+    assert_eq!(result.errors, vec!["GridStats: unavailable"]);
+    assert_eq!(cache.load().events, vec![old_gridstats]);
+    assert_eq!(store.load("lap-1").unwrap().event, Some(tag));
+}
+
+#[test]
+fn gridstats_owner_object_without_results_preserves_cache_and_tags() {
+    let root = temp_root("gridstats-owner-missing-results");
+    let store = LapStore::new(root.join("laps"));
+    let cache = EventCacheStore::new(&root.join("cache"));
+    let old_gridstats = cached_event("daily-old", EventKind::Daily, "Old daily", 0, 1_000);
+    cache
+        .save(&EventCacheFile {
+            gridstats_fetched_at_ms: 100,
+            polyphony_fetched_at_ms: 200,
+            polyphony_folder: 6,
+            events: vec![old_gridstats.clone()],
+        })
+        .unwrap();
+    let tag = EventTag {
+        id: "daily-old".to_owned(),
+        kind: EventKind::Daily,
+        label: "Old daily".to_owned(),
+        series: None,
+        round: None,
+        car_class: None,
+        auto: false,
+        start_ms: Some(0),
+        end_ms: Some(1_000),
+    };
+    save_lap_with_event(&store, "lap-1", "2026-11-17T12:00:00Z", Some(tag.clone()));
+    let transport = FakeTransport::new([
+        ok(r#"{"result":[]}"#),
+        ok(r#"{"data":[]}"#),
+        ok(r#"{"data":[]}"#),
+        ok(r#"{"data":[]}"#),
+        ok(r#"{"error":"maintenance"}"#),
+        ok(r#"{"results":[]}"#),
+    ]);
+
+    let result = refresh_events(
+        &transport,
+        &cache,
+        &store,
+        &Settings::default(),
+        Some("key_test"),
+        Some("driver_test"),
+        NOW_MS,
+        true,
+        6,
+    );
+
+    assert!(result.polyphony_written);
+    assert!(!result.grid_stats_written);
+    assert_eq!(result.errors, vec!["GridStats: unavailable"]);
+    assert_eq!(cache.load().events, vec![old_gridstats]);
+    assert_eq!(store.load("lap-1").unwrap().event, Some(tag));
+}
+
+#[test]
 fn auto_tag_preserves_existing_lap_event() {
     let catalog = Catalog::new();
     let root = temp_root("auto-tag-preserve");

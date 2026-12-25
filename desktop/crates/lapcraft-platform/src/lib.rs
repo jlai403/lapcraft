@@ -50,10 +50,91 @@ impl SecretStore for SystemSecretStore {
     }
 }
 
+pub fn country_code_from_locale(locale: &str) -> Option<String> {
+    let base = locale.trim().split(['.', '@']).next()?.trim();
+    if base.is_empty() || base.eq_ignore_ascii_case("C") || base.eq_ignore_ascii_case("POSIX") {
+        return None;
+    }
+    let mut parts = base.split(['_', '-']);
+    parts.next()?;
+    parts
+        .find(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic()))
+        .map(str::to_ascii_uppercase)
+}
+
+pub fn device_country_code() -> Option<String> {
+    environment_locale()
+        .and_then(|locale| country_code_from_locale(&locale))
+        .or_else(apple_locale_country)
+}
+
+fn environment_locale() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn apple_locale_country() -> Option<String> {
+    let output = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleLocale"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    country_code_from_locale(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apple_locale_country() -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GRIDSTATS_API_KEY, SystemSecretStore};
+    use super::{GRIDSTATS_API_KEY, SystemSecretStore, country_code_from_locale};
     use lapcraft_app::secrets::{SecretError, SecretStore};
+
+    #[test]
+    fn locale_country_codes_parse_from_environment_formats() {
+        assert_eq!(
+            country_code_from_locale("en_US.UTF-8").as_deref(),
+            Some("US")
+        );
+        assert_eq!(country_code_from_locale("ja_JP").as_deref(), Some("JP"));
+        assert_eq!(
+            country_code_from_locale("de_DE@euro").as_deref(),
+            Some("DE")
+        );
+        assert_eq!(country_code_from_locale("pt-BR").as_deref(), Some("BR"));
+        assert_eq!(
+            country_code_from_locale("zh-Hant-TW").as_deref(),
+            Some("TW")
+        );
+        assert_eq!(
+            country_code_from_locale("en_us.utf8").as_deref(),
+            Some("US")
+        );
+        assert_eq!(
+            country_code_from_locale("  fr_CA.UTF-8  ").as_deref(),
+            Some("CA")
+        );
+    }
+
+    #[test]
+    fn locales_without_a_country_code_return_none() {
+        assert_eq!(country_code_from_locale(""), None);
+        assert_eq!(country_code_from_locale("C"), None);
+        assert_eq!(country_code_from_locale("C.UTF-8"), None);
+        assert_eq!(country_code_from_locale("POSIX"), None);
+        assert_eq!(country_code_from_locale("en"), None);
+        assert_eq!(country_code_from_locale("en_001"), None);
+    }
 
     #[test]
     fn unavailable_backend_surfaces_unavailable_without_panicking() {

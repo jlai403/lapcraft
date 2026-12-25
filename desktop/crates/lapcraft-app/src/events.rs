@@ -45,7 +45,7 @@ pub fn refresh_events(
     {
         let url = format!("{CDN_BASE}/{region_folder}/active.json");
         match fetch_optional(transport, url, None) {
-            Ok(Some(body)) if is_json_object(&body) => {
+            Ok(Some(body)) if has_json_array_field(&body, "result") => {
                 let events = parse_polyphony_active(&body, now_ms);
                 match cache.replace_polyphony(&events, now_ms, region_folder) {
                     Ok(_) => {
@@ -120,10 +120,11 @@ fn fetch_gridstats_events(
         )?,
         None => None,
     };
-    let malformed = [&this_week, &next_week, &tt_live, &owner_daily, &owner_tt]
-        .into_iter()
-        .flatten()
-        .any(|body| !is_json_object(body));
+    let malformed = !optional_json_has_array_field(&this_week, "data")
+        || !optional_json_has_array_field(&next_week, "data")
+        || !optional_json_has_array_field(&tt_live, "data")
+        || !optional_json_has_array_field(&owner_daily, "results")
+        || !optional_json_has_array_field(&owner_tt, "results");
     if malformed || (this_week.is_none() && next_week.is_none() && tt_live.is_none()) {
         return Ok(None);
     }
@@ -155,10 +156,16 @@ fn fetch_optional(
     Ok((response.status == 200).then_some(response.body))
 }
 
-fn is_json_object(body: &str) -> bool {
+fn optional_json_has_array_field(body: &Option<String>, field: &str) -> bool {
+    body.as_deref()
+        .is_none_or(|body| has_json_array_field(body, field))
+}
+
+fn has_json_array_field(body: &str, field: &str) -> bool {
     matches!(
         serde_json::from_str::<serde_json::Value>(body),
-        Ok(serde_json::Value::Object(_))
+        Ok(serde_json::Value::Object(object))
+            if object.get(field).is_some_and(serde_json::Value::is_array)
     )
 }
 

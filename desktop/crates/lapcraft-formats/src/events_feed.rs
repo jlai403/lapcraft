@@ -23,19 +23,23 @@ const SOUTH_AMERICA_COUNTRIES: &[&str] = &[
 ];
 
 pub fn polyphony_region_folder(country_code: &str) -> i32 {
+    polyphony_region_folder_for_country(country_code).unwrap_or(2)
+}
+
+pub fn polyphony_region_folder_for_country(country_code: &str) -> Option<i32> {
     let country = country_code.to_lowercase();
     if EUROPE_COUNTRIES.contains(&country.as_str()) {
-        2
+        Some(2)
     } else if ASIA_COUNTRIES.contains(&country.as_str()) {
-        4
+        Some(4)
     } else if OCEANIA_COUNTRIES.contains(&country.as_str()) {
-        5
+        Some(5)
     } else if NORTH_AMERICA_COUNTRIES.contains(&country.as_str()) {
-        6
+        Some(6)
     } else if SOUTH_AMERICA_COUNTRIES.contains(&country.as_str()) {
-        7
+        Some(7)
     } else {
-        2
+        None
     }
 }
 

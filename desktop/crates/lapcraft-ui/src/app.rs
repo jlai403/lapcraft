@@ -35,8 +35,8 @@ use lapcraft_domain::profile::{
     DriverProfile, RATING_MAX_AGE_MS, needs_refresh, rating_with_age_label,
 };
 use lapcraft_formats::{
-    EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv, polyphony_region_folder,
-    setup_label,
+    EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv,
+    polyphony_region_folder_for_country, setup_label,
 };
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
@@ -141,6 +141,8 @@ actions!(
         ImportArchivesFromSettings,
         ExportArchiveFromSettings,
         ToggleAnalyticsInternal,
+        OpenGridStats,
+        OpenGranTurismo,
         Quit,
     ]
 );
@@ -277,11 +279,13 @@ enum PaletteCommand {
     ImportArchivesFromSettings,
     ExportArchiveFromSettings,
     ToggleAnalyticsInternal,
+    OpenGridStats,
+    OpenGranTurismo,
     Quit,
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 80] = [
+    const ALL: [Self; 82] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -361,6 +365,8 @@ impl PaletteCommand {
         Self::ImportArchivesFromSettings,
         Self::ExportArchiveFromSettings,
         Self::ToggleAnalyticsInternal,
+        Self::OpenGridStats,
+        Self::OpenGranTurismo,
         Self::Quit,
     ];
 
@@ -445,6 +451,8 @@ impl PaletteCommand {
             Self::ImportArchivesFromSettings => "Import library backup from settings",
             Self::ExportArchiveFromSettings => "Export library archive from settings",
             Self::ToggleAnalyticsInternal => "Toggle analytics internal",
+            Self::OpenGridStats => "Open GT GridStats",
+            Self::OpenGranTurismo => "Open Gran Turismo 7",
             Self::Quit => "Quit LapCraft",
         }
     }
@@ -1136,6 +1144,7 @@ struct AppState {
     profile_book: ProfileBook,
     event_cache_store: EventCacheStore,
     event_cache: EventCacheFile,
+    device_country_code: Option<String>,
     gridstats_key: Option<String>,
     credential_store_may_hold_key: bool,
     gridstats_key_session_only: bool,
@@ -1147,6 +1156,7 @@ struct AppState {
     profile_status: Option<String>,
     profile_selected: usize,
     event_refresh_task: Option<Receiver<RefreshResult>>,
+    event_refresh_waiting_for_key: bool,
     profile_task: Option<Receiver<ProfileFetchOutcome>>,
     secret_task: Option<Receiver<SecretOutcome>>,
     secret_queue: Vec<SecretOperation>,
@@ -1213,7 +1223,14 @@ struct AppState {
 impl AppState {
     #[cfg(test)]
     fn new_with_paths(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_services(paths, Arc::new(MemorySecretStore::new()), window, cx)
+        Self::new_with_services_and_country(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(UreqTransport::new()),
+            None,
+            window,
+            cx,
+        )
     }
 
     fn new_with_services(
@@ -1222,19 +1239,21 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_services_and_transport(
+        Self::new_with_services_and_country(
             paths,
             secrets,
             Arc::new(UreqTransport::new()),
+            lapcraft_platform::device_country_code(),
             window,
             cx,
         )
     }
 
-    fn new_with_services_and_transport(
+    fn new_with_services_and_country(
         paths: AppPaths,
         secrets: Arc<dyn SecretStore>,
         transport: Arc<dyn HttpTransport>,
+        device_country_code: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1303,6 +1322,7 @@ impl AppState {
             profile_book,
             event_cache_store,
             event_cache,
+            device_country_code,
             gridstats_key: None,
             credential_store_may_hold_key: true,
             gridstats_key_session_only: false,
@@ -1314,6 +1334,7 @@ impl AppState {
             profile_status: None,
             profile_selected: 0,
             event_refresh_task: None,
+            event_refresh_waiting_for_key: false,
             profile_task: None,
             secret_task: None,
             secret_queue: vec![SecretOperation::Load { generation: 0 }],
@@ -1379,6 +1400,7 @@ impl AppState {
         let mut app = app;
         app.backfill_library_metadata();
         app.start_next_secret_op();
+        app.maybe_start_stale_event_refresh(cx);
         app.refresh_diagnostics();
         app
     }
@@ -1699,6 +1721,7 @@ impl AppState {
         }
         if section == Section::Library {
             self.refresh_library();
+            self.maybe_start_stale_event_refresh(cx);
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -1783,7 +1806,7 @@ impl AppState {
                         lap_id: summary.lap_id.clone(),
                         event: summary.event.clone(),
                         lap_time_ms: summary.lap_time_ms,
-                        captured_at_ms: parse_rfc3339_ms(&summary.created_at).unwrap_or(0),
+                        captured_at_ms: parse_rfc3339_ms(&summary.created_at).unwrap_or(i64::MAX),
                     })
                     .collect();
                 event_groups(&group_laps, &self.event_cache.events, current_time_ms())
@@ -2814,12 +2837,19 @@ impl AppState {
     }
 
     fn event_region_folder(&self) -> i32 {
-        let country = self
+        let owner_country = self
             .profile_book
             .owner()
-            .and_then(|profile| profile.country_code)
-            .unwrap_or_default();
-        polyphony_region_folder(&country)
+            .and_then(|profile| profile.country_code);
+        self.device_country_code
+            .as_deref()
+            .and_then(polyphony_region_folder_for_country)
+            .or_else(|| {
+                owner_country
+                    .as_deref()
+                    .and_then(polyphony_region_folder_for_country)
+            })
+            .unwrap_or(2)
     }
 
     fn event_cache_stale(&self, now_ms: i64) -> bool {
@@ -2854,6 +2884,10 @@ impl AppState {
         let api_key = self.gridstats_key.clone();
         let owner = self.profile_book.owner_psn.clone();
         let folder = self.event_region_folder();
+        let now_ms = current_time_ms();
+        let waiting_for_key = self.settings.event_tags
+            && self.event_cache_store.is_gridstats_stale(now_ms)
+            && !self.has_gridstats_key();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = refresh_events(
@@ -2863,13 +2897,14 @@ impl AppState {
                 &settings,
                 api_key.as_deref(),
                 owner.as_deref(),
-                current_time_ms(),
+                now_ms,
                 force,
                 folder,
             );
             let _ = sender.send(result);
         });
         self.event_refresh_task = Some(receiver);
+        self.event_refresh_waiting_for_key = waiting_for_key;
         if force {
             self.event_status = Some("Refreshing events…".to_owned());
         }
@@ -2925,6 +2960,12 @@ impl AppState {
         } else {
             self.set_notice(status, NoticeKind::Error);
         }
+        if self.event_refresh_waiting_for_key {
+            self.event_refresh_waiting_for_key = false;
+            if self.has_gridstats_key() && self.settings.event_tags {
+                self.maybe_start_stale_event_refresh(cx);
+            }
+        }
         self.refresh_diagnostics();
         cx.notify();
     }
@@ -2971,7 +3012,7 @@ impl AppState {
         };
         self.secret_task = None;
         match outcome {
-            Some(outcome) => self.handle_secret_outcome(outcome),
+            Some(outcome) => self.handle_secret_outcome(outcome, cx),
             None => {
                 self.key_status = Some("Credential storage stopped unexpectedly".to_owned());
                 self.set_notice("Credential storage stopped unexpectedly", NoticeKind::Error);
@@ -2983,7 +3024,7 @@ impl AppState {
         true
     }
 
-    fn handle_secret_outcome(&mut self, outcome: SecretOutcome) {
+    fn handle_secret_outcome(&mut self, outcome: SecretOutcome, cx: &mut Context<Self>) {
         match outcome {
             SecretOutcome::Loaded { generation, result } => {
                 if generation != self.secret_generation {
@@ -3002,6 +3043,7 @@ impl AppState {
                         self.credential_store_may_hold_key = true;
                         self.gridstats_key_session_only = false;
                         self.key_storage_available = true;
+                        self.maybe_start_stale_event_refresh(cx);
                     }
                     Ok(None) => {
                         self.credential_store_may_hold_key = false;
@@ -3009,6 +3051,7 @@ impl AppState {
                         self.key_storage_available = true;
                     }
                     Err(SecretError::Unavailable(_)) => {
+                        self.credential_store_may_hold_key = false;
                         self.gridstats_key_session_only = false;
                         self.key_storage_available = false;
                         self.key_status = Some(
@@ -3017,6 +3060,7 @@ impl AppState {
                         );
                     }
                     Err(SecretError::Failed(message)) => {
+                        self.credential_store_may_hold_key = false;
                         self.gridstats_key_session_only = false;
                         self.key_storage_available = false;
                         self.key_status =
@@ -3034,31 +3078,32 @@ impl AppState {
                 match result {
                     Ok(()) => {
                         self.credential_store_may_hold_key = true;
-                        self.gridstats_key_session_only = false;
-                        self.key_storage_available = true;
-                        self.key_status = Some("Saved to the system credential store.".to_owned());
                         if current {
+                            self.gridstats_key_session_only = false;
+                            self.key_storage_available = true;
+                            self.key_status =
+                                Some("Saved to the system credential store.".to_owned());
                             self.set_notice("GridStats API key saved", NoticeKind::Success);
                         }
                     }
                     Err(SecretError::Unavailable(_)) => {
                         self.credential_store_may_hold_key = prior_store_may_hold_key;
-                        self.gridstats_key_session_only = true;
-                        self.key_storage_available = false;
-                        self.key_status = Some(SESSION_ONLY_NOTICE.to_owned());
                         if current {
+                            self.gridstats_key_session_only = true;
+                            self.key_storage_available = false;
+                            self.key_status = Some(SESSION_ONLY_NOTICE.to_owned());
                             self.set_notice(SESSION_ONLY_NOTICE, NoticeKind::Info);
                         }
                     }
                     Err(SecretError::Failed(message)) => {
                         self.credential_store_may_hold_key = prior_store_may_hold_key;
-                        self.gridstats_key_session_only = true;
-                        self.key_storage_available = false;
-                        let text = format!(
-                            "Saved for this session. System credential storage failed: {message}"
-                        );
-                        self.key_status = Some(text.clone());
                         if current {
+                            self.gridstats_key_session_only = true;
+                            self.key_storage_available = false;
+                            let text = format!(
+                                "Saved for this session. System credential storage failed: {message}"
+                            );
+                            self.key_status = Some(text.clone());
                             self.set_notice(text, NoticeKind::Info);
                         }
                     }
@@ -3855,6 +3900,8 @@ impl AppState {
             }
             PaletteCommand::ExportArchiveFromSettings => self.open_export_from_settings(window, cx),
             PaletteCommand::ToggleAnalyticsInternal => self.toggle_analytics_internal(cx),
+            PaletteCommand::OpenGridStats => self.open_data_source(GRIDSTATS_URL, cx),
+            PaletteCommand::OpenGranTurismo => self.open_data_source(GRAN_TURISMO_URL, cx),
             PaletteCommand::Quit => cx.quit(),
         }
     }
@@ -4869,6 +4916,28 @@ impl AppState {
     ) {
         if self.settings_active() {
             self.toggle_analytics_internal(cx);
+        }
+    }
+
+    fn on_open_gridstats(
+        &mut self,
+        _: &OpenGridStats,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.open_data_source(GRIDSTATS_URL, cx);
+        }
+    }
+
+    fn on_open_gran_turismo(
+        &mut self,
+        _: &OpenGranTurismo,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.open_data_source(GRAN_TURISMO_URL, cx);
         }
     }
 
@@ -6320,7 +6389,7 @@ impl AppState {
             profiles_panel = profiles_panel.child(
                 settings_row(
                     format!("Refresh profiles ({stale_count})"),
-                    "Refresh fetches missing profiles and ratings older than a week from GT GridStats.",
+                    "Refresh fetches missing profiles and ratings older than an hour from GT GridStats.",
                 )
                 .child(
                     action_button(
@@ -8489,6 +8558,10 @@ impl AppState {
                 "⇧I  ·  ⇧X",
                 "Import or export library archive from settings",
             ))
+            .child(shortcut_row(
+                "⇧L  ·  ⇧T",
+                "Open GT GridStats or Gran Turismo 7",
+            ))
             .child(
                 div()
                     .pt(px(6.))
@@ -9338,6 +9411,8 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_import_archives_from_settings))
             .on_action(cx.listener(Self::on_export_archive_from_settings))
             .on_action(cx.listener(Self::on_toggle_analytics_internal))
+            .on_action(cx.listener(Self::on_open_gridstats))
+            .on_action(cx.listener(Self::on_open_gran_turismo))
             .on_action(cx.listener(Self::on_quit))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_dropped_paths(paths, window, cx)
@@ -10671,6 +10746,18 @@ fn bind_keys(cx: &mut App) {
             Box::new(ToggleAnalyticsInternal),
             Some("Shell && !TextInput"),
         ),
+        load_binding(
+            cx,
+            "shift-l",
+            Box::new(OpenGridStats),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-t",
+            Box::new(OpenGranTurismo),
+            Some("Shell && !TextInput"),
+        ),
         load_binding(cx, "backspace", Box::new(Backspace), Some("TextInput")),
         load_binding(cx, "delete", Box::new(Delete), Some("TextInput")),
         load_binding(cx, "left", Box::new(Left), Some("TextInput")),
@@ -10780,10 +10867,27 @@ mod tests {
         secrets: Arc<dyn SecretStore>,
         test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
     ) {
+        with_app_services_country(paths, secrets, None, test);
+    }
+
+    fn with_app_services_country(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        device_country_code: Option<&str>,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
         let mut app = TestAppContext::single();
         app.update(bind_keys);
-        let (entity, cx) = app
-            .add_window_view(|window, cx| AppState::new_with_services(paths, secrets, window, cx));
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services_and_country(
+                paths,
+                secrets,
+                Arc::new(UreqTransport::new()),
+                device_country_code.map(str::to_owned),
+                window,
+                cx,
+            )
+        });
         test(entity, cx);
     }
 
@@ -10792,13 +10896,23 @@ mod tests {
         transport: Arc<dyn HttpTransport>,
         test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
     ) {
+        with_app_transport_country(paths, transport, None, test);
+    }
+
+    fn with_app_transport_country(
+        paths: AppPaths,
+        transport: Arc<dyn HttpTransport>,
+        device_country_code: Option<&str>,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
         let mut app = TestAppContext::single();
         app.update(bind_keys);
         let (entity, cx) = app.add_window_view(|window, cx| {
-            AppState::new_with_services_and_transport(
+            AppState::new_with_services_and_country(
                 paths,
                 Arc::new(MemorySecretStore::new()),
                 transport,
+                device_country_code.map(str::to_owned),
                 window,
                 cx,
             )
@@ -10845,6 +10959,51 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .unwrap_or_else(|| Err("unexpected request".to_owned()))
+        }
+    }
+
+    struct BlockingTransport {
+        inner: Arc<FakeTransport>,
+        started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        block_first: std::sync::atomic::AtomicBool,
+    }
+
+    impl BlockingTransport {
+        fn new(
+            inner: Arc<FakeTransport>,
+            started: std::sync::mpsc::Sender<()>,
+            gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        ) -> Self {
+            Self {
+                inner,
+                started: Mutex::new(Some(started)),
+                gate,
+                block_first: std::sync::atomic::AtomicBool::new(true),
+            }
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.inner.urls()
+        }
+    }
+
+    impl HttpTransport for BlockingTransport {
+        fn get(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
+            if self
+                .block_first
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                if let Some(sender) = self.started.lock().unwrap().take() {
+                    let _ = sender.send(());
+                }
+                let (lock, condvar) = &*self.gate;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = condvar.wait(released).unwrap();
+                }
+            }
+            self.inner.get(request)
         }
     }
 
@@ -11965,6 +12124,8 @@ mod tests {
             PaletteCommand::ImportArchivesFromSettings,
             PaletteCommand::ExportArchiveFromSettings,
             PaletteCommand::ToggleAnalyticsInternal,
+            PaletteCommand::OpenGridStats,
+            PaletteCommand::OpenGranTurismo,
         ] {
             assert!(PaletteCommand::ALL.contains(&command));
         }
@@ -12341,6 +12502,249 @@ mod tests {
         });
     }
 
+    #[test]
+    fn settings_event_region_folder_prefers_device_country_then_owner_then_europe() {
+        let owner_book = |paths: &AppPaths| {
+            let mut book = ProfileBook::default();
+            book.set_owner(profile("driver_owner", "Owner"));
+            save_profile_book(paths, &book);
+        };
+        for (device, expected) in [(Some("US"), 6), (None, 4), (Some("ZZ"), 4)] {
+            let paths = temp_paths("event-region-fallback");
+            owner_book(&paths);
+            with_app_services_country(
+                paths,
+                Arc::new(MemorySecretStore::new()),
+                device,
+                |entity, cx| {
+                    entity.read_with(cx, |app, _| assert_eq!(app.event_region_folder(), expected));
+                },
+            );
+        }
+        let paths = temp_paths("event-region-default");
+        with_app(paths, |entity, cx| {
+            entity.read_with(cx, |app, _| assert_eq!(app.event_region_folder(), 2));
+        });
+    }
+
+    #[test]
+    fn settings_event_tags_startup_refreshes_stale_cache() {
+        let paths = temp_paths("events-startup");
+        Settings {
+            event_tags: true,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let transport = FakeTransport::new([fake_ok(r#"{"result":[]}"#)]);
+        with_app_transport(paths, transport.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.event_cache.polyphony_fetched_at_ms > 0);
+                assert!(
+                    app.event_status
+                        .as_deref()
+                        .is_some_and(|status| status.contains("Updated"))
+                );
+            });
+            let urls = transport.urls();
+            assert_eq!(urls.len(), 1);
+            assert!(urls[0].ends_with("/2/active.json"));
+        });
+    }
+
+    #[test]
+    fn settings_library_entry_refreshes_stale_event_cache() {
+        let paths = temp_paths("events-library-entry");
+        Settings {
+            event_tags: true,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let now = current_time_ms();
+        EventCacheStore::new(&paths.cache_dir)
+            .save(&EventCacheFile {
+                gridstats_fetched_at_ms: now,
+                polyphony_fetched_at_ms: now,
+                polyphony_folder: 2,
+                events: Vec::new(),
+            })
+            .unwrap();
+        let transport = FakeTransport::new([fake_ok(r#"{"result":[]}"#)]);
+        with_app_transport(paths.clone(), transport.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            assert!(transport.urls().is_empty());
+            EventCacheStore::new(&paths.cache_dir)
+                .save(&EventCacheFile {
+                    gridstats_fetched_at_ms: 0,
+                    polyphony_fetched_at_ms: 0,
+                    polyphony_folder: 2,
+                    events: Vec::new(),
+                })
+                .unwrap();
+            cx.simulate_keystrokes("secondary-4");
+            cx.simulate_keystrokes("secondary-1");
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.event_cache.polyphony_fetched_at_ms > 0);
+            });
+            let urls = transport.urls();
+            assert_eq!(urls.len(), 1);
+            assert!(urls[0].ends_with("/2/active.json"));
+        });
+    }
+
+    #[test]
+    fn settings_secret_load_retries_stale_gridstats_refresh() {
+        let paths = temp_paths("events-secret-retry");
+        Settings {
+            event_tags: true,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let secrets = Arc::new(SlowSecretStore {
+            started: Mutex::new(Some(started_tx)),
+            gate: gate.clone(),
+            value: "stored_key".to_owned(),
+            deleted: Arc::new(Mutex::new(false)),
+        });
+        let transport = FakeTransport::new([
+            fake_ok(r#"{"result":[]}"#),
+            fake_ok(r#"{"data":[]}"#),
+            fake_ok(r#"{"data":[]}"#),
+            fake_ok(r#"{"data":[]}"#),
+        ]);
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services_and_country(
+                paths,
+                secrets,
+                transport.clone(),
+                None,
+                window,
+                cx,
+            )
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("secret load starts");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.tick(window, cx));
+            });
+            let startup_done = entity.read_with(cx, |app, _| {
+                app.event_refresh_task.is_none()
+                    && app.event_cache_store.load().polyphony_fetched_at_ms > 0
+            });
+            if startup_done {
+                break;
+            }
+            assert!(Instant::now() < deadline, "startup refresh did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(transport.urls().len(), 1);
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        drive_app(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.gridstats_key.as_deref(), Some("stored_key"));
+            assert!(app.event_cache.gridstats_fetched_at_ms > 0);
+        });
+        let urls = transport.urls();
+        assert_eq!(urls.len(), 4);
+        assert!(urls[0].ends_with("/2/active.json"));
+        assert_eq!(urls[1], "https://gt-gridstats.com/api/dailies/this-week");
+        assert_eq!(urls[2], "https://gt-gridstats.com/api/dailies/next-week");
+        assert_eq!(urls[3], "https://gt-gridstats.com/api/tt-live");
+    }
+
+    #[test]
+    fn settings_secret_arriving_during_refresh_retries_gridstats() {
+        let paths = temp_paths("events-secret-race");
+        Settings {
+            event_tags: true,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let (secret_started_tx, secret_started_rx) = std::sync::mpsc::channel();
+        let secret_gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let secrets = Arc::new(SlowSecretStore {
+            started: Mutex::new(Some(secret_started_tx)),
+            gate: secret_gate.clone(),
+            value: "stored_key".to_owned(),
+            deleted: Arc::new(Mutex::new(false)),
+        });
+        let (transport_started_tx, transport_started_rx) = std::sync::mpsc::channel();
+        let transport_gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let transport = Arc::new(BlockingTransport::new(
+            FakeTransport::new([
+                fake_ok(r#"{"result":[]}"#),
+                fake_ok(r#"{"data":[]}"#),
+                fake_ok(r#"{"data":[]}"#),
+                fake_ok(r#"{"data":[]}"#),
+            ]),
+            transport_started_tx,
+            transport_gate.clone(),
+        ));
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services_and_country(
+                paths,
+                secrets,
+                transport.clone(),
+                None,
+                window,
+                cx,
+            )
+        });
+        secret_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("secret load starts");
+        transport_started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("cdn refresh starts");
+        {
+            let (lock, condvar) = &*secret_gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.tick(window, cx));
+            });
+            let secret_done = entity.read_with(cx, |app, _| {
+                app.secret_task.is_none() && app.gridstats_key.is_some()
+            });
+            if secret_done {
+                break;
+            }
+            assert!(Instant::now() < deadline, "secret load did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        {
+            let (lock, condvar) = &*transport_gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        drive_app(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(app.event_cache.gridstats_fetched_at_ms > 0);
+        });
+        assert_eq!(transport.urls().len(), 4);
+    }
+
     struct ToggledSecretStore {
         value: Mutex<Option<String>>,
         fail_writes: Mutex<bool>,
@@ -12382,6 +12786,33 @@ mod tests {
             }
             *self.value.lock().unwrap() = None;
             Ok(())
+        }
+    }
+
+    struct UnavailableSecretStore {
+        deletes: AtomicU32,
+    }
+
+    impl UnavailableSecretStore {
+        fn new() -> Self {
+            Self {
+                deletes: AtomicU32::new(0),
+            }
+        }
+    }
+
+    impl SecretStore for UnavailableSecretStore {
+        fn get(&self, _key: &str) -> Result<Option<String>, SecretError> {
+            Err(SecretError::Unavailable("store offline".to_owned()))
+        }
+
+        fn set(&self, _key: &str, _value: &str) -> Result<(), SecretError> {
+            Err(SecretError::Unavailable("store offline".to_owned()))
+        }
+
+        fn delete(&self, _key: &str) -> Result<(), SecretError> {
+            self.deletes.fetch_add(1, Ordering::SeqCst);
+            Err(SecretError::Unavailable("store offline".to_owned()))
         }
     }
 
@@ -12751,6 +13182,97 @@ mod tests {
     }
 
     #[test]
+    fn settings_session_only_clear_after_unavailable_load_reports_cleared() {
+        let paths = temp_paths("settings-secret-unavailable-load");
+        let secrets = Arc::new(UnavailableSecretStore::new());
+        with_app_services(paths, secrets.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(!app.key_storage_available);
+                assert!(!app.credential_store_may_hold_key);
+            });
+            cx.simulate_keystrokes("secondary-4");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.set_gridstats_field_text("session_key", window, cx);
+                    app.save_gridstats_key(window, cx);
+                });
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.gridstats_key.as_deref(), Some("session_key"));
+                assert!(app.gridstats_key_session_only);
+                assert!(!app.credential_store_may_hold_key);
+                assert!(!app.key_storage_available);
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.gridstats_key, None);
+                assert!(!app.gridstats_key_session_only);
+                assert!(!app.credential_store_may_hold_key);
+                assert_eq!(app.key_status.as_deref(), Some("Cleared"));
+                let notice = app.notice.as_ref().unwrap();
+                assert_eq!(notice.text, "GridStats API key cleared");
+                assert!(matches!(notice.kind, NoticeKind::Info));
+                assert_eq!(app.gridstats_field.read(cx).content(), "");
+            });
+            assert_eq!(secrets.deletes.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn stale_saved_outcome_does_not_overwrite_current_key_status() {
+        let paths = temp_paths("settings-secret-stale-save");
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, cx| {
+                app.gridstats_key = None;
+                app.secret_pending_saves = 1;
+                app.credential_store_may_hold_key = false;
+                app.gridstats_key_session_only = false;
+                app.key_storage_available = false;
+                app.key_status = Some("Cleared".to_owned());
+                app.handle_secret_outcome(
+                    SecretOutcome::Saved {
+                        value: "stale_key".to_owned(),
+                        prior_store_may_hold_key: false,
+                        result: Ok(()),
+                    },
+                    cx,
+                );
+                assert_eq!(app.secret_pending_saves, 0);
+                assert!(app.credential_store_may_hold_key);
+                assert_eq!(app.key_status.as_deref(), Some("Cleared"));
+                assert!(!app.key_storage_available);
+                assert!(!app.gridstats_key_session_only);
+            });
+            entity.update(cx, |app, cx| {
+                app.gridstats_key = Some("current_key".to_owned());
+                app.secret_pending_saves = 1;
+                app.credential_store_may_hold_key = true;
+                app.gridstats_key_session_only = true;
+                app.key_storage_available = false;
+                app.key_status = Some("Waiting for save".to_owned());
+                app.handle_secret_outcome(
+                    SecretOutcome::Saved {
+                        value: "stale_key".to_owned(),
+                        prior_store_may_hold_key: true,
+                        result: Ok(()),
+                    },
+                    cx,
+                );
+                assert_eq!(app.secret_pending_saves, 0);
+                assert!(app.credential_store_may_hold_key);
+                assert_eq!(app.key_status.as_deref(), Some("Waiting for save"));
+                assert!(!app.key_storage_available);
+                assert!(app.gridstats_key_session_only);
+            });
+        });
+    }
+
+    #[test]
     fn settings_saved_profile_keyboard_commands_select_refresh_and_remove() {
         let paths = temp_paths("settings-saved-profile-keys");
         let profile = |psn: &str, nickname: &str| DriverProfile {
@@ -12937,6 +13459,38 @@ mod tests {
     }
 
     #[test]
+    fn settings_data_source_palette_and_shortcuts_open_urls() {
+        let paths = temp_paths("settings-data-sources");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.simulate_keystrokes("shift-l");
+            assert_eq!(cx.opened_url().as_deref(), Some(GRIDSTATS_URL));
+            cx.simulate_keystrokes("shift-t");
+            assert_eq!(cx.opened_url().as_deref(), Some(GRAN_TURISMO_URL));
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("open gt gridstats", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            assert_eq!(cx.opened_url().as_deref(), Some(GRIDSTATS_URL));
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("open gran turismo 7", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            assert_eq!(cx.opened_url().as_deref(), Some(GRAN_TURISMO_URL));
+        });
+    }
+
+    #[test]
     fn settings_keyboard_typing_in_fields_does_not_fire_settings_or_navigation_shortcuts() {
         let paths = temp_paths("settings-keyboard");
         with_app(paths, |entity, cx| {
@@ -12945,7 +13499,7 @@ mod tests {
                 entity.read_with(cx, |app, cx| app.owner_field.read(cx).focus_handle());
             cx.update(|window, cx| window.focus(&owner_focus, cx));
             cx.simulate_keystrokes(
-                "e r p o f k c u v w a g d i x j s b h n z shift-e shift-r shift-p shift-o shift-f shift-k shift-c shift-u shift-v shift-w shift-a shift-g shift-d shift-i shift-x shift-j",
+                "e r p o f k c u v w a g d i x j s b h n z shift-e shift-r shift-p shift-o shift-f shift-k shift-c shift-u shift-v shift-w shift-a shift-g shift-d shift-i shift-x shift-j shift-l shift-t",
             );
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Settings);
@@ -12959,11 +13513,12 @@ mod tests {
                 assert!(app.settings.telemetry_hud);
                 assert!(!app.settings.developer_tools);
             });
+            assert_eq!(cx.opened_url(), None);
             let key_focus =
                 entity.read_with(cx, |app, cx| app.gridstats_field.read(cx).focus_handle());
             cx.update(|window, cx| window.focus(&key_focus, cx));
             cx.simulate_keystrokes(
-                "e r p o f k c u v w a g d i x j s b h n z shift-e shift-r shift-p shift-o shift-f shift-k shift-c shift-u shift-v shift-w shift-a shift-g shift-d shift-i shift-x shift-j",
+                "e r p o f k c u v w a g d i x j s b h n z shift-e shift-r shift-p shift-o shift-f shift-k shift-c shift-u shift-v shift-w shift-a shift-g shift-d shift-i shift-x shift-j shift-l shift-t",
             );
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Settings);
@@ -12977,6 +13532,7 @@ mod tests {
                 assert!(app.settings.telemetry_hud);
                 assert!(!app.settings.developer_tools);
             });
+            assert_eq!(cx.opened_url(), None);
         });
     }
 
@@ -13486,6 +14042,37 @@ mod tests {
                 assert_eq!(labels, vec!["Suzuka Circuit", "Spa", "Monza"]);
                 assert!(groups.iter().all(|group| group.status.is_none()));
                 assert_eq!(groups[0].laps.len(), 2);
+            });
+        });
+    }
+
+    #[test]
+    fn integration_library_groups_treat_malformed_capture_dates_as_newest() {
+        let paths = temp_paths("integration-library-bad-date");
+        save_lap(
+            &paths,
+            "lap-bad-date",
+            "2026-99-99T99:99:99Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        save_lap_event(
+            &paths,
+            "lap-bad-date",
+            Some(event_tag(
+                "event-manual",
+                EventKind::TimeTrial,
+                "Manual Cup",
+                None,
+                None,
+            )),
+        );
+        with_app(paths, |entity, cx| {
+            entity.read_with(cx, |app, cx| {
+                let groups = app.library_groups(cx);
+                assert_eq!(groups.len(), 1);
+                assert_eq!(groups[0].status, Some(EventStatus::Unknown));
             });
         });
     }
