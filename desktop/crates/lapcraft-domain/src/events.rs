@@ -288,6 +288,27 @@ impl EventTag {
 }
 
 impl CachedEvent {
+    pub fn from_tag(tag: &EventTag) -> CachedEvent {
+        CachedEvent {
+            id: tag.id.clone(),
+            kind: tag.kind,
+            label: tag.label.clone(),
+            series: tag.series.clone(),
+            round: tag.round,
+            car_class: tag.car_class.clone(),
+            track_name: None,
+            owner_car_name: None,
+            start_ms: tag.start_ms.unwrap_or(0),
+            end_ms: tag.end_ms.unwrap_or(0),
+            source: "library".to_owned(),
+            fetched_at_ms: 0,
+            laps: None,
+            tyre_family: None,
+            tyre_compounds: Vec::new(),
+            cars: Vec::new(),
+        }
+    }
+
     pub fn to_tag(&self, auto: bool) -> EventTag {
         EventTag {
             id: self.id.clone(),

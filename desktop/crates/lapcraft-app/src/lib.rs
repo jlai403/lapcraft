@@ -1,5 +1,6 @@
 mod capture;
 mod catalog;
+pub mod events;
 mod library;
 pub mod net;
 mod player;
@@ -12,6 +13,10 @@ pub use capture::{
     CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState, capture_save_lap, start_capture,
 };
 pub use catalog::Catalog;
+pub use events::{
+    RefreshResult, auto_tag_lap, event_suggestions, refresh_events, repair_championship_tags,
+    repair_daily_tags,
+};
 pub use library::{LibrarySort, fastest_per_track, sort_summaries};
 pub use net::{HttpRequest, HttpResponse, HttpTransport, UreqTransport};
 pub use player::{

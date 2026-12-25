@@ -121,6 +121,18 @@ impl TyreCompound {
         }
     }
 
+    pub fn tier_name(self) -> &'static str {
+        match self.tier() {
+            TyreTier::Hard => "Hard",
+            TyreTier::Medium => "Medium",
+            TyreTier::Soft => "Soft",
+            TyreTier::Intermediate => "Intermediate",
+            TyreTier::Wet => "Wet",
+            TyreTier::Dirt => "Dirt",
+            TyreTier::Snow => "Snow",
+        }
+    }
+
     pub fn from_code(code: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
