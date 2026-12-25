@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lapcraft_app::secrets::{
     ACCOUNT_SESSION_TOKEN, CommunitySession, MemorySecretStore, SESSION_NOT_REMEMBERED_NOTICE,
-    SecretStore,
+    SESSION_REMOVE_FAILED_NOTICE, SecretError, SecretStore,
 };
 use lapcraft_app::{
     download_fetched_replay, fetch_lap_to_library, fetched_replay_staging_path, local_remove_lap,
@@ -234,6 +234,55 @@ impl CommunityApi for FakeApi {
     }
 }
 
+struct FlakySecretStore {
+    values: Mutex<HashMap<String, String>>,
+    fail_set: AtomicBool,
+    fail_delete: AtomicBool,
+}
+
+impl FlakySecretStore {
+    fn new() -> Self {
+        Self {
+            values: Mutex::new(HashMap::new()),
+            fail_set: AtomicBool::new(false),
+            fail_delete: AtomicBool::new(false),
+        }
+    }
+
+    fn set_fail_set(&self, fail: bool) {
+        self.fail_set.store(fail, Ordering::SeqCst);
+    }
+
+    fn set_fail_delete(&self, fail: bool) {
+        self.fail_delete.store(fail, Ordering::SeqCst);
+    }
+}
+
+impl SecretStore for FlakySecretStore {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        Ok(self.values.lock().unwrap().get(key).cloned())
+    }
+
+    fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
+        if self.fail_set.load(Ordering::SeqCst) {
+            return Err(SecretError::Unavailable("set failed".to_owned()));
+        }
+        self.values
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        if self.fail_delete.load(Ordering::SeqCst) {
+            return Err(SecretError::Unavailable("delete failed".to_owned()));
+        }
+        self.values.lock().unwrap().remove(key);
+        Ok(())
+    }
+}
+
 #[test]
 fn session_token_persists_through_secret_store_and_clears() {
     let backend = Arc::new(MemorySecretStore::new());
@@ -244,6 +293,7 @@ fn session_token_persists_through_secret_store_and_clears() {
     let status = session.remember("token_secret_value");
     assert!(status.signed_in);
     assert!(status.remembered);
+    assert!(!status.persistence_failed);
     assert!(!status.cannot_be_remembered());
     assert_eq!(status.notice(), None);
     assert_eq!(session.token().as_deref(), Some("token_secret_value"));
@@ -259,6 +309,8 @@ fn session_token_persists_through_secret_store_and_clears() {
     let cleared = reopened.clear();
     assert!(!cleared.signed_in);
     assert!(!cleared.remembered);
+    assert!(!cleared.persistence_failed);
+    assert_eq!(cleared.notice(), None);
     assert_eq!(reopened.token(), None);
     assert_eq!(backend.get(ACCOUNT_SESSION_TOKEN).unwrap(), None);
 }
@@ -273,6 +325,7 @@ fn unavailable_secret_store_keeps_session_in_memory_with_notice_and_no_leak() {
 
     assert!(status.signed_in);
     assert!(!status.remembered);
+    assert!(status.persistence_failed);
     assert!(status.cannot_be_remembered());
     assert_eq!(status.notice(), Some(SESSION_NOT_REMEMBERED_NOTICE));
     assert_eq!(session.token().as_deref(), Some(token));
@@ -291,6 +344,80 @@ fn unavailable_secret_store_keeps_session_in_memory_with_notice_and_no_leak() {
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains(token));
     assert!(!saved.contains(ACCOUNT_SESSION_TOKEN));
+}
+
+#[test]
+fn failed_delete_after_remember_surfaces_state_and_retry_removes_token() {
+    let backend = Arc::new(FlakySecretStore::new());
+    let session = CommunitySession::new(backend.clone());
+    let saved = session.remember("token_secret_value");
+    assert!(saved.remembered);
+    assert!(!saved.persistence_failed);
+
+    backend.set_fail_delete(true);
+    let cleared = session.clear();
+
+    assert!(!cleared.signed_in);
+    assert!(!cleared.remembered);
+    assert!(cleared.persistence_failed);
+    assert_eq!(cleared.notice(), Some(SESSION_REMOVE_FAILED_NOTICE));
+    assert_eq!(
+        backend.get(ACCOUNT_SESSION_TOKEN).unwrap().as_deref(),
+        Some("token_secret_value")
+    );
+    assert_eq!(
+        CommunitySession::new(backend.clone()).token().as_deref(),
+        Some("token_secret_value")
+    );
+
+    let still_failing = session.retry_persistence();
+    assert!(still_failing.persistence_failed);
+    assert_eq!(still_failing.notice(), Some(SESSION_REMOVE_FAILED_NOTICE));
+
+    backend.set_fail_delete(false);
+    let retried = session.retry_persistence();
+    assert!(!retried.persistence_failed);
+    assert_eq!(retried.notice(), None);
+    assert_eq!(backend.get(ACCOUNT_SESSION_TOKEN).unwrap(), None);
+    assert_eq!(CommunitySession::new(backend.clone()).token(), None);
+}
+
+#[test]
+fn failed_overwrite_keeps_new_token_in_memory_and_retry_persists_it() {
+    let backend = Arc::new(FlakySecretStore::new());
+    let session = CommunitySession::new(backend.clone());
+    assert!(session.remember("old_token_value").remembered);
+
+    backend.set_fail_set(true);
+    let status = session.remember("new_token_value");
+
+    assert!(status.signed_in);
+    assert!(!status.remembered);
+    assert!(status.persistence_failed);
+    assert_eq!(status.notice(), Some(SESSION_NOT_REMEMBERED_NOTICE));
+    assert_eq!(session.token().as_deref(), Some("new_token_value"));
+    assert_eq!(
+        backend.get(ACCOUNT_SESSION_TOKEN).unwrap().as_deref(),
+        Some("old_token_value")
+    );
+
+    let still_failing = session.retry_persistence();
+    assert!(still_failing.persistence_failed);
+    assert!(!still_failing.remembered);
+
+    backend.set_fail_set(false);
+    let retried = session.retry_persistence();
+    assert!(retried.remembered);
+    assert!(!retried.persistence_failed);
+    assert_eq!(retried.notice(), None);
+    assert_eq!(
+        backend.get(ACCOUNT_SESSION_TOKEN).unwrap().as_deref(),
+        Some("new_token_value")
+    );
+    assert_eq!(
+        CommunitySession::new(backend.clone()).token().as_deref(),
+        Some("new_token_value")
+    );
 }
 
 #[test]
@@ -337,6 +464,24 @@ fn fetched_lap_imports_read_only_and_is_excluded_from_archive() {
     assert_eq!(export.laps, 0);
     assert!(!archive.is_empty());
     assert!(!String::from_utf8_lossy(&archive).contains(id));
+}
+
+#[test]
+fn fetched_lap_rejects_a_mismatched_server_id_without_writing() {
+    let root = temp_root("fetch-mismatch");
+    let store = LapStore::new(&root);
+    let api = FakeApi::new(Some(FetchedLap {
+        id: "lap-other".to_owned(),
+        record: fetched_record("lap-other"),
+        telemetry: telemetry(),
+    }));
+
+    let error = fetch_lap_to_library(&api, &store, "lap-fetched-1").unwrap_err();
+
+    assert!(matches!(error, CommunityError::Failed(_)));
+    assert_eq!(api.fetch_calls(), vec!["lap-fetched-1"]);
+    assert!(!store.has_lap("lap-fetched-1"));
+    assert!(!store.has_lap("lap-other"));
 }
 
 #[test]

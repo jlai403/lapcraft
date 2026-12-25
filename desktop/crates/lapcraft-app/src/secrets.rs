@@ -7,6 +7,8 @@ pub const GRIDSTATS_API_KEY: &str = "gridstats-api-key";
 pub const ACCOUNT_SESSION_TOKEN: &str = "account-session-token";
 pub const SESSION_NOT_REMEMBERED_NOTICE: &str =
     "Secure storage is unavailable. Sign-in cannot be remembered.";
+pub const SESSION_REMOVE_FAILED_NOTICE: &str =
+    "Secure storage is unavailable. The saved sign-in could not be removed.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretError {
@@ -105,6 +107,7 @@ impl SecretStore for MemorySecretStore {
 pub struct SessionStatus {
     pub signed_in: bool,
     pub remembered: bool,
+    pub persistence_failed: bool,
 }
 
 impl SessionStatus {
@@ -115,6 +118,8 @@ impl SessionStatus {
     pub fn notice(&self) -> Option<&'static str> {
         if self.cannot_be_remembered() {
             Some(SESSION_NOT_REMEMBERED_NOTICE)
+        } else if self.persistence_failed {
+            Some(SESSION_REMOVE_FAILED_NOTICE)
         } else {
             None
         }
@@ -125,6 +130,7 @@ pub struct CommunitySession {
     secrets: Arc<dyn SecretStore>,
     token: Mutex<Option<String>>,
     remembered: AtomicBool,
+    persistence_failed: AtomicBool,
 }
 
 impl CommunitySession {
@@ -137,6 +143,7 @@ impl CommunitySession {
             secrets,
             token: Mutex::new(token),
             remembered: AtomicBool::new(remembered),
+            persistence_failed: AtomicBool::new(false),
         }
     }
 
@@ -157,6 +164,7 @@ impl CommunitySession {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(token.to_owned());
         let persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, token).is_ok();
         self.remembered.store(persisted, Ordering::SeqCst);
+        self.persistence_failed.store(!persisted, Ordering::SeqCst);
         self.status()
     }
 
@@ -165,8 +173,26 @@ impl CommunitySession {
             .token
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        let _ = self.secrets.delete(ACCOUNT_SESSION_TOKEN);
+        let removed = self.secrets.delete(ACCOUNT_SESSION_TOKEN).is_ok();
         self.remembered.store(false, Ordering::SeqCst);
+        self.persistence_failed.store(!removed, Ordering::SeqCst);
+        self.status()
+    }
+
+    pub fn retry_persistence(&self) -> SessionStatus {
+        let token = self.token();
+        match token.filter(|value| !value.trim().is_empty()) {
+            Some(token) => {
+                let persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, &token).is_ok();
+                self.remembered.store(persisted, Ordering::SeqCst);
+                self.persistence_failed.store(!persisted, Ordering::SeqCst);
+            }
+            None => {
+                let removed = self.secrets.delete(ACCOUNT_SESSION_TOKEN).is_ok();
+                self.remembered.store(false, Ordering::SeqCst);
+                self.persistence_failed.store(!removed, Ordering::SeqCst);
+            }
+        }
         self.status()
     }
 
@@ -179,6 +205,7 @@ impl CommunitySession {
         SessionStatus {
             signed_in,
             remembered: signed_in && self.remembered.load(Ordering::SeqCst),
+            persistence_failed: self.persistence_failed.load(Ordering::SeqCst),
         }
     }
 }
@@ -190,6 +217,7 @@ impl fmt::Debug for CommunitySession {
             .debug_struct("CommunitySession")
             .field("signed_in", &status.signed_in)
             .field("remembered", &status.remembered)
+            .field("persistence_failed", &status.persistence_failed)
             .finish()
     }
 }

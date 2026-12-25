@@ -11,6 +11,7 @@ use lapcraft_storage::Settings;
 struct FakeSender {
     events: Mutex<Vec<AnalyticsEvent>>,
     internal: Mutex<Vec<bool>>,
+    opt_ins: AtomicUsize,
     opt_outs: AtomicUsize,
 }
 
@@ -23,6 +24,10 @@ impl FakeSender {
         self.internal.lock().unwrap().clone()
     }
 
+    fn opt_ins(&self) -> usize {
+        self.opt_ins.load(Ordering::SeqCst)
+    }
+
     fn opt_outs(&self) -> usize {
         self.opt_outs.load(Ordering::SeqCst)
     }
@@ -31,6 +36,10 @@ impl FakeSender {
 impl AnalyticsSender for FakeSender {
     fn send(&self, event: &AnalyticsEvent) {
         self.events.lock().unwrap().push(event.clone());
+    }
+
+    fn opt_in(&self) {
+        self.opt_ins.fetch_add(1, Ordering::SeqCst);
     }
 
     fn opt_out(&self) {
@@ -58,12 +67,14 @@ fn no_event_is_sent_or_queued_before_consent() {
     assert!(!gate.capture("screen_viewed", properties(&[("screen", "library")])));
     assert!(sender.events().is_empty());
     assert!(sender.internal().is_empty());
-    assert_eq!(sender.opt_outs(), 0);
+    assert_eq!(sender.opt_ins(), 0);
+    assert_eq!(sender.opt_outs(), 1);
     assert!(!settings.analytics_enabled);
 
     gate.set_consent(&mut settings, true);
     assert!(settings.analytics_enabled);
     assert!(gate.is_enabled());
+    assert_eq!(sender.opt_ins(), 1);
     assert_eq!(sender.internal(), vec![false]);
     assert!(sender.events().is_empty());
 
@@ -78,23 +89,34 @@ fn no_event_is_sent_or_queued_before_consent() {
 }
 
 #[test]
-fn revoking_consent_stops_future_sends_and_opts_out() {
+fn revoking_consent_stops_future_sends_and_reconsent_opts_back_in() {
     let sender = Arc::new(FakeSender::default());
     let mut settings = Settings::default();
     let mut gate = AnalyticsGate::new(sender.clone(), &settings);
     gate.set_consent(&mut settings, true);
     assert!(gate.capture("screen_viewed", properties(&[("screen", "record")])));
+    assert_eq!(sender.opt_ins(), 1);
+    assert_eq!(sender.opt_outs(), 1);
 
     gate.set_consent(&mut settings, false);
 
     assert!(!settings.analytics_enabled);
     assert!(!gate.is_enabled());
-    assert_eq!(sender.opt_outs(), 1);
+    assert_eq!(sender.opt_outs(), 2);
     assert!(!gate.capture("screen_viewed", properties(&[("screen", "settings")])));
     assert_eq!(sender.events().len(), 1);
 
     gate.set_consent(&mut settings, false);
-    assert_eq!(sender.opt_outs(), 1);
+    assert_eq!(sender.opt_outs(), 2);
+
+    gate.set_consent(&mut settings, true);
+    assert!(settings.analytics_enabled);
+    assert!(gate.is_enabled());
+    assert_eq!(sender.opt_ins(), 2);
+    assert_eq!(sender.internal(), vec![false, false]);
+    assert!(gate.capture("screen_viewed", properties(&[("screen", "settings")])));
+    assert_eq!(sender.events().len(), 2);
+    assert_eq!(sender.events()[1].properties["screen"], "settings");
 }
 
 #[test]
@@ -120,6 +142,24 @@ fn internal_marker_suppresses_product_reporting_and_waits_for_consent_for_sender
 
     gate.set_internal(&mut settings, true);
     assert!(!gate.capture("lap_saved", properties(&[("track", "Suzuka")])));
+    assert_eq!(sender.events().len(), 1);
+}
+
+#[test]
+fn initial_enabled_settings_apply_opt_in_and_internal_state() {
+    let settings = Settings {
+        analytics_enabled: true,
+        analytics_internal: Some(false),
+        ..Settings::default()
+    };
+    let sender = Arc::new(FakeSender::default());
+    let gate = AnalyticsGate::new(sender.clone(), &settings);
+
+    assert!(gate.is_enabled());
+    assert_eq!(sender.opt_ins(), 1);
+    assert_eq!(sender.opt_outs(), 0);
+    assert_eq!(sender.internal(), vec![false]);
+    assert!(gate.capture("screen_viewed", properties(&[("screen", "library")])));
     assert_eq!(sender.events().len(), 1);
 }
 
@@ -161,6 +201,7 @@ fn payloads_exclude_secrets_paths_and_personal_values() {
             ("note", "see /Users/driver/lap.mp4"),
             ("contact", "driver@example.com"),
             ("windows", "C:\\Users\\driver\\lap.mp4"),
+            ("detail", "laps/lap-id/replay.mp4"),
             ("gridstats_key", "secret"),
         ]),
     );

@@ -48,7 +48,8 @@ pub use replay::{
     snap_to_frame, start_replay_import, start_replay_save, start_replay_stills, sync_preview,
 };
 pub use secrets::{
-    ACCOUNT_SESSION_TOKEN, CommunitySession, SESSION_NOT_REMEMBERED_NOTICE, SessionStatus,
+    ACCOUNT_SESSION_TOKEN, CommunitySession, SESSION_NOT_REMEMBERED_NOTICE,
+    SESSION_REMOVE_FAILED_NOTICE, SessionStatus,
 };
 pub use settings_sync::{
     SYNC_DEBOUNCE_MS, SettingsSync, SyncReport, SyncState, sync_allowlist, sync_defaults,

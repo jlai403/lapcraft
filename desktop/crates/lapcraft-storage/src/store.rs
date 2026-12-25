@@ -155,10 +155,13 @@ impl LapStore {
         record: &LapRecord,
         telemetry: &[u8],
     ) -> Result<bool, LapError> {
+        let dir = self.lap_dir(id)?;
+        if self.is_published_id_retired(id) {
+            return Err(LapError::PublishedIdRetired);
+        }
         if self.has_lap(id) {
             return Ok(false);
         }
-        let dir = self.lap_dir(id)?;
         let mut stored = record.clone();
         stored.schema_version = 3;
         stored.origin = LapOrigin::Fetched;
@@ -191,6 +194,10 @@ impl LapStore {
         id: &str,
         record: &LapRecord,
     ) -> Result<Option<LapRecord>, LapError> {
+        self.lap_dir(id)?;
+        if self.is_published_id_retired(id) {
+            return Err(LapError::PublishedIdRetired);
+        }
         let Some(existing) = self.load(id) else {
             return Ok(None);
         };
@@ -249,10 +256,14 @@ impl LapStore {
             if self.is_published_id_retired(&target.id) {
                 return Err(LapError::PublishedIdRetired);
             }
-        } else if let Some(previous) = &record.published
-            && valid_id(&previous.id)
-        {
-            self.retire_published_id(&previous.id)?;
+        }
+        if let Some(previous) = &record.published {
+            let same = published
+                .as_ref()
+                .is_some_and(|target| target.id == previous.id);
+            if !same && valid_id(&previous.id) {
+                self.retire_published_id(&previous.id)?;
+            }
         }
         record.published = published;
         self.save(id, &record)?;

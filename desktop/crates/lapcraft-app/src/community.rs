@@ -40,6 +40,11 @@ pub fn fetch_lap_to_library(
         });
     }
     let fetched = api.fetch(&id)?;
+    if fetched.id != id {
+        return Err(CommunityError::Failed(
+            "The server returned a different lap.".to_owned(),
+        ));
+    }
     let written = store
         .write_fetched(&id, &fetched.record, &fetched.telemetry)
         .map_err(lap_error)?;

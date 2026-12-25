@@ -11,6 +11,7 @@ pub struct AnalyticsEvent {
 
 pub trait AnalyticsSender: Send + Sync {
     fn send(&self, event: &AnalyticsEvent);
+    fn opt_in(&self);
     fn opt_out(&self);
     fn set_internal(&self, internal: bool) {
         let _ = internal;
@@ -25,10 +26,18 @@ pub struct AnalyticsGate {
 
 impl AnalyticsGate {
     pub fn new(sender: Arc<dyn AnalyticsSender>, settings: &Settings) -> Self {
+        let enabled = settings.analytics_enabled;
+        let internal = settings.analytics_internal.unwrap_or(false);
+        if enabled {
+            sender.opt_in();
+            sender.set_internal(internal);
+        } else {
+            sender.opt_out();
+        }
         Self {
             sender,
-            enabled: settings.analytics_enabled,
-            internal: settings.analytics_internal.unwrap_or(false),
+            enabled,
+            internal,
         }
     }
 
@@ -45,6 +54,7 @@ impl AnalyticsGate {
         let was_enabled = self.enabled;
         self.enabled = enabled;
         if enabled {
+            self.sender.opt_in();
             self.sender.set_internal(self.internal);
         } else if was_enabled {
             self.sender.opt_out();
@@ -118,12 +128,7 @@ fn sensitive_value(value: &str) -> bool {
 }
 
 fn looks_like_path(value: &str) -> bool {
-    if value.starts_with('/')
-        || value.starts_with("~/")
-        || value.starts_with("file:")
-        || value.starts_with("http://")
-        || value.starts_with("https://")
-    {
+    if value.contains('/') || value.contains('\\') {
         return true;
     }
     if value.len() >= 3 && value.as_bytes().get(1) == Some(&b':') {
@@ -132,5 +137,5 @@ fn looks_like_path(value: &str) -> bool {
             return true;
         }
     }
-    value.contains('\\')
+    false
 }

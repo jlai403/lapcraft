@@ -1050,6 +1050,40 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
         reopened.load("lap-own").unwrap().published.unwrap().id,
         "lap-server-two"
     );
+    reopened
+        .mark_published(
+            "lap-own",
+            Some(lapcraft_formats::PublishedRef {
+                id: "lap-server-three".to_owned(),
+                published_at: None,
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(reopened.is_published_id_retired("lap-server-two"));
+    assert_eq!(
+        reopened.load("lap-own").unwrap().published.unwrap().id,
+        "lap-server-three"
+    );
+    assert!(matches!(
+        reopened.mark_published(
+            "lap-own",
+            Some(lapcraft_formats::PublishedRef {
+                id: "lap-server-two".to_owned(),
+                published_at: None,
+            }),
+        ),
+        Err(LapError::PublishedIdRetired)
+    ));
+    let mut fresh_record = fetched_record("lap-server-four");
+    fresh_record.published = Some(lapcraft_formats::PublishedRef {
+        id: "lap-server-four".to_owned(),
+        published_at: None,
+    });
+    assert!(matches!(
+        reopened.write_fetched("lap-server-one", &fresh_record, &telemetry),
+        Err(LapError::PublishedIdRetired)
+    ));
 
     let mut fetched = fetched_record("lap-fetched-2");
     fetched.origin = lapcraft_formats::LapOrigin::Fetched;
