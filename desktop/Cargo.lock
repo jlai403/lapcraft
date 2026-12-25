@@ -3403,6 +3403,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "lapcraft-app",
+ "lapcraft-community",
  "lapcraft-domain",
  "lapcraft-formats",
  "lapcraft-media",

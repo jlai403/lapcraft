@@ -12,19 +12,21 @@ use gpui::{
     PathBuilder, QuitMode, Render, RenderImage, SharedString, Subscription, Task, Window, actions,
     canvas, div, fill, img, point, prelude::*, px, relative, rgb, rgba, size,
 };
+use lapcraft_app::analytics::AnalyticsSender;
 #[cfg(test)]
 use lapcraft_app::secrets::MemorySecretStore;
-use lapcraft_app::secrets::{GRIDSTATS_API_KEY, SecretError, SecretStore};
+use lapcraft_app::secrets::{CommunitySession, GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
-    CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, FileRoute,
+    AnalyticsGate, CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, FileRoute,
     GridStatsClient, HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort,
     PS5_ADDRESS_NOTICE, PlaybackClock, ProfileError, ReencodeEvent, ReencodeHandle, RefreshResult,
-    ReplayHandle, UreqTransport, auto_tag_lap, capture_config_from_settings, classify_path,
-    classify_urls, event_suggestions, fastest_per_track, format_lap_time, interpolate_sample,
-    lap_events, lap_stats_line, merge_imported_profiles, refresh_events, refresh_profiles,
-    repair_daily_tags, sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture,
-    start_reencode, stats_at,
+    ReplayHandle, SettingsSync, UreqCommunityTransport, UreqTransport, auto_tag_lap,
+    capture_config_from_settings, classify_path, classify_urls, event_suggestions,
+    fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
+    merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
+    speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode, stats_at,
 };
+use lapcraft_community::{CommunityApi, HttpCommunityApi};
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
 use lapcraft_domain::events::{
@@ -61,14 +63,33 @@ use crate::shell::{
 };
 use crate::theme;
 
+#[cfg(test)]
+mod community_tests;
+mod community_ui;
 mod replay_ui;
 
 actions!(
     lapcraft_app,
     [
         SelectLibrary,
+        SelectCommunity,
         SelectRecord,
         SelectSettings,
+        ToggleCommunityTab,
+        CycleCommunityKind,
+        CycleCommunitySort,
+        CommunitySignIn,
+        CommunitySignOut,
+        RetryCommunity,
+        LoadMoreCommunity,
+        PublishSelected,
+        UploadReplaySelected,
+        UnpublishSelected,
+        DownloadReplaySelected,
+        RemoveFetchedSelected,
+        ToggleSettingsSync,
+        ToggleAnalyticsConsent,
+        SyncSettingsNow,
         OpenPalette,
         OpenHelp,
         CloseTop,
@@ -160,16 +181,18 @@ actions!(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Library,
+    Community,
     Record,
     Settings,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Self::Library, Self::Record, Self::Settings];
+    const ALL: [Self; 4] = [Self::Library, Self::Community, Self::Record, Self::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Self::Library => "Library",
+            Self::Community => "Community",
             Self::Record => "Record",
             Self::Settings => "Settings",
         }
@@ -178,6 +201,7 @@ impl Section {
     fn shortcut(self) -> &'static str {
         match self {
             Self::Library => "⌘1",
+            Self::Community => "⌘2",
             Self::Record => "⌘3",
             Self::Settings => "⌘4",
         }
@@ -194,6 +218,10 @@ enum Overlay {
     ExportArchive,
     RemoveProfile,
     QuitWarning,
+    PublishLap,
+    FetchLap,
+    ConfirmUnpublish,
+    ConfirmRemoveFetched,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +271,23 @@ struct Notice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PaletteCommand {
     GoLibrary,
+    GoCommunity,
+    CommunitySignIn,
+    CommunitySignOut,
+    CommunityToggleTab,
+    CycleCommunityKind,
+    CycleCommunitySort,
+    RetryCommunity,
+    LoadMoreCommunity,
+    PublishLap,
+    UploadReplay,
+    UnpublishLap,
+    DownloadReplay,
+    RemoveFetchedLap,
+    ToggleSettingsSync,
+    ToggleAnalyticsConsent,
+    SyncSettingsNow,
+    OpenCommunityLapInBrowser,
     GoRecord,
     GoSettings,
     ImportBackup,
@@ -328,8 +373,25 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 83] = [
+    const ALL: [Self; 100] = [
         Self::GoLibrary,
+        Self::GoCommunity,
+        Self::CommunitySignIn,
+        Self::CommunitySignOut,
+        Self::CommunityToggleTab,
+        Self::CycleCommunityKind,
+        Self::CycleCommunitySort,
+        Self::RetryCommunity,
+        Self::LoadMoreCommunity,
+        Self::PublishLap,
+        Self::UploadReplay,
+        Self::UnpublishLap,
+        Self::DownloadReplay,
+        Self::RemoveFetchedLap,
+        Self::ToggleSettingsSync,
+        Self::ToggleAnalyticsConsent,
+        Self::SyncSettingsNow,
+        Self::OpenCommunityLapInBrowser,
         Self::GoRecord,
         Self::GoSettings,
         Self::ImportBackup,
@@ -417,6 +479,23 @@ impl PaletteCommand {
     fn label(self) -> &'static str {
         match self {
             Self::GoLibrary => "Go to Library",
+            Self::GoCommunity => "Go to Community",
+            Self::CommunitySignIn => "Sign in to Community",
+            Self::CommunitySignOut => "Sign out of Community",
+            Self::CommunityToggleTab => "Switch Community tab",
+            Self::CycleCommunityKind => "Cycle Community kind filter",
+            Self::CycleCommunitySort => "Cycle Community sort",
+            Self::RetryCommunity => "Retry Community browse",
+            Self::LoadMoreCommunity => "Load more Community laps",
+            Self::PublishLap => "Publish selected lap",
+            Self::UploadReplay => "Upload replay",
+            Self::UnpublishLap => "Unpublish selected lap",
+            Self::DownloadReplay => "Download replay",
+            Self::RemoveFetchedLap => "Remove fetched lap from this device",
+            Self::ToggleSettingsSync => "Toggle settings sync",
+            Self::ToggleAnalyticsConsent => "Toggle usage analytics",
+            Self::SyncSettingsNow => "Sync settings now",
+            Self::OpenCommunityLapInBrowser => "Open community lap in browser",
             Self::GoRecord => "Go to Record",
             Self::GoSettings => "Go to Settings",
             Self::ImportBackup => "Import library backup",
@@ -1209,6 +1288,11 @@ pub(crate) struct AppState {
     secret_queue: Vec<SecretOperation>,
     diagnostics: String,
     pending_remove_psn: Option<String>,
+    community_api: Arc<dyn CommunityApi>,
+    community_session: Arc<CommunitySession>,
+    community: community_ui::CommunityUi,
+    settings_sync: SettingsSync,
+    analytics: AnalyticsGate,
     settings: Settings,
     settings_path: PathBuf,
     section: Section,
@@ -1263,6 +1347,9 @@ pub(crate) struct AppState {
     gridstats_field: Entity<TextField>,
     import_field: Entity<TextField>,
     palette_field: Entity<TextField>,
+    community_search_field: Entity<TextField>,
+    community_email_field: Entity<TextField>,
+    community_code_field: Entity<TextField>,
     overlay_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
     _tick_task: Task<()>,
@@ -1345,10 +1432,58 @@ impl AppState {
         Self::new_with_services_and_transport(services, transport, device_country_code, window, cx)
     }
 
+    #[cfg(test)]
+    fn new_with_community(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        transport: Arc<dyn HttpTransport>,
+        community_api: Arc<dyn CommunityApi>,
+        analytics_sender: Arc<dyn AnalyticsSender>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let services = Arc::new(AppServices::new(
+            paths,
+            secrets,
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        Self::new_with_services_and_transport_inner(
+            services,
+            transport,
+            None,
+            Some(community_api),
+            Some(analytics_sender),
+            window,
+            cx,
+        )
+    }
+
     fn new_with_services_and_transport(
         services: Arc<AppServices>,
         transport: Arc<dyn HttpTransport>,
         device_country_code: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_services_and_transport_inner(
+            services,
+            transport,
+            device_country_code,
+            None,
+            None,
+            window,
+            cx,
+        )
+    }
+
+    fn new_with_services_and_transport_inner(
+        services: Arc<AppServices>,
+        transport: Arc<dyn HttpTransport>,
+        device_country_code: Option<String>,
+        community_api: Option<Arc<dyn CommunityApi>>,
+        analytics_sender: Option<Arc<dyn AnalyticsSender>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1374,6 +1509,19 @@ impl AppState {
         let store = LapStore::new(paths.data_dir.clone());
         let settings_path = paths.config_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
+        let community_session = Arc::new(CommunitySession::new(secrets.clone()));
+        let community_api = community_api.unwrap_or_else(|| {
+            let session = community_session.clone();
+            Arc::new(HttpCommunityApi::new(
+                community_ui::COMMUNITY_BASE_URL,
+                UreqCommunityTransport::new(),
+                move || session.token(),
+            ))
+        });
+        let analytics_sender =
+            analytics_sender.unwrap_or_else(|| Arc::new(community_ui::NoopAnalyticsSender));
+        let analytics = AnalyticsGate::new(analytics_sender, &settings);
+        let settings_sync = SettingsSync::load(paths.cache_dir.join("settings_sync.json"));
         let profile_store = DriverProfileStore::new(&paths.config_dir);
         let profile_book = profile_store.load();
         let event_cache_store = EventCacheStore::new(&paths.cache_dir);
@@ -1400,6 +1548,12 @@ impl AppState {
         let import_field =
             cx.new(|cx| TextField::new(cx, "import-field", "Path to library backup .zip", 4));
         let palette_field = cx.new(|cx| TextField::new(cx, "palette-field", "Type a command", 4));
+        let community_search_field =
+            cx.new(|cx| TextField::new(cx, "community-search-field", "Track, car or driver", 4));
+        let community_email_field =
+            cx.new(|cx| TextField::new(cx, "community-email-field", "Email", 4));
+        let community_code_field =
+            cx.new(|cx| TextField::new(cx, "community-code-field", "Sign in code", 4));
         let edit_track_field = cx.new(|cx| TextField::new(cx, "edit-track-field", "Track", 4));
         let edit_driver_field =
             cx.new(|cx| TextField::new(cx, "edit-driver-field", "Driver PSN", 4));
@@ -1411,6 +1565,10 @@ impl AppState {
         });
         let palette_sub = cx.observe(&palette_field, |this, _, cx| {
             this.palette_selected = 0;
+            cx.notify();
+        });
+        let community_search_sub = cx.observe(&community_search_field, |this, _, cx| {
+            this.community.browse_selected = 0;
             cx.notify();
         });
         window.focus(&focus_handle, cx);
@@ -1455,6 +1613,11 @@ impl AppState {
             secret_queue: vec![SecretOperation::Load { generation: 0 }],
             diagnostics: String::new(),
             pending_remove_psn: None,
+            community_api,
+            community_session,
+            community: community_ui::CommunityUi::default(),
+            settings_sync,
+            analytics,
             settings,
             settings_path,
             section: Section::Library,
@@ -1509,8 +1672,11 @@ impl AppState {
             gridstats_field,
             import_field,
             palette_field,
+            community_search_field,
+            community_email_field,
+            community_code_field,
             overlay_handle,
-            _subscriptions: vec![search_sub, palette_sub],
+            _subscriptions: vec![search_sub, palette_sub, community_search_sub],
             _tick_task: tick_task,
         };
         let mut app = app;
@@ -1707,6 +1873,9 @@ impl AppState {
         if self.poll_replay_jobs(cx) {
             changed = true;
         }
+        if self.poll_community_tasks(window, cx) {
+            changed = true;
+        }
         if changed {
             cx.notify();
         }
@@ -1734,6 +1903,7 @@ impl AppState {
                     self.open_edit_lap(&lap_id, window, cx);
                 }
                 self.maybe_start_stale_event_refresh(cx);
+                self.community_auto_publish_saved_lap(&lap_id, cx);
             }
             CaptureEvent::Error(error) => {
                 self.notice = Some(Notice {
@@ -1844,12 +2014,26 @@ impl AppState {
                 .update(cx, |field, cx| field.set_text(&owner, window, cx));
             self.gridstats_field
                 .update(cx, |field, cx| field.clear(window, cx));
+            self.on_settings_section_entered(cx);
         }
         if section == Section::Library {
             self.refresh_library();
             self.maybe_start_stale_event_refresh(cx);
         }
-        window.focus(&self.focus_handle, cx);
+        if section == Section::Community {
+            self.on_community_section_entered(cx);
+            if self.community_signed_in() {
+                window.focus(&self.focus_handle, cx);
+            } else {
+                self.open_account_focus(window, cx);
+            }
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        self.analytics.capture(
+            "screen_viewed",
+            vec![("screen".to_owned(), section.label().to_lowercase())],
+        );
         cx.notify();
     }
 
@@ -1868,6 +2052,7 @@ impl AppState {
     fn save_settings(&mut self, cx: &mut Context<Self>) -> bool {
         match self.settings.save(&self.settings_path) {
             Ok(()) => {
+                self.after_settings_saved(cx);
                 cx.notify();
                 true
             }
@@ -2275,7 +2460,11 @@ impl AppState {
             | Overlay::ConfirmDelete
             | Overlay::ExportArchive
             | Overlay::RemoveProfile
-            | Overlay::QuitWarning => {
+            | Overlay::QuitWarning
+            | Overlay::PublishLap
+            | Overlay::FetchLap
+            | Overlay::ConfirmUnpublish
+            | Overlay::ConfirmRemoveFetched => {
                 window.focus(&self.overlay_handle, cx);
             }
             Overlay::EditLap => {}
@@ -2414,9 +2603,11 @@ impl AppState {
     }
 
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.take().is_none() {
+        if self.overlay.is_none() {
             return;
         }
+        self.community_clear_overlay_state();
+        let _ = self.overlay.take();
         self.quit_warning = None;
         if let Some(restore) = self.overlay_focus.pop().flatten() {
             window.focus(&restore, cx);
@@ -3033,6 +3224,7 @@ impl AppState {
                     NoticeKind::Error,
                 );
             } else {
+                self.after_settings_saved(cx);
                 self.set_notice(
                     format!("PS5 address saved: {normalized}"),
                     NoticeKind::Success,
@@ -3906,8 +4098,9 @@ impl AppState {
             return;
         }
         let next = !self.settings.analytics_internal.unwrap_or(false);
-        self.settings.analytics_internal = Some(next);
+        self.analytics.set_internal(&mut self.settings, next);
         self.save_settings(cx);
+        self.refresh_diagnostics();
         self.set_notice(
             if next {
                 "Analytics internal on"
@@ -3930,14 +4123,34 @@ impl AppState {
         } else {
             "unavailable, session only"
         };
+        let signed_in = if self.community_signed_in() {
+            "signed in"
+        } else {
+            "not signed in"
+        };
         self.diagnostics = format!(
-            "LapCraft diagnostics\nVersion: 0.1.0\nChannel: preview\nData folder: {}\nLaps: {}\nEvents cached: {}\nEvents last updated: {}\nSaved profiles: {}\nGridStats key: {key_state}\nCredential storage: {storage}\nEvent tags: {}\n",
+            "LapCraft diagnostics\nVersion: 0.1.0\nChannel: preview\nData folder: {}\nLaps: {}\nEvents cached: {}\nEvents last updated: {}\nSaved profiles: {}\nGridStats key: {key_state}\nCredential storage: {storage}\nEvent tags: {}\nAccount: {signed_in}\nSettings sync: {}\nUsage analytics: {}\nAnalytics internal: {}\n",
             self.paths.data_dir.display(),
             self.library.len(),
             self.event_cache.events.len(),
             format_event_timestamp(self.event_cache.last_fetched_at_ms()),
             self.profile_book.profiles.len(),
             if self.settings.event_tags {
+                "on"
+            } else {
+                "off"
+            },
+            if self.settings.sync_settings {
+                "on"
+            } else {
+                "off"
+            },
+            if self.settings.analytics_enabled {
+                "on"
+            } else {
+                "off"
+            },
+            if self.settings.analytics_internal.unwrap_or(false) {
                 "on"
             } else {
                 "off"
@@ -3996,7 +4209,8 @@ impl AppState {
             let pending = self.event_refresh_task.is_some()
                 || self.profile_task.is_some()
                 || self.secret_task.is_some()
-                || !self.secret_queue.is_empty();
+                || !self.secret_queue.is_empty()
+                || self.community_tasks_pending();
             if !pending || Instant::now() >= deadline {
                 break;
             }
@@ -4011,6 +4225,9 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.close_overlay(window, cx);
+        if community_ui::run_community_palette(self, command, window, cx) {
+            return;
+        }
         match command {
             PaletteCommand::GoLibrary => self.set_section(Section::Library, window, cx),
             PaletteCommand::GoRecord => self.set_section(Section::Record, window, cx),
@@ -4209,6 +4426,23 @@ impl AppState {
             PaletteCommand::ToggleAnalyticsInternal => self.toggle_analytics_internal(cx),
             PaletteCommand::OpenGridStats => self.open_data_source(GRIDSTATS_URL, cx),
             PaletteCommand::OpenGranTurismo => self.open_data_source(GRAN_TURISMO_URL, cx),
+            PaletteCommand::GoCommunity
+            | PaletteCommand::CommunitySignIn
+            | PaletteCommand::CommunitySignOut
+            | PaletteCommand::CommunityToggleTab
+            | PaletteCommand::CycleCommunityKind
+            | PaletteCommand::CycleCommunitySort
+            | PaletteCommand::RetryCommunity
+            | PaletteCommand::LoadMoreCommunity
+            | PaletteCommand::PublishLap
+            | PaletteCommand::UploadReplay
+            | PaletteCommand::UnpublishLap
+            | PaletteCommand::DownloadReplay
+            | PaletteCommand::RemoveFetchedLap
+            | PaletteCommand::ToggleSettingsSync
+            | PaletteCommand::ToggleAnalyticsConsent
+            | PaletteCommand::SyncSettingsNow
+            | PaletteCommand::OpenCommunityLapInBrowser => {}
             PaletteCommand::Quit => self.send_shell_command(ShellCommand::QuitRequested),
         }
     }
@@ -4486,6 +4720,16 @@ impl AppState {
             }
             return;
         }
+        if matches!(
+            self.overlay,
+            Some(Overlay::PublishLap)
+                | Some(Overlay::FetchLap)
+                | Some(Overlay::ConfirmUnpublish)
+                | Some(Overlay::ConfirmRemoveFetched)
+        ) {
+            self.community_overlay_primary(window, cx);
+            return;
+        }
         if self.overlay.is_some() {
             return;
         }
@@ -4509,6 +4753,13 @@ impl AppState {
         }
         match self.section {
             Section::Library => self.open_selected_lap(cx),
+            Section::Community => {
+                if self.community_signed_in() {
+                    self.primary_community_row(window, cx);
+                } else {
+                    self.open_account_focus(window, cx);
+                }
+            }
             Section::Record => {
                 if !self.capture.is_running() {
                     self.toggle_connection(cx);
@@ -4540,7 +4791,19 @@ impl AppState {
             }
             None => match self.section {
                 Section::Settings => {
-                    if self.owner_field.read(cx).focus_handle().is_focused(window) {
+                    if self
+                        .community_email_field
+                        .read(cx)
+                        .focus_handle()
+                        .is_focused(window)
+                        || self
+                            .community_code_field
+                            .read(cx)
+                            .focus_handle()
+                            .is_focused(window)
+                    {
+                        self.submit_auth_primary(window, cx);
+                    } else if self.owner_field.read(cx).focus_handle().is_focused(window) {
                         self.save_owner_psn(window, cx);
                     } else if self
                         .gridstats_field
@@ -4551,6 +4814,13 @@ impl AppState {
                         self.save_gridstats_key(window, cx);
                     } else {
                         self.save_ps5(window, cx);
+                    }
+                }
+                Section::Community => {
+                    if self.community_signed_in() {
+                        self.start_community_browse(true, cx);
+                    } else {
+                        self.submit_auth_primary(window, cx);
                     }
                 }
                 Section::Library => self.open_selected_lap(cx),
@@ -4595,6 +4865,8 @@ impl AppState {
     fn on_library_up(&mut self, _: &LibraryUp, _window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay == Some(Overlay::ExportArchive) {
             self.move_export_selection(-1, cx);
+        } else if self.section == Section::Community {
+            self.move_community_selection(-1, cx);
         } else {
             self.move_library_selection(-1, cx);
         }
@@ -4603,21 +4875,36 @@ impl AppState {
     fn on_library_down(&mut self, _: &LibraryDown, _window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay == Some(Overlay::ExportArchive) {
             self.move_export_selection(1, cx);
+        } else if self.section == Section::Community {
+            self.move_community_selection(1, cx);
         } else {
             self.move_library_selection(1, cx);
         }
     }
 
     fn on_cycle_sort(&mut self, _: &CycleSort, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.section == Section::Library && self.player.is_none() && self.overlay.is_none() {
+        if self.section == Section::Community && self.player.is_none() && self.overlay.is_none() {
+            self.cycle_community_sort(cx);
+        } else if self.section == Section::Library
+            && self.player.is_none()
+            && self.overlay.is_none()
+        {
             self.cycle_sort(cx);
         }
     }
 
     fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        if self.section == Section::Library && self.player.is_none() && self.overlay.is_none() {
-            let handle = self.search_field.read(cx).focus_handle();
-            window.focus(&handle, cx);
+        if self.player.is_none() && self.overlay.is_none() {
+            if self.section == Section::Library {
+                let handle = self.search_field.read(cx).focus_handle();
+                window.focus(&handle, cx);
+            } else if self.section == Section::Community
+                && self.community_signed_in()
+                && self.community.tab == community_ui::CommunityTab::Browse
+            {
+                let handle = self.community_search_field.read(cx).focus_handle();
+                window.focus(&handle, cx);
+            }
         }
     }
 
@@ -5860,8 +6147,13 @@ impl AppState {
                         badges = badges.child(pill("Fastest", theme::AMBER, rgba(0x33fbbf24)));
                     }
                     if summary.origin == LapOrigin::Fetched {
-                        badges =
-                            badges.child(pill("Fetched", theme::MUTED, rgb(theme::PANEL_RAISED)));
+                        badges = badges
+                            .child(pill("Fetched", theme::MUTED, rgb(theme::PANEL_RAISED)))
+                            .child(pill(
+                                "Read-only",
+                                theme::MUTED_DIM,
+                                rgb(theme::PANEL_RAISED),
+                            ));
                     }
                     if summary.has_replay {
                         badges = badges.child(pill("Replay", theme::CYAN, rgba(0x2638bdf8)));
@@ -6819,9 +7111,10 @@ impl AppState {
                         div()
                             .text_color(rgb(theme::MUTED))
                             .text_size(px(13.))
-                            .child("Local preferences for this device"),
+                            .child("Account, display, capture, and data"),
                     ),
             )
+            .child(self.render_settings_account(cx))
             .child(
                 settings_panel("DISPLAY AND PLAYBACK")
                     .child(
@@ -7073,13 +7366,53 @@ impl AppState {
             .child(event_panel)
             .child(profiles_panel)
             .child(
-                settings_panel("PRIVACY").child(
-                    settings_row(
-                        "Usage analytics and crash reports",
-                        "Opt-in and off by default. This preview build sends nothing until analytics lands.",
+                settings_panel("PRIVACY")
+                    .child(
+                        settings_row(
+                            "Usage analytics and crash reports",
+                            "Opt-in and off by default. Sends anonymous events to help find bugs and see which parts get used. Never sends account email, PSN ID, lap times, car or event names, or file names.",
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    segment_button(
+                                        "settings-analytics-on",
+                                        "On",
+                                        self.settings.analytics_enabled,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if !this.settings.analytics_enabled {
+                                            this.toggle_analytics_consent(cx);
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    segment_button(
+                                        "settings-analytics-off",
+                                        "Off",
+                                        !self.settings.analytics_enabled,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if this.settings.analytics_enabled {
+                                            this.toggle_analytics_consent(cx);
+                                        }
+                                    })),
+                                ),
+                        ),
                     )
-                    .child(pill("Off in this preview", theme::MUTED, rgb(theme::PANEL_RAISED))),
-                ),
+                    .child(
+                        settings_row(
+                            "Copy diagnostics",
+                            "Copy app, lap and cache facts to the clipboard.",
+                        )
+                        .id("settings-privacy-copy-diagnostics")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _window, cx| this.copy_diagnostics(cx)))
+                        .child(pill("Copy", theme::MINT, rgba(0x2634d399))),
+                    ),
             )
             .children(developer.then(|| {
                 settings_panel("DEVELOPER")
@@ -7970,7 +8303,12 @@ impl AppState {
             )
     }
 
-    fn render_player(&self, player: &PlayerState, cx: &mut Context<Self>) -> Div {
+    fn render_player(
+        &self,
+        player: &PlayerState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let record = &player.record;
         let current = player.current_sample();
         let imperial = self.settings.imperial_units;
@@ -8065,6 +8403,10 @@ impl AppState {
                     .then(|| pill("Replay saved", theme::CYAN, rgba(0x2638bdf8))),
             )
             .children(
+                (record.origin == LapOrigin::Fetched)
+                    .then(|| pill("Read-only", theme::MUTED_DIM, rgb(theme::PANEL_RAISED))),
+            )
+            .children(
                 player
                     .replay
                     .as_ref()
@@ -8128,7 +8470,7 @@ impl AppState {
                                 .child(format_date(&record.captured_at)),
                         )
                         .child(pills)
-                        .child(self.render_player_replay_actions(player, cx)),
+                        .child(self.render_player_replay_actions(player, window, cx)),
                 )
                 .child(
                     div()
@@ -8200,7 +8542,7 @@ impl AppState {
                         )
                         .child(pills),
                 )
-                .child(self.render_player_replay_actions(player, cx))
+                .child(self.render_player_replay_actions(player, window, cx))
         };
 
         let mut controls = div()
@@ -8360,7 +8702,9 @@ impl AppState {
             )
             .child(player_ruler(player));
 
-        let video = player_video_panel(player, &self.settings);
+        let fetched_locked = (record.origin == LapOrigin::Fetched && !player.has_replay)
+            .then(|| self.fetch_replay_lock_text(&player.lap_id));
+        let video = player_video_panel(player, &self.settings, fetched_locked);
 
         let charts = div()
             .flex()
@@ -8922,6 +9266,34 @@ impl AppState {
             .child(shortcut_row(
                 "⇧L  ·  ⇧T",
                 "Open GT GridStats or Gran Turismo 7",
+            ))
+            .child(shortcut_row(
+                format!("{modifier}2  ·  Y"),
+                "Community, browse or Yours",
+            ))
+            .child(shortcut_row(
+                "/  ·  ⌘⇧F  ·  ⌘⇧K",
+                "Community search, kind filter, sort",
+            ))
+            .child(shortcut_row(
+                "⌘⇧R  ·  ⌘⇧M",
+                "Retry Community browse, load more",
+            ))
+            .child(shortcut_row(
+                "⌘⇧I  ·  ⌘⇧O",
+                "Sign in to Community, sign out",
+            ))
+            .child(shortcut_row(
+                "⌘⇧P  ·  ⌘⇧U  ·  ⌘⇧L",
+                "Publish, upload replay, unpublish",
+            ))
+            .child(shortcut_row(
+                "⌘⇧W  ·  ⌘⇧J",
+                "Download fetched replay, remove fetched lap",
+            ))
+            .child(shortcut_row(
+                "⌘⇧Y  ·  ⌘⇧G  ·  ⌘⇧N",
+                "Settings sync, usage analytics, sync settings now",
             ))
             .child(
                 div()
@@ -9682,6 +10054,14 @@ impl Render for AppState {
             !overlay_open && self.player.is_none() && self.section == Section::Library;
         let show_settings =
             !overlay_open && self.player.is_none() && self.section == Section::Settings;
+        let show_community_search = !overlay_open
+            && self.player.is_none()
+            && self.section == Section::Community
+            && self.community_signed_in();
+        let show_account_fields = !overlay_open
+            && self.player.is_none()
+            && (((self.section == Section::Community) || (self.section == Section::Settings))
+                && !self.community_signed_in());
         let show_import = self.overlay == Some(Overlay::ImportArchive);
         let show_palette = self.overlay == Some(Overlay::Palette);
         let show_edit = self.overlay == Some(Overlay::EditLap);
@@ -9703,16 +10083,24 @@ impl Render for AppState {
             .update(cx, |field, _| field.set_tab_stop(show_edit));
         self.edit_event_field
             .update(cx, |field, _| field.set_tab_stop(show_edit));
+        self.community_search_field
+            .update(cx, |field, _| field.set_tab_stop(show_community_search));
+        self.community_email_field
+            .update(cx, |field, _| field.set_tab_stop(show_account_fields));
+        self.community_code_field.update(cx, |field, _| {
+            field.set_tab_stop(show_account_fields && self.community.email_sent)
+        });
 
         let content = if self.replay_screen.is_some() {
             self.render_replay_screen(cx)
         } else if let Some(compare) = self.compare.as_ref() {
             self.render_compare(compare, cx)
         } else if let Some(player) = self.player.as_ref() {
-            self.render_player(player, cx)
+            self.render_player(player, window, cx)
         } else {
             match self.section {
                 Section::Library => self.render_library(window, cx),
+                Section::Community => self.render_community(window, cx),
                 Section::Record => self.render_record(cx),
                 Section::Settings => div()
                     .flex()
@@ -9727,8 +10115,24 @@ impl Render for AppState {
             .key_context("Shell")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_select_library))
+            .on_action(cx.listener(Self::on_select_community))
             .on_action(cx.listener(Self::on_select_record))
             .on_action(cx.listener(Self::on_select_settings))
+            .on_action(cx.listener(Self::on_toggle_community_tab))
+            .on_action(cx.listener(Self::on_cycle_community_kind))
+            .on_action(cx.listener(Self::on_cycle_community_sort))
+            .on_action(cx.listener(Self::on_community_sign_in))
+            .on_action(cx.listener(Self::on_community_sign_out))
+            .on_action(cx.listener(Self::on_retry_community))
+            .on_action(cx.listener(Self::on_load_more_community))
+            .on_action(cx.listener(Self::on_publish_selected))
+            .on_action(cx.listener(Self::on_upload_replay_selected))
+            .on_action(cx.listener(Self::on_unpublish_selected))
+            .on_action(cx.listener(Self::on_download_replay_selected))
+            .on_action(cx.listener(Self::on_remove_fetched_selected))
+            .on_action(cx.listener(Self::on_toggle_settings_sync))
+            .on_action(cx.listener(Self::on_toggle_analytics_consent))
+            .on_action(cx.listener(Self::on_sync_settings_now))
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_open_help))
             .on_action(cx.listener(Self::on_close_top))
@@ -9851,6 +10255,12 @@ impl Render for AppState {
             Some(Overlay::ExportArchive) => root = root.child(self.render_export_archive(cx)),
             Some(Overlay::RemoveProfile) => root = root.child(self.render_remove_profile(cx)),
             Some(Overlay::QuitWarning) => root = root.child(self.render_quit_warning(cx)),
+            Some(Overlay::PublishLap) => root = root.child(self.render_publish_lap(cx)),
+            Some(Overlay::FetchLap) => root = root.child(self.render_fetch_lap(cx)),
+            Some(Overlay::ConfirmUnpublish) => root = root.child(self.render_confirm_unpublish(cx)),
+            Some(Overlay::ConfirmRemoveFetched) => {
+                root = root.child(self.render_confirm_remove_fetched(cx))
+            }
             None => {}
         }
 
@@ -10199,7 +10609,11 @@ fn compare_metric(label: &'static str, value: String, color: u32) -> Div {
         )
 }
 
-fn player_video_panel(player: &PlayerState, settings: &Settings) -> Div {
+fn player_video_panel(
+    player: &PlayerState,
+    settings: &Settings,
+    fetched_locked: Option<String>,
+) -> Div {
     let content = if let Some(image) = player.replay_frame.as_ref() {
         div()
             .size_full()
@@ -10250,6 +10664,33 @@ fn player_video_panel(player: &PlayerState, settings: &Settings) -> Div {
                     .text_size(px(13.))
                     .text_color(rgb(theme::MUTED))
                     .child("Loading replay"),
+            )
+    } else if let Some(status) = fetched_locked {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .p(px(20.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.))
+                    .text_color(rgb(theme::TEXT))
+                    .child("Replay not downloaded"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(status),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("Video stays locked until the replay download completes."),
             )
     } else {
         div()
@@ -10815,8 +11256,99 @@ fn load_binding(
 pub(crate) fn bind_keys(cx: &mut App) {
     let bindings = [
         load_binding(cx, "secondary-1", Box::new(SelectLibrary), Some("Shell")),
+        load_binding(cx, "secondary-2", Box::new(SelectCommunity), Some("Shell")),
         load_binding(cx, "secondary-3", Box::new(SelectRecord), Some("Shell")),
         load_binding(cx, "secondary-4", Box::new(SelectSettings), Some("Shell")),
+        load_binding(
+            cx,
+            "y",
+            Box::new(ToggleCommunityTab),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-f",
+            Box::new(CycleCommunityKind),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-k",
+            Box::new(CycleCommunitySort),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-i",
+            Box::new(CommunitySignIn),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-o",
+            Box::new(CommunitySignOut),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-r",
+            Box::new(RetryCommunity),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-m",
+            Box::new(LoadMoreCommunity),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-p",
+            Box::new(PublishSelected),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-u",
+            Box::new(UploadReplaySelected),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-l",
+            Box::new(UnpublishSelected),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-w",
+            Box::new(DownloadReplaySelected),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-j",
+            Box::new(RemoveFetchedSelected),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-y",
+            Box::new(ToggleSettingsSync),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-g",
+            Box::new(ToggleAnalyticsConsent),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-n",
+            Box::new(SyncSettingsNow),
+            Some("Shell"),
+        ),
         load_binding(cx, "secondary-k", Box::new(OpenPalette), Some("Shell")),
         load_binding(cx, "f1", Box::new(OpenHelp), Some("Shell && !TextInput")),
         load_binding(cx, "?", Box::new(OpenHelp), Some("Shell && !TextInput")),
@@ -11224,8 +11756,10 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
         }
     };
     let queued_open_paths = Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+    let queued_open_urls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let open_url_commands = Arc::new(std::sync::Mutex::new(None::<Sender<ShellCommand>>));
     let callback_paths = queued_open_paths.clone();
+    let callback_urls = queued_open_urls.clone();
     let callback_commands = open_url_commands.clone();
     let application = gpui_platform::application().with_quit_mode(QuitMode::Default);
     application.on_open_urls(move |urls| {
@@ -11233,7 +11767,11 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
             .into_iter()
             .map(FileRoute::into_path)
             .collect();
-        if paths.is_empty() {
+        let other_urls: Vec<String> = urls
+            .into_iter()
+            .filter(|url| !url.trim().to_ascii_lowercase().starts_with("file://"))
+            .collect();
+        if paths.is_empty() && other_urls.is_empty() {
             return;
         }
         let sender = callback_commands
@@ -11241,12 +11779,21 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         if let Some(sender) = sender {
-            let _ = sender.send(ShellCommand::OpenFiles(paths));
+            if !paths.is_empty() {
+                let _ = sender.send(ShellCommand::OpenFiles(paths));
+            }
+            for url in other_urls {
+                let _ = sender.send(ShellCommand::OpenUrl(url));
+            }
         } else {
             callback_paths
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .extend(paths);
+            callback_urls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .extend(other_urls);
         }
     });
     application.run(move |cx: &mut App| {
@@ -11260,6 +11807,14 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
         queue_initial_open_paths(&services.commands, queued_paths);
+        let queued_urls = std::mem::take(
+            &mut *queued_open_urls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        for url in queued_urls {
+            let _ = services.commands.send(ShellCommand::OpenUrl(url));
+        }
         queue_initial_open_paths(&services.commands, launch_args);
         let fonts: Vec<Cow<'static, [u8]>> = vec![
             Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
@@ -12022,10 +12577,12 @@ mod tests {
     #[test]
     fn palette_lists_replay_commands() {
         let replay = filter_palette("replay");
-        assert_eq!(replay.len(), 19);
+        assert_eq!(replay.len(), 21);
         assert!(replay.contains(&PaletteCommand::OpenReplay));
         assert!(replay.contains(&PaletteCommand::SaveReplayClip));
         assert!(replay.contains(&PaletteCommand::DiscardPendingClip));
+        assert!(replay.contains(&PaletteCommand::UploadReplay));
+        assert!(replay.contains(&PaletteCommand::DownloadReplay));
     }
 
     #[test]

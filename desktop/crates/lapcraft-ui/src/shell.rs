@@ -55,6 +55,7 @@ pub(crate) enum ShellCommand {
     OpenWindow,
     FocusWindow,
     OpenFiles(Vec<PathBuf>),
+    OpenUrl(String),
     QuitRequested,
     CloseRequested,
     Connect,
@@ -335,6 +336,7 @@ pub(crate) struct Shell {
     pending_notice: Arc<Mutex<Option<PendingNotice>>>,
     pending_warning: Arc<Mutex<Option<QuitWarningKind>>>,
     pending_files: Arc<Mutex<Vec<PathBuf>>>,
+    pending_urls: Arc<Mutex<Vec<String>>>,
     settings: Arc<Mutex<SettingsCache>>,
 }
 
@@ -371,6 +373,7 @@ impl Shell {
             pending_notice,
             pending_warning: Arc::new(Mutex::new(None)),
             pending_files: Arc::new(Mutex::new(Vec::new())),
+            pending_urls: Arc::new(Mutex::new(Vec::new())),
             settings,
         }
     }
@@ -386,6 +389,12 @@ impl Shell {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         let pending_files = take_pending_files(&self.pending_files);
+        let pending_urls = std::mem::take(
+            &mut *self
+                .pending_urls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         let task = cx.open_window(
             WindowOptions {
@@ -418,12 +427,16 @@ impl Shell {
                     window.activate_window();
                     let has_updates = pending_notice.is_some()
                         || pending_warning.is_some()
-                        || !pending_files.is_empty();
+                        || !pending_files.is_empty()
+                        || !pending_urls.is_empty();
                     if let Some((text, kind)) = pending_notice {
                         app.set_notice(text, kind);
                     }
                     if !pending_files.is_empty() {
                         app.open_paths(&pending_files, window, cx);
+                    }
+                    for url in pending_urls {
+                        app.handle_external_url(&url, window, cx);
                     }
                     if let Some(kind) = pending_warning {
                         app.open_quit_warning(kind, window, cx);
@@ -473,6 +486,7 @@ impl Shell {
         match command {
             ShellCommand::OpenWindow | ShellCommand::FocusWindow => self.focus_or_open(cx),
             ShellCommand::OpenFiles(paths) => self.open_files(paths, cx),
+            ShellCommand::OpenUrl(url) => self.open_url(url, cx),
             ShellCommand::QuitRequested => self.request_quit(cx),
             ShellCommand::CloseRequested => self.request_close(cx),
             ShellCommand::Connect => self.connect(cx),
@@ -501,6 +515,27 @@ impl Shell {
             return;
         }
         store_pending_files(&self.pending_files, paths);
+        self.open_window(cx);
+    }
+
+    fn open_url(&mut self, url: String, cx: &mut App) {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |app, window, cx| {
+                app.handle_external_url(&url, window, cx);
+                window.activate_window();
+            });
+            cx.activate(true);
+            return;
+        }
+        self.pending_urls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(url);
         self.open_window(cx);
     }
 

@@ -8,6 +8,7 @@ license.workspace = true
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 lapcraft-app = { path = "../lapcraft-app" }
+lapcraft-community = { path = "../lapcraft-community" }
 lapcraft-domain = { path = "../lapcraft-domain" }
 lapcraft-formats = { path = "../lapcraft-formats" }
 lapcraft-media = { path = "../lapcraft-media" }

@@ -31,7 +31,7 @@ pub use events::{
 };
 pub use file_route::{FileRoute, classify_path, classify_urls};
 pub use library::{LibrarySort, fastest_per_track, sort_summaries};
-pub use net::{HttpRequest, HttpResponse, HttpTransport, UreqTransport};
+pub use net::{HttpRequest, HttpResponse, HttpTransport, UreqCommunityTransport, UreqTransport};
 pub use player::{
     LapEvent, LapEventType, LapStats, PlaybackClock, PlayerSample, format_lap_time,
     interpolate_sample, lap_events, lap_samples, lap_stats_line, lap_time_ms, speed_unit,

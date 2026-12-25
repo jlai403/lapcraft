@@ -1,0 +1,1511 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use lapcraft_app::analytics::{AnalyticsEvent, AnalyticsSender};
+use lapcraft_app::secrets::{ACCOUNT_SESSION_TOKEN, MemorySecretStore, SecretStore};
+use lapcraft_community::{
+    AccountProfile, BoardLap, BoardPage, BoardSort, BrowseQuery, ClipDownload, ClipPart, ClipSink,
+    ClipTicket, CommunityApi, CommunityError, FetchedLap, LapMetadata, PublishedLap,
+};
+use lapcraft_domain::Sample;
+use lapcraft_formats::{EventKind, EventTag, LapOrigin, LapRecord, PublishedRef, encode_telemetry};
+use lapcraft_storage::LapStore;
+
+use super::community_ui::CommunityTab;
+use super::*;
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+fn temp_paths(name: &str) -> AppPaths {
+    let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let root = std::env::temp_dir().join(format!("lapcraft-ui-{name}-{}-{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("data")).unwrap();
+    fs::create_dir_all(root.join("config")).unwrap();
+    fs::create_dir_all(root.join("cache")).unwrap();
+    AppPaths {
+        data_dir: root.join("data"),
+        config_dir: root.join("config"),
+        cache_dir: root.join("cache"),
+    }
+}
+
+fn sample_at(ms: i64, speed: f32) -> Sample {
+    let mut sample = Sample::test_sample(ms * 1_000_000, 1, 0);
+    sample.speed_mps = speed;
+    sample.throttle = 200;
+    sample
+}
+
+fn save_lap(paths: &AppPaths, id: &str, track: &str, track_id: &str, driver: Option<&str>) {
+    let store = LapStore::new(&paths.data_dir);
+    let samples = vec![sample_at(0, 10.0), sample_at(1000, 20.0)];
+    let mut record = LapRecord::new("2026-12-11T20:00:00Z", 1_000);
+    record.track_label = track.to_owned();
+    record.track_id = track_id.to_owned();
+    record.car_code = 3474;
+    record.car_name = "Test Car".to_owned();
+    record.driver_psn_id = driver.map(str::to_owned);
+    record.start_tick_nanos = 0;
+    record.end_tick_nanos = 1_000_000_000;
+    store.save(id, &record).unwrap();
+    store.write_samples(id, &samples).unwrap();
+}
+
+fn fetched_record(id: &str) -> LapRecord {
+    LapRecord {
+        schema_version: 3,
+        captured_at: "2026-12-11T20:00:00Z".to_owned(),
+        lap_time_ms: 95_842,
+        lap_time_source: lapcraft_formats::LapTimeSource::Reported,
+        track_id: "suzuka".to_owned(),
+        track_label: "Suzuka Circuit".to_owned(),
+        car_code: 3529,
+        car_name: "Dallara SF23".to_owned(),
+        start_tick_nanos: 0,
+        end_tick_nanos: 95_842_000_000,
+        sample_rate_hz: 60,
+        lead_in_ms: 0,
+        driver_psn_id: Some("other_driver".to_owned()),
+        driver_country: Some("JP".to_owned()),
+        event: None,
+        tyre: None,
+        tcs: None,
+        brake_balance: None,
+        lap_count: 0,
+        origin: LapOrigin::Fetched,
+        published: Some(PublishedRef {
+            id: id.to_owned(),
+            published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        }),
+    }
+}
+
+fn board_lap(id: &str, track: &str, time: i32) -> BoardLap {
+    BoardLap {
+        id: id.to_owned(),
+        lap_time_ms: time,
+        track_id: "suzuka".to_owned(),
+        track_label: track.to_owned(),
+        car_name: "Test Car".to_owned(),
+        driver_psn_id: Some("other_driver".to_owned()),
+        driver_country: Some("JP".to_owned()),
+        captured_at: "2026-12-11T20:00:00Z".to_owned(),
+        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        event: Some(EventTag {
+            id: "daily-1".to_owned(),
+            kind: EventKind::Daily,
+            label: "Daily Race A".to_owned(),
+            series: None,
+            round: None,
+            car_class: None,
+            auto: false,
+            start_ms: None,
+            end_ms: None,
+        }),
+        has_clip: true,
+    }
+}
+
+#[derive(Default)]
+struct RecordingAnalytics {
+    events: Mutex<Vec<AnalyticsEvent>>,
+    internal: Mutex<Vec<bool>>,
+    opt_ins: AtomicU32,
+    opt_outs: AtomicU32,
+}
+
+impl RecordingAnalytics {
+    fn events(&self) -> Vec<AnalyticsEvent> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn opt_ins(&self) -> u32 {
+        self.opt_ins.load(Ordering::SeqCst)
+    }
+
+    fn opt_outs(&self) -> u32 {
+        self.opt_outs.load(Ordering::SeqCst)
+    }
+}
+
+impl AnalyticsSender for RecordingAnalytics {
+    fn send(&self, event: &AnalyticsEvent) {
+        self.events.lock().unwrap().push(event.clone());
+    }
+
+    fn opt_in(&self) {
+        self.opt_ins.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn opt_out(&self) {
+        self.opt_outs.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn set_internal(&self, internal: bool) {
+        self.internal.lock().unwrap().push(internal);
+    }
+}
+
+#[derive(Default)]
+struct FakeState {
+    calls: Vec<String>,
+    sign_in_token: String,
+    profile: Option<AccountProfile>,
+    me_fail: Option<CommunityError>,
+    request_code_fail: Option<CommunityError>,
+    sign_in_fail: Option<CommunityError>,
+    set_psn_fail: Option<CommunityError>,
+    browse_pages: VecDeque<Result<BoardPage, CommunityError>>,
+    browse_queries: Vec<BrowseQuery>,
+    fetched: Option<FetchedLap>,
+    fetch_fail: Option<CommunityError>,
+    publish_fail_once: Option<CommunityError>,
+    published_id: String,
+    part_bytes: u32,
+    fail_part_once: bool,
+    part_failed: bool,
+    upload_part_calls: Vec<(u32, u64, usize)>,
+    complete_calls: Vec<u64>,
+    download_fail_once: Option<CommunityError>,
+    download_calls: Vec<String>,
+    download_bytes: Vec<u8>,
+    download_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
+    unpublish_fail_once: Option<CommunityError>,
+    unpublish_calls: Vec<String>,
+    remote_settings: BTreeMap<String, String>,
+    settings_gets: usize,
+    settings_puts: Vec<BTreeMap<String, String>>,
+    sign_out_calls: usize,
+}
+
+struct FakeApi {
+    state: Mutex<FakeState>,
+}
+
+impl FakeApi {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(FakeState {
+                sign_in_token: "token_test_value".to_owned(),
+                profile: Some(AccountProfile {
+                    email: "driver@example.com".to_owned(),
+                    psn: Some("owner_psn".to_owned()),
+                }),
+                published_id: "lap-server-1234".to_owned(),
+                part_bytes: 4,
+                ..FakeState::default()
+            }),
+        }
+    }
+
+    fn with_profile(email: &str, psn: Option<&str>) -> Self {
+        let api = Self::new();
+        {
+            let mut state = api.state.lock().unwrap();
+            state.profile = Some(AccountProfile {
+                email: email.to_owned(),
+                psn: psn.map(str::to_owned),
+            });
+        }
+        api
+    }
+
+    fn set_browse(&self, pages: impl IntoIterator<Item = Result<BoardPage, CommunityError>>) {
+        self.state.lock().unwrap().browse_pages = pages.into_iter().collect();
+    }
+
+    fn set_fetched(&self, fetched: FetchedLap) {
+        self.state.lock().unwrap().fetched = Some(fetched);
+    }
+
+    fn set_download_bytes(&self, bytes: Vec<u8>) {
+        self.state.lock().unwrap().download_bytes = bytes;
+    }
+
+    fn set_download_fail_once(&self, error: Option<CommunityError>) {
+        self.state.lock().unwrap().download_fail_once = error;
+    }
+
+    fn set_publish_fail_once(&self, error: Option<CommunityError>) {
+        self.state.lock().unwrap().publish_fail_once = error;
+    }
+
+    fn set_unpublish_fail_once(&self, error: Option<CommunityError>) {
+        self.state.lock().unwrap().unpublish_fail_once = error;
+    }
+
+    fn set_fail_part_once(&self, fail: bool) {
+        self.state.lock().unwrap().fail_part_once = fail;
+    }
+
+    fn set_download_gate(&self, gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>) {
+        self.state.lock().unwrap().download_gate = gate;
+    }
+
+    fn set_me_fail(&self, error: Option<CommunityError>) {
+        self.state.lock().unwrap().me_fail = error;
+    }
+
+    fn set_remote_settings(&self, settings: BTreeMap<String, String>) {
+        self.state.lock().unwrap().remote_settings = settings;
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().calls.clone()
+    }
+
+    fn browse_queries(&self) -> Vec<BrowseQuery> {
+        self.state.lock().unwrap().browse_queries.clone()
+    }
+
+    fn upload_part_calls(&self) -> Vec<(u32, u64, usize)> {
+        self.state.lock().unwrap().upload_part_calls.clone()
+    }
+
+    fn complete_calls(&self) -> Vec<u64> {
+        self.state.lock().unwrap().complete_calls.clone()
+    }
+
+    fn settings_puts(&self) -> Vec<BTreeMap<String, String>> {
+        self.state.lock().unwrap().settings_puts.clone()
+    }
+
+    fn settings_gets(&self) -> usize {
+        self.state.lock().unwrap().settings_gets
+    }
+
+    fn download_calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().download_calls.clone()
+    }
+
+    fn unpublish_calls(&self) -> Vec<String> {
+        self.state.lock().unwrap().unpublish_calls.clone()
+    }
+
+    fn sign_out_calls(&self) -> usize {
+        self.state.lock().unwrap().sign_out_calls
+    }
+}
+
+impl CommunityApi for FakeApi {
+    fn request_code(&self, email: &str) -> Result<(), CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("request_code:{email}"));
+        if let Some(error) = state.request_code_fail.clone() {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn sign_in(&self, email: &str, code: &str) -> Result<String, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("sign_in:{email}:{code}"));
+        if let Some(error) = state.sign_in_fail.clone() {
+            return Err(error);
+        }
+        Ok(state.sign_in_token.clone())
+    }
+
+    fn sign_out(&self) -> Result<(), CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.sign_out_calls += 1;
+        state.calls.push("sign_out".to_owned());
+        Ok(())
+    }
+
+    fn me(&self) -> Result<AccountProfile, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push("me".to_owned());
+        if let Some(error) = state.me_fail.clone() {
+            return Err(error);
+        }
+        Ok(state.profile.clone().unwrap_or(AccountProfile {
+            email: String::new(),
+            psn: None,
+        }))
+    }
+
+    fn set_psn(&self, psn: Option<&str>) -> Result<AccountProfile, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push("set_psn".to_owned());
+        if let Some(error) = state.set_psn_fail.clone() {
+            return Err(error);
+        }
+        let mut profile = state.profile.clone().unwrap_or(AccountProfile {
+            email: String::new(),
+            psn: None,
+        });
+        profile.psn = psn.map(str::to_owned);
+        state.profile = Some(profile.clone());
+        Ok(profile)
+    }
+
+    fn settings(&self) -> Result<BTreeMap<String, String>, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push("settings".to_owned());
+        state.settings_gets += 1;
+        Ok(state.remote_settings.clone())
+    }
+
+    fn put_settings(
+        &self,
+        values: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push("put_settings".to_owned());
+        state.settings_puts.push(values.clone());
+        for (key, value) in values {
+            state.remote_settings.insert(key.clone(), value.clone());
+        }
+        Ok(state.remote_settings.clone())
+    }
+
+    fn browse(&self, query: &BrowseQuery) -> Result<BoardPage, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("browse:{}", query.q));
+        state.browse_queries.push(query.clone());
+        state.browse_pages.pop_front().unwrap_or_else(|| {
+            Ok(BoardPage {
+                laps: Vec::new(),
+                next: None,
+            })
+        })
+    }
+
+    fn create_draft(&self, _record: &LapRecord, server_id: &str) -> Result<(), CommunityError> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(format!("draft:{server_id}"));
+        Ok(())
+    }
+
+    fn upload_telemetry(
+        &self,
+        _record: &LapRecord,
+        server_id: &str,
+        bytes: &[u8],
+    ) -> Result<(), CommunityError> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(format!("telemetry:{server_id}:{}", bytes.len()));
+        Ok(())
+    }
+
+    fn publish(&self, server_id: &str) -> Result<PublishedLap, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("publish:{server_id}"));
+        if let Some(error) = state.publish_fail_once.take() {
+            return Err(error);
+        }
+        Ok(PublishedLap {
+            id: state.published_id.clone(),
+            published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        })
+    }
+
+    fn fetch_metadata(&self, _server_id: &str) -> Result<LapMetadata, CommunityError> {
+        Err(CommunityError::Failed("not used".to_owned()))
+    }
+
+    fn fetch_telemetry(&self, _server_id: &str) -> Result<Vec<u8>, CommunityError> {
+        Err(CommunityError::Failed("not used".to_owned()))
+    }
+
+    fn fetch(&self, server_id: &str) -> Result<FetchedLap, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("fetch:{server_id}"));
+        if let Some(error) = state.fetch_fail.clone() {
+            return Err(error);
+        }
+        state.fetched.clone().ok_or(CommunityError::NotFound)
+    }
+
+    fn begin_clip(&self, server_id: &str, _bytes: u64) -> Result<ClipTicket, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("begin_clip:{server_id}"));
+        Ok(ClipTicket {
+            upload_id: "upload-1".to_owned(),
+            part_bytes: state.part_bytes,
+            max_bytes: 1024 * 1024,
+        })
+    }
+
+    fn put_clip_part(
+        &self,
+        _server_id: &str,
+        _upload_id: &str,
+        part_number: u32,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<ClipPart, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state
+            .upload_part_calls
+            .push((part_number, offset, bytes.len()));
+        if state.fail_part_once && !state.part_failed && part_number == 2 {
+            state.part_failed = true;
+            return Err(CommunityError::Unavailable("offline".to_owned()));
+        }
+        Ok(ClipPart {
+            part_number,
+            etag: format!("etag-{part_number}"),
+        })
+    }
+
+    fn complete_clip(
+        &self,
+        _server_id: &str,
+        _upload_id: &str,
+        _parts: &[ClipPart],
+        bytes: u64,
+    ) -> Result<u64, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.complete_calls.push(bytes);
+        Ok(bytes)
+    }
+
+    fn download_clip(
+        &self,
+        server_id: &str,
+        _offset: u64,
+        sink: &mut dyn ClipSink,
+        on_progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<ClipDownload, CommunityError> {
+        let gate = {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(format!("download:{server_id}"));
+            state.download_calls.push(server_id.to_owned());
+            if let Some(error) = state.download_fail_once.take() {
+                return Err(error);
+            }
+            state.download_gate.clone()
+        };
+        if let Some((lock, condvar)) = gate {
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = condvar.wait(released).unwrap();
+            }
+        }
+        let bytes = self.state.lock().unwrap().download_bytes.clone();
+        sink.write(&bytes).map_err(CommunityError::Failed)?;
+        on_progress(bytes.len() as u64, bytes.len() as u64);
+        Ok(ClipDownload {
+            written: bytes.len() as u64,
+            total_bytes: Some(bytes.len() as u64),
+            resumed: false,
+        })
+    }
+
+    fn unpublish(&self, server_id: &str) -> Result<(), CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.unpublish_calls.push(server_id.to_owned());
+        state.calls.push(format!("unpublish:{server_id}"));
+        if let Some(error) = state.unpublish_fail_once.take() {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+fn with_community_app(
+    paths: AppPaths,
+    secrets: Arc<dyn SecretStore>,
+    api: Arc<FakeApi>,
+    analytics: Arc<RecordingAnalytics>,
+    test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+) {
+    let mut app = TestAppContext::single();
+    app.update(bind_keys);
+    let (entity, cx) = app.add_window_view(|window, cx| {
+        AppState::new_with_community(
+            paths,
+            secrets,
+            Arc::new(UreqTransport::new()),
+            api,
+            analytics,
+            window,
+            cx,
+        )
+    });
+    test(entity, cx);
+}
+
+fn drive(entity: &Entity<AppState>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        entity.update(cx, |app, cx| app.drive_tasks(window, cx));
+    });
+}
+
+fn store_token(secrets: &MemorySecretStore) {
+    secrets
+        .set(ACCOUNT_SESSION_TOKEN, "token_test_value")
+        .unwrap();
+}
+
+fn set_field(
+    entity: &Entity<AppState>,
+    cx: &mut VisualTestContext,
+    field: fn(&mut AppState) -> &mut Entity<TextField>,
+    value: &str,
+) {
+    cx.update(|window, cx| {
+        entity.update(cx, |app, cx| {
+            field(app).update(cx, |field, cx| field.set_text(value, window, cx));
+        });
+    });
+}
+
+fn sign_in_via_code(
+    entity: &Entity<AppState>,
+    cx: &mut VisualTestContext,
+    email: &str,
+    code: &str,
+) {
+    set_field(entity, cx, |app| &mut app.community_email_field, email);
+    cx.update(|_window, cx| {
+        entity.update(cx, |app, cx| app.submit_community_email(cx));
+    });
+    drive(entity, cx);
+    set_field(entity, cx, |app| &mut app.community_code_field, code);
+    cx.update(|window, cx| {
+        entity.update(cx, |app, cx| app.submit_community_code(window, cx));
+    });
+    drive(entity, cx);
+}
+
+fn fixture_clip() -> Vec<u8> {
+    fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../lapcraft-media/tests/fixtures/color_bars_320x180_30fps.mp4"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn signed_out_community_makes_no_requests_until_sign_in() {
+    let paths = temp_paths("community-signed-out");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let secrets = Arc::new(MemorySecretStore::new());
+    let config_path = paths.config_dir.join("settings.json");
+    with_community_app(
+        paths,
+        secrets.clone(),
+        api.clone(),
+        analytics.clone(),
+        |entity, cx| {
+            cx.simulate_keystrokes("secondary-2");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Community);
+                assert!(!app.community_signed_in());
+            });
+            assert!(api.calls().is_empty());
+            assert!(analytics.events().is_empty());
+
+            sign_in_via_code(&entity, cx, "driver@example.com", "123456");
+            entity.read_with(cx, |app, _| {
+                assert!(app.community_signed_in());
+                assert_eq!(app.settings.account_email, "driver@example.com");
+                assert_eq!(
+                    app.community
+                        .account_profile
+                        .as_ref()
+                        .unwrap()
+                        .psn
+                        .as_deref(),
+                    Some("owner_psn")
+                );
+                assert_eq!(app.profile_book.owner_psn.as_deref(), Some("owner_psn"));
+                assert_eq!(app.community.browse_laps.len(), 0);
+            });
+            assert_eq!(
+                secrets.get(ACCOUNT_SESSION_TOKEN).unwrap().as_deref(),
+                Some("token_test_value")
+            );
+            let saved = fs::read_to_string(&config_path).unwrap();
+            assert!(!saved.contains("token_test_value"));
+            assert!(!saved.contains("account-session-token"));
+            assert!(analytics.events().is_empty());
+            assert!(
+                api.calls()
+                    .iter()
+                    .any(|call| call == "request_code:driver@example.com")
+            );
+            assert!(
+                api.calls()
+                    .iter()
+                    .any(|call| call == "sign_in:driver@example.com:123456")
+            );
+            assert!(api.calls().iter().any(|call| call == "me"));
+            entity.update(cx, |app, cx| app.sign_out_community(cx));
+            entity.read_with(cx, |app, _| {
+                assert!(!app.community_signed_in());
+                assert!(app.settings.account_email.is_empty());
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while api.sign_out_calls() == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(api.sign_out_calls(), 1);
+            assert_eq!(secrets.get(ACCOUNT_SESSION_TOKEN).unwrap().as_deref(), None);
+        },
+    );
+}
+
+#[test]
+fn secure_storage_failure_keeps_session_in_memory_with_notice() {
+    let paths = temp_paths("community-memory-session");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let secrets = Arc::new(MemorySecretStore::failing());
+    let config_path = paths.config_dir.join("settings.json");
+    with_community_app(paths, secrets, api, analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        sign_in_via_code(&entity, cx, "driver@example.com", "123456");
+        entity.read_with(cx, |app, _| {
+            assert!(app.community_signed_in());
+            assert!(!app.community_session.status().remembered);
+            assert_eq!(
+                app.community_session.status().notice(),
+                Some(lapcraft_app::SESSION_NOT_REMEMBERED_NOTICE)
+            );
+            assert!(
+                app.notice_text()
+                    .unwrap_or_default()
+                    .contains("cannot be remembered")
+            );
+        });
+        let saved = fs::read_to_string(&config_path).unwrap();
+        assert!(!saved.contains("token_test_value"));
+    });
+}
+
+#[test]
+fn browse_searches_filters_sorts_paginates_and_retries() {
+    let paths = temp_paths("community-browse");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    api.set_browse([
+        Ok(BoardPage {
+            laps: vec![
+                board_lap("lap-1", "Suzuka Circuit", 90_000),
+                board_lap("lap-2", "Monza", 91_000),
+            ],
+            next: Some("cursor-2".to_owned()),
+        }),
+        Ok(BoardPage {
+            laps: vec![board_lap("lap-3", "Spa", 92_000)],
+            next: None,
+        }),
+        Ok(BoardPage {
+            laps: vec![board_lap("lap-4", "Suzuka Circuit", 89_000)],
+            next: None,
+        }),
+        Err(CommunityError::Unavailable("offline".to_owned())),
+        Ok(BoardPage {
+            laps: vec![board_lap("lap-5", "Suzuka Circuit", 88_000)],
+            next: None,
+        }),
+    ]);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.browse_laps.len(), 2);
+            assert_eq!(app.community.browse_next.as_deref(), Some("cursor-2"));
+        });
+        let first = api.browse_queries().remove(0);
+        assert_eq!(first.q, "");
+        assert_eq!(first.kind, None);
+        assert_eq!(first.sort, BoardSort::Fastest);
+
+        cx.simulate_keystrokes("down");
+        entity.read_with(cx, |app, _| assert_eq!(app.community.browse_selected, 1));
+
+        entity.update(cx, |app, cx| app.load_more_community(cx));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.browse_laps.len(), 3);
+            assert_eq!(app.community.browse_next, None);
+        });
+        let more = api.browse_queries().last().cloned().unwrap();
+        assert_eq!(more.cursor.as_deref(), Some("cursor-2"));
+
+        cx.simulate_keystrokes("secondary-shift-k");
+        drive(&entity, cx);
+        assert_eq!(api.browse_queries().last().unwrap().sort, BoardSort::Newest);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.browse_sort, BoardSort::Newest)
+        });
+
+        set_field(&entity, cx, |app| &mut app.community_search_field, "suzuka");
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.start_community_browse(true, cx));
+            let _ = window;
+        });
+        drive(&entity, cx);
+        assert_eq!(api.browse_queries().last().unwrap().q, "suzuka");
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.browse_error.as_deref(), Some("offline"));
+            assert_eq!(app.community.browse_laps.len(), 1);
+        });
+
+        cx.simulate_keystrokes("secondary-shift-r");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.browse_error, None);
+            assert_eq!(app.community.browse_laps.len(), 1);
+        });
+        cx.simulate_keystrokes("secondary-shift-f");
+        drive(&entity, cx);
+        assert_eq!(
+            api.browse_queries().last().unwrap().kind,
+            Some(EventKind::Daily)
+        );
+    });
+}
+
+#[test]
+fn fetch_adds_read_only_lap_with_locked_replay_and_local_remove_keeps_server() {
+    let paths = temp_paths("community-fetch");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    api.set_fetched(FetchedLap {
+        id: "lap-fetched-1".to_owned(),
+        record: fetched_record("lap-fetched-1"),
+        telemetry: encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+    });
+    api.set_download_bytes(fixture_clip());
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_fetch_board_lap(
+                    board_lap("lap-fetched-1", "Suzuka Circuit", 95_842),
+                    window,
+                    cx,
+                );
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::FetchLap));
+        });
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert!(app.store.has_lap("lap-fetched-1"));
+            let record = app.store.load("lap-fetched-1").unwrap();
+            assert_eq!(record.origin, LapOrigin::Fetched);
+            let player = app.player.as_ref().expect("fetched lap opens");
+            assert_eq!(player.lap_id, "lap-fetched-1");
+            assert!(!player.has_replay);
+            assert!(
+                app.fetch_replay_lock_text("lap-fetched-1")
+                    .contains("Download")
+            );
+            assert!(
+                app.library
+                    .iter()
+                    .any(|summary| summary.lap_id == "lap-fetched-1"
+                        && summary.origin == LapOrigin::Fetched)
+            );
+        });
+        cx.simulate_keystrokes("e");
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert!(app.notice_text().unwrap_or_default().contains("read-only"));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_remove_fetched_lap("lap-fetched-1", window, cx);
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::ConfirmRemoveFetched));
+        });
+        cx.simulate_keystrokes("enter");
+        entity.read_with(cx, |app, _| {
+            assert!(!app.store.has_lap("lap-fetched-1"));
+        });
+        assert!(api.unpublish_calls().is_empty());
+        assert!(api.download_calls().is_empty());
+    });
+}
+
+#[test]
+fn fetched_replay_download_failure_then_retry_and_cancel() {
+    let paths = temp_paths("community-download");
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .write_fetched(
+            "lap-fetched-1",
+            &fetched_record("lap-fetched-1"),
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    api.set_download_bytes(fixture_clip());
+    api.set_download_fail_once(Some(CommunityError::Unavailable("offline".to_owned())));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(
+        paths.clone(),
+        secrets,
+        api.clone(),
+        analytics,
+        |entity, cx| {
+            entity.update(cx, |app, cx| app.open_lap("lap-fetched-1", cx));
+            entity.update(cx, |app, cx| app.start_download_replay("lap-fetched-1", cx));
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.store.has_lap("lap-fetched-1"));
+                assert!(!app.store.summary("lap-fetched-1").unwrap().has_replay);
+                let job = app.fetched_replay_job("lap-fetched-1").unwrap();
+                assert!(!job.running);
+                assert!(job.error.is_some());
+                assert!(app.player.as_ref().unwrap().replay.is_none());
+            });
+            entity.update(cx, |app, cx| app.start_download_replay("lap-fetched-1", cx));
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.store.summary("lap-fetched-1").unwrap().has_replay);
+                assert!(app.player.as_ref().unwrap().has_replay);
+                let job = app.fetched_replay_job("lap-fetched-1").unwrap();
+                assert!(!job.running);
+                assert_eq!(job.error, None);
+            });
+            assert_eq!(api.download_calls().len(), 2);
+            assert!(
+                paths
+                    .data_dir
+                    .join("laps/lap-fetched-1/replay.mp4")
+                    .is_file()
+            );
+        },
+    );
+
+    let paths = temp_paths("community-download-cancel");
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .write_fetched(
+            "lap-fetched-2",
+            &fetched_record("lap-fetched-2"),
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    api.set_download_bytes(fixture_clip());
+    let lock = Arc::new(Mutex::new(false));
+    let condvar = Arc::new(std::sync::Condvar::new());
+    api.set_download_gate(Some((lock.clone(), condvar.clone())));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(
+        paths.clone(),
+        secrets,
+        api.clone(),
+        analytics,
+        |entity, cx| {
+            entity.update(cx, |app, cx| app.open_lap("lap-fetched-2", cx));
+            entity.update(cx, |app, cx| app.start_download_replay("lap-fetched-2", cx));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while api.download_calls().is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            entity.update(cx, |app, cx| app.cancel_download_replay(cx));
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.store.has_lap("lap-fetched-2"));
+                assert!(!app.store.summary("lap-fetched-2").unwrap().has_replay);
+                let job = app.fetched_replay_job("lap-fetched-2").unwrap();
+                assert!(job.cancelled);
+                assert!(!job.running);
+            });
+        },
+    );
+}
+
+#[test]
+fn publish_two_step_gates_retry_upload_progress_and_published_without_clip() {
+    let paths = temp_paths("community-publish");
+    save_lap(
+        &paths,
+        "lap-1",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("driver_one"),
+    );
+    let lap_dir = paths.data_dir.join("laps/lap-1");
+    fs::write(lap_dir.join("replay.mp4"), b"clip-bytes!!").unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_publish_fail_once(Some(CommunityError::Unavailable("offline".to_owned())));
+    api.set_fail_part_once(true);
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.request_publish_lap("lap-1", window, cx));
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::PublishLap));
+            assert_eq!(
+                app.community.publish.as_ref().unwrap().step,
+                community_ui::PublishStep::Metadata
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.community.publish.as_ref().unwrap().step,
+                community_ui::PublishStep::Telemetry
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::PublishLap));
+            let flow = app.community.publish.as_ref().unwrap();
+            assert!(!flow.busy);
+            assert!(flow.error.as_ref().unwrap().contains("offline"));
+            let record = app.store.load("lap-1").unwrap();
+            assert!(record.published.is_none());
+        });
+        let drafts: Vec<String> = api
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("draft:"))
+            .collect();
+        assert_eq!(drafts.len(), 1);
+        let key = drafts[0].strip_prefix("draft:").unwrap().to_owned();
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            let record = app.store.load("lap-1").unwrap();
+            assert_eq!(record.published.as_ref().unwrap().id, "lap-server-1234");
+            assert!(app.community.without_clip.contains("lap-1"));
+            let job = app.community.upload.as_ref().unwrap();
+            assert!(!job.running);
+            assert!(job.error.is_some());
+            assert!(job.state.is_some());
+        });
+        let drafts: Vec<String> = api
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("draft:"))
+            .collect();
+        assert_eq!(drafts.len(), 2);
+        assert_eq!(drafts[0], format!("draft:{key}"));
+        assert_eq!(drafts[1], format!("draft:{key}"));
+        assert_eq!(api.upload_part_calls().len(), 2);
+        assert_eq!(api.upload_part_calls()[1].0, 2);
+
+        entity.update(cx, |app, cx| {
+            app.start_upload_replay("lap-1", None, cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(!app.community.without_clip.contains("lap-1"));
+            let job = app.community.upload.as_ref().unwrap();
+            assert!(job.uploaded);
+            assert_eq!(job.error, None);
+        });
+        let parts = api.upload_part_calls();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0].0, 1);
+        assert_eq!(parts[1].0, 2);
+        assert_eq!(parts[2].0, 2);
+        assert_eq!(parts[2].1, 4);
+        assert_eq!(parts[3].0, 3);
+        assert_eq!(api.complete_calls(), vec![12]);
+    });
+
+    let paths = temp_paths("community-publish-noclip");
+    save_lap(
+        &paths,
+        "lap-2",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("driver_one"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.request_publish_lap("lap-2", window, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(app.store.load("lap-2").unwrap().published.is_some());
+            assert!(app.community.without_clip.contains("lap-2"));
+            assert!(app.community.upload.is_none());
+        });
+        assert!(
+            !api.calls()
+                .iter()
+                .any(|call| call.starts_with("begin_clip"))
+        );
+    });
+
+    let paths = temp_paths("community-publish-gates");
+    save_lap(
+        &paths,
+        "lap-no-track",
+        "Suzuka Circuit",
+        "",
+        Some("driver_one"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .write_fetched(
+            "lap-fetched-gate",
+            &fetched_record("lap-fetched-gate"),
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-no-track", window, cx)
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        entity.read_with(cx, |app, _| {
+            let flow = app.community.publish.as_ref().unwrap();
+            assert_eq!(flow.step, community_ui::PublishStep::Metadata);
+            assert!(flow.error.as_ref().unwrap().contains("track"));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-fetched-gate", window, cx)
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert!(app.notice_text().unwrap_or_default().contains("read-only"));
+        });
+        assert!(api.calls().is_empty());
+    });
+}
+
+#[test]
+fn unpublish_confirms_server_deletion_and_keeps_local_lap() {
+    let paths = temp_paths("community-unpublish");
+    save_lap(
+        &paths,
+        "lap-own",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-own",
+            Some(PublishedRef {
+                id: "lap-server-one".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_unpublish_fail_once(Some(CommunityError::Unavailable("offline".to_owned())));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_unpublish_lap("lap-own".to_owned(), window, cx)
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::ConfirmUnpublish));
+        });
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::ConfirmUnpublish));
+            assert!(app.community.unpublish_error.is_some());
+            assert!(app.store.load("lap-own").unwrap().published.is_some());
+        });
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert!(app.store.load("lap-own").unwrap().published.is_none());
+            assert!(app.store.has_lap("lap-own"));
+            assert!(app.store.is_published_id_retired("lap-server-one"));
+        });
+        assert_eq!(
+            api.unpublish_calls(),
+            vec!["lap-server-one".to_owned(), "lap-server-one".to_owned()]
+        );
+    });
+}
+
+#[test]
+fn expired_suspended_and_unavailable_errors_keep_local_laps() {
+    let paths = temp_paths("community-errors-expired");
+    save_lap(
+        &paths,
+        "lap-local",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_browse([Err(CommunityError::Unauthorized)]);
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(!app.community_signed_in());
+            assert!(app.settings.account_email.is_empty());
+            assert!(app.store.has_lap("lap-local"));
+            assert!(app.notice_text().unwrap_or_default().contains("Sign in"));
+        });
+    });
+
+    let paths = temp_paths("community-errors-suspended");
+    save_lap(
+        &paths,
+        "lap-local",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_me_fail(Some(CommunityError::AccountSuspended));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(app.notice_text().unwrap_or_default().contains("suspended"));
+            assert!(app.store.has_lap("lap-local"));
+        });
+    });
+
+    let paths = temp_paths("community-errors-unavailable");
+    save_lap(
+        &paths,
+        "lap-local",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_browse([Err(CommunityError::Unavailable("offline".to_owned()))]);
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(app.community_signed_in());
+            assert_eq!(app.community.browse_error.as_deref(), Some("offline"));
+            assert!(app.store.has_lap("lap-local"));
+        });
+    });
+}
+
+#[test]
+fn settings_sync_excludes_local_keys_and_analytics_requires_consent() {
+    let paths = temp_paths("community-settings");
+    save_lap(
+        &paths,
+        "lap-local",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_remote_settings(BTreeMap::from([
+        ("imperial_units".to_owned(), "true".to_owned()),
+        ("telemetry_hud".to_owned(), "false".to_owned()),
+        ("account_email".to_owned(), "evil@example.com".to_owned()),
+        ("ps5_ip".to_owned(), "10.0.0.1".to_owned()),
+        ("analytics_enabled".to_owned(), "true".to_owned()),
+        ("gridstats_api_key".to_owned(), "secret".to_owned()),
+        ("auto_publish".to_owned(), "true".to_owned()),
+    ]));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let config_path = paths.config_dir.join("settings.json");
+    with_community_app(
+        paths,
+        secrets.clone(),
+        api.clone(),
+        analytics.clone(),
+        |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.settings.imperial_units);
+                assert!(!app.settings.telemetry_hud);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(!app.settings.analytics_enabled);
+                assert!(!app.settings.auto_publish);
+                assert_eq!(app.settings.account_email, "driver@example.com");
+            });
+            let saved = fs::read_to_string(&config_path).unwrap();
+            assert!(!saved.contains("token_test_value"));
+            assert!(api.settings_gets() >= 1);
+
+            entity.update(cx, |app, cx| app.toggle_units(cx));
+            cx.simulate_keystrokes("secondary-shift-n");
+            drive(&entity, cx);
+            let puts = api.settings_puts();
+            assert!(!puts.is_empty());
+            let last = puts.last().unwrap();
+            assert!(last.contains_key("imperial_units"));
+            assert!(!last.contains_key("account_email"));
+            assert!(!last.contains_key("ps5_ip"));
+            assert!(!last.contains_key("analytics_enabled"));
+            assert!(!last.contains_key("gridstats_api_key"));
+            assert!(!last.contains_key("auto_publish"));
+            let allowed = lapcraft_app::sync_allowlist();
+            assert!(last.keys().all(|key| allowed.contains(key.as_str())));
+
+            entity.update(cx, |app, cx| app.toggle_settings_sync(cx));
+            entity.read_with(cx, |app, _| assert!(!app.settings.sync_settings));
+            let puts_before = api.settings_puts().len();
+            entity.update(cx, |app, cx| app.toggle_units(cx));
+            entity.update(cx, |app, cx| app.sync_settings_now(cx));
+            drive(&entity, cx);
+            assert_eq!(api.settings_puts().len(), puts_before);
+
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.analytics_enabled);
+            });
+            assert!(analytics.events().is_empty());
+            assert!(analytics.opt_outs() >= 1);
+
+            cx.simulate_keystrokes("secondary-shift-g");
+            entity.read_with(cx, |app, _| assert!(app.settings.analytics_enabled));
+            assert_eq!(analytics.opt_ins(), 1);
+            assert!(analytics.events().is_empty());
+            cx.simulate_keystrokes("secondary-1");
+            entity.read_with(cx, |_app, _| {
+                let events = analytics.events();
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].name, "screen_viewed");
+            });
+            cx.simulate_keystrokes("secondary-4");
+            cx.simulate_keystrokes("secondary-shift-g");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(analytics.events().len(), 2);
+            });
+            cx.simulate_keystrokes("secondary-shift-g");
+            entity.update(cx, |app, cx| {
+                app.settings.developer_tools = true;
+                app.toggle_analytics_internal(cx);
+            });
+            cx.simulate_keystrokes("secondary-1");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.analytics_internal, Some(true));
+                assert_eq!(analytics.events().len(), 2);
+            });
+            entity.update(cx, |app, cx| app.toggle_analytics_internal(cx));
+            cx.simulate_keystrokes("secondary-4");
+            entity.update(cx, |app, cx| app.copy_diagnostics(cx));
+            let clipboard = cx.update(|_, cx| {
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default()
+            });
+            assert!(clipboard.contains("Account: signed in"));
+            assert!(clipboard.contains("Settings sync:"));
+            assert!(clipboard.contains("Usage analytics:"));
+            assert!(clipboard.contains("Analytics internal:"));
+            assert!(!clipboard.contains("token_test_value"));
+        },
+    );
+}
+
+#[test]
+fn community_links_open_in_browser_without_anonymous_fetch() {
+    let paths = temp_paths("community-links");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        let url = "https://lapcraft.jlai.ca/l/lap-1234abcd-0000";
+        entity.update(cx, |app, cx| {
+            assert!(app.open_community_link(url, cx));
+        });
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+        assert!(api.calls().is_empty());
+        entity.update(cx, |app, cx| {
+            assert!(!app.open_community_link("https://example.com/l/lap-1234abcd-0000", cx));
+        });
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+        entity.read_with(cx, |app, _| {
+            assert!(
+                app.notice_text()
+                    .unwrap_or_default()
+                    .contains("not a supported")
+            );
+        });
+        entity.update(cx, |app, cx| {
+            assert!(!app.open_community_link("https://lapcraft.jlai.ca/other/lap-1234", cx));
+        });
+        assert!(api.calls().is_empty());
+    });
+}
+
+#[test]
+fn community_keyboard_shortcuts_and_palette_commands_work_with_field_isolation() {
+    let paths = temp_paths("community-keyboard");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api, analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        let search_focus = entity.read_with(cx, |app, cx| {
+            app.community_search_field.read(cx).focus_handle()
+        });
+        cx.update(|window, cx| window.focus(&search_focus, cx));
+        cx.simulate_keystrokes("y");
+        entity.read_with(cx, |app, app_cx| {
+            assert_eq!(app.community.tab, CommunityTab::Browse);
+            assert_eq!(app.community_search_field.read(app_cx).content(), "y");
+        });
+        let root_focus = entity.read_with(cx, |app, _| app.focus_handle.clone());
+        cx.update(|window, cx| window.focus(&root_focus, cx));
+        cx.simulate_keystrokes("y");
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.tab, CommunityTab::Yours)
+        });
+
+        let labels = filter_palette("");
+        for command in [
+            PaletteCommand::GoCommunity,
+            PaletteCommand::CommunitySignIn,
+            PaletteCommand::CommunitySignOut,
+            PaletteCommand::CommunityToggleTab,
+            PaletteCommand::CycleCommunityKind,
+            PaletteCommand::CycleCommunitySort,
+            PaletteCommand::RetryCommunity,
+            PaletteCommand::LoadMoreCommunity,
+            PaletteCommand::PublishLap,
+            PaletteCommand::UploadReplay,
+            PaletteCommand::UnpublishLap,
+            PaletteCommand::DownloadReplay,
+            PaletteCommand::RemoveFetchedLap,
+            PaletteCommand::ToggleSettingsSync,
+            PaletteCommand::ToggleAnalyticsConsent,
+            PaletteCommand::SyncSettingsNow,
+            PaletteCommand::OpenCommunityLapInBrowser,
+        ] {
+            assert!(
+                labels.contains(&command),
+                "missing palette command: {command:?}"
+            );
+        }
+        cx.simulate_keystrokes("secondary-k");
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.palette_field.update(cx, |field, cx| {
+                    field.set_text("toggle usage analytics", window, cx)
+                });
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        entity.read_with(cx, |app, _| assert!(app.settings.analytics_enabled));
+    });
+}
