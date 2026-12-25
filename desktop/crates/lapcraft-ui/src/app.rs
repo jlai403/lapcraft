@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,13 +20,17 @@ use lapcraft_app::secrets::{GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
     CaptureConfig, CaptureEvent, CaptureHandle, Catalog, GridStatsClient, HttpTransport, LapEvent,
     LapEventType, LapStats, LibrarySort, PlaybackClock, ProfileError, ReencodeEvent,
-    ReencodeHandle, RefreshResult, ReplayHandle, TelemetryUiState, UreqTransport,
-    fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
-    refresh_events, refresh_profiles, sort_summaries, speed_unit, speed_value, stale_driver_psns,
-    start_capture, start_reencode, stats_at,
+    ReencodeHandle, RefreshResult, ReplayHandle, TelemetryUiState, UreqTransport, auto_tag_lap,
+    event_suggestions, fastest_per_track, format_lap_time, interpolate_sample, lap_events,
+    lap_stats_line, merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags,
+    sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode,
+    stats_at,
 };
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
+use lapcraft_domain::events::{
+    CachedEvent, EventGroupLap, EventStatus, event_groups, event_range_label,
+};
 use lapcraft_domain::profile::{
     DriverProfile, RATING_MAX_AGE_MS, needs_refresh, rating_with_age_label,
 };
@@ -93,6 +97,8 @@ actions!(
         CycleEditTcs,
         CycleEditBrake,
         CycleEditEventKind,
+        CycleEditEventSuggestion,
+        CycleEditDriverSuggestion,
         SaveEdit,
         ExportLibrary,
         ExportCsv,
@@ -221,6 +227,8 @@ enum PaletteCommand {
     ResetMapView,
     CompareLaps,
     EditLap,
+    CycleEditEventSuggestion,
+    CycleEditDriverSuggestion,
     ExportLibrary,
     ExportCsv,
     ToggleDeveloperTools,
@@ -273,7 +281,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 78] = [
+    const ALL: [Self; 80] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -303,6 +311,8 @@ impl PaletteCommand {
         Self::ResetMapView,
         Self::CompareLaps,
         Self::EditLap,
+        Self::CycleEditEventSuggestion,
+        Self::CycleEditDriverSuggestion,
         Self::ExportLibrary,
         Self::ExportCsv,
         Self::ToggleDeveloperTools,
@@ -385,6 +395,8 @@ impl PaletteCommand {
             Self::ResetMapView => "Reset map view",
             Self::CompareLaps => "Compare laps",
             Self::EditLap => "Edit selected lap",
+            Self::CycleEditEventSuggestion => "Cycle event suggestion",
+            Self::CycleEditDriverSuggestion => "Cycle driver suggestion",
             Self::ExportLibrary => "Export library archive",
             Self::ExportCsv => "Export lap telemetry as CSV",
             Self::ToggleDeveloperTools => "Toggle developer tools",
@@ -461,6 +473,15 @@ struct GhostLap {
     track: Vec<(f32, f32)>,
 }
 
+struct LibraryGroup {
+    key: String,
+    label: String,
+    event: Option<EventTag>,
+    status: Option<EventStatus>,
+    laps: Vec<LapSummary>,
+    best_lap_ms: i32,
+}
+
 struct PlayerState {
     lap_id: String,
     record: LapRecord,
@@ -489,7 +510,7 @@ struct PlayerState {
 impl PlayerState {
     #[cfg(test)]
     fn load(lap_id: &str, record: LapRecord, raw_samples: Vec<Sample>, has_replay: bool) -> Self {
-        Self::load_with_replay(lap_id, record, raw_samples, has_replay, None)
+        Self::load_with_replay(lap_id, record, raw_samples, has_replay, None, 1.0)
     }
 
     fn load_with_replay(
@@ -498,8 +519,17 @@ impl PlayerState {
         raw_samples: Vec<Sample>,
         has_replay: bool,
         replay_path: Option<PathBuf>,
+        speed: f32,
     ) -> Self {
-        Self::load_internal(lap_id, record, raw_samples, has_replay, replay_path, true)
+        Self::load_internal(
+            lap_id,
+            record,
+            raw_samples,
+            has_replay,
+            replay_path,
+            true,
+            speed,
+        )
     }
 
     fn load_compare(
@@ -508,9 +538,17 @@ impl PlayerState {
         raw_samples: Vec<Sample>,
         has_replay: bool,
         replay_path: Option<PathBuf>,
+        speed: f32,
     ) -> Self {
-        let mut player =
-            Self::load_internal(lap_id, record, raw_samples, has_replay, replay_path, false);
+        let mut player = Self::load_internal(
+            lap_id,
+            record,
+            raw_samples,
+            has_replay,
+            replay_path,
+            false,
+            speed,
+        );
         player.pause();
         player
     }
@@ -522,6 +560,7 @@ impl PlayerState {
         has_replay: bool,
         replay_path: Option<PathBuf>,
         audio: bool,
+        speed: f32,
     ) -> Self {
         let mut start = record.start_tick_nanos;
         let mut end = record.end_tick_nanos;
@@ -559,7 +598,8 @@ impl PlayerState {
         let mut replay_error = None;
         let replay = if has_replay {
             match replay_path.as_deref() {
-                Some(path) => match open_player_replay(path, &lap_clock, duration_ms, audio) {
+                Some(path) => match open_player_replay(path, &lap_clock, duration_ms, audio, speed)
+                {
                     Ok(engine) => Some(engine),
                     Err(error) => {
                         replay_error = Some(format!("Replay could not be opened: {error}"));
@@ -574,13 +614,15 @@ impl PlayerState {
         } else {
             None
         };
+        let mut clock = PlaybackClock::new(duration_ms.max(1));
+        clock.speed = speed;
         Self {
             lap_id: lap_id.to_owned(),
             record,
             samples,
             start_nanos: start,
             duration_ms: duration_ms.max(1),
-            clock: PlaybackClock::new(duration_ms.max(1)),
+            clock,
             stats,
             visuals,
             events,
@@ -686,7 +728,13 @@ impl PlayerState {
             self.replay_error = Some("Replay clip is not available".to_owned());
             return;
         };
-        match open_player_replay(path, &self.lap_clock, self.duration_ms, true) {
+        match open_player_replay(
+            path,
+            &self.lap_clock,
+            self.duration_ms,
+            true,
+            self.clock.speed,
+        ) {
             Ok(engine) => self.replay = Some(engine),
             Err(error) => {
                 self.replay_error = Some(format!("Replay could not be opened: {error}"));
@@ -730,6 +778,7 @@ impl PlayerState {
         )
     }
 
+    #[cfg(test)]
     fn cursor_fraction(&self) -> f32 {
         (self.telemetry_ms() as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
     }
@@ -858,6 +907,7 @@ fn open_player_replay(
     lap_clock: &LapClock,
     duration_ms: i32,
     audio: bool,
+    speed: f32,
 ) -> Result<PlaybackEngine, lapcraft_playback::PlaybackError> {
     let start = lap_clock.start_frame_ms.max(0) as u64;
     let end = start.saturating_add(duration_ms.max(1) as u64);
@@ -867,7 +917,7 @@ fn open_player_replay(
             start: Duration::from_millis(start),
             end: Some(Duration::from_millis(end)),
             audio,
-            speed: 1.0,
+            speed,
             looping: false,
         },
     )
@@ -1132,6 +1182,10 @@ struct AppState {
     edit_brake_balance: Option<i32>,
     edit_event_kind: EventKind,
     edit_original_event: Option<EventTag>,
+    edit_event_suggestions: Vec<CachedEvent>,
+    edit_event_suggestion_index: Option<usize>,
+    edit_driver_suggestions: Vec<String>,
+    edit_driver_suggestion_index: Option<usize>,
     reencode_job: Option<ReencodeHandle>,
     reencode_lap_id: Option<String>,
     reencode_progress: f32,
@@ -1192,6 +1246,8 @@ impl AppState {
         let profile_book = profile_store.load();
         let event_cache_store = EventCacheStore::new(&paths.cache_dir);
         let event_cache = event_cache_store.load();
+        let summaries = store.summaries();
+        let _ = repair_daily_tags(&store, &summaries);
         let library = store.summaries();
         let focus_handle = cx.focus_handle().tab_stop(false);
         let nav_handles = Section::ALL
@@ -1293,6 +1349,10 @@ impl AppState {
             edit_brake_balance: None,
             edit_event_kind: EventKind::Daily,
             edit_original_event: None,
+            edit_event_suggestions: Vec::new(),
+            edit_event_suggestion_index: None,
+            edit_driver_suggestions: Vec::new(),
+            edit_driver_suggestion_index: None,
             reencode_job: None,
             reencode_lap_id: None,
             reencode_progress: 0.0,
@@ -1339,7 +1399,7 @@ impl AppState {
         }
         for event in capture_events {
             changed = true;
-            self.handle_capture_event(event, cx);
+            self.handle_capture_event(event, window, cx);
         }
         if let Some(task) = self.import_task.as_ref() {
             match task.try_recv() {
@@ -1348,19 +1408,29 @@ impl AppState {
                     changed = true;
                     match result {
                         Ok(report) => {
+                            let imported_profiles =
+                                merge_imported_profiles(&mut self.profile_book, &report);
+                            if imported_profiles > 0
+                                && let Err(error) = self.save_profile_book()
+                            {
+                                self.set_notice(error, NoticeKind::Error);
+                            } else {
+                                self.notice = Some(Notice {
+                                    text: format!(
+                                        "Backup imported: {} laps, {} skipped, {} failed",
+                                        report.laps, report.skipped, report.failed
+                                    ),
+                                    kind: if report.failed > 0 {
+                                        NoticeKind::Info
+                                    } else {
+                                        NoticeKind::Success
+                                    },
+                                });
+                            }
                             self.refresh_library();
                             self.backfill_library_metadata();
-                            self.notice = Some(Notice {
-                                text: format!(
-                                    "Backup imported: {} laps, {} skipped, {} failed",
-                                    report.laps, report.skipped, report.failed
-                                ),
-                                kind: if report.failed > 0 {
-                                    NoticeKind::Info
-                                } else {
-                                    NoticeKind::Success
-                                },
-                            });
+                            self.refresh_diagnostics();
+                            cx.notify();
                         }
                         Err(error) => {
                             self.notice = Some(Notice {
@@ -1492,15 +1562,27 @@ impl AppState {
         }
     }
 
-    fn handle_capture_event(&mut self, event: CaptureEvent, cx: &mut Context<Self>) {
+    fn handle_capture_event(
+        &mut self,
+        event: CaptureEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             CaptureEvent::State(state) => self.capture_state = state,
-            CaptureEvent::LapSaved { lap_time_ms, .. } => {
+            CaptureEvent::LapSaved {
+                lap_id,
+                lap_time_ms,
+            } => {
+                self.auto_tag_saved_lap(&lap_id);
                 self.refresh_library();
                 self.notice = Some(Notice {
                     text: format!("Lap saved · {}", format_lap_time(lap_time_ms)),
                     kind: NoticeKind::Success,
                 });
+                if self.settings.open_edit_after_capture {
+                    self.open_edit_lap(&lap_id, window, cx);
+                }
                 self.maybe_start_stale_event_refresh(cx);
             }
             CaptureEvent::Error(error) => {
@@ -1515,8 +1597,32 @@ impl AppState {
         }
     }
 
+    fn auto_tag_saved_lap(&mut self, lap_id: &str) {
+        let Some(record) = self.store.load(lap_id) else {
+            return;
+        };
+        let created_at_ms = parse_rfc3339_ms(&record.captured_at).unwrap_or(0);
+        auto_tag_lap(
+            &self.store,
+            lap_id,
+            record.car_code,
+            &record.track_label,
+            created_at_ms,
+            record.lap_count,
+            record.tyre,
+            &self.catalog,
+            &self.event_cache_store,
+            self.settings.event_tags,
+        );
+    }
+
     fn refresh_library(&mut self) {
-        self.library = self.store.summaries();
+        let summaries = self.store.summaries();
+        if repair_daily_tags(&self.store, &summaries) {
+            self.library = self.store.summaries();
+        } else {
+            self.library = summaries;
+        }
         let count = self.library.len();
         if count == 0 {
             self.library_selected = 0;
@@ -1616,7 +1722,7 @@ impl AppState {
         }
     }
 
-    fn library_rows(&self, cx: &App) -> Vec<LapSummary> {
+    fn library_filtered_summaries(&self, cx: &App) -> Vec<LapSummary> {
         let query = self.search_field.read(cx).content().trim().to_lowercase();
         let filtered: Vec<LapSummary> = self
             .library
@@ -1643,7 +1749,7 @@ impl AppState {
             .cloned()
             .collect();
         let sorted = sort_summaries(&filtered, self.sort);
-        let sorted = if self.compare_mode
+        if self.compare_mode
             && let Some(primary) = self
                 .compare_primary_id
                 .as_ref()
@@ -1657,26 +1763,86 @@ impl AppState {
                 .collect()
         } else {
             sorted
-        };
-        if self.sort == LibrarySort::Track {
-            return sorted;
         }
-        let mut order: Vec<String> = Vec::new();
-        for summary in &sorted {
-            let key = summary.track_key();
-            if !order.contains(&key) {
-                order.push(key);
-            }
-        }
-        let mut grouped = Vec::with_capacity(sorted.len());
-        for key in &order {
-            for summary in &sorted {
-                if &summary.track_key() == key {
-                    grouped.push(summary.clone());
+    }
+
+    fn library_groups(&self, cx: &App) -> Vec<LibraryGroup> {
+        let sorted = self.library_filtered_summaries(cx);
+        match self.settings.library_grouping {
+            LibraryGrouping::Event => {
+                if sorted.is_empty() {
+                    return Vec::new();
                 }
+                let summaries: HashMap<String, LapSummary> = sorted
+                    .iter()
+                    .map(|summary| (summary.lap_id.clone(), summary.clone()))
+                    .collect();
+                let group_laps: Vec<EventGroupLap> = sorted
+                    .iter()
+                    .map(|summary| EventGroupLap {
+                        lap_id: summary.lap_id.clone(),
+                        event: summary.event.clone(),
+                        lap_time_ms: summary.lap_time_ms,
+                        captured_at_ms: parse_rfc3339_ms(&summary.created_at).unwrap_or(0),
+                    })
+                    .collect();
+                event_groups(&group_laps, &self.event_cache.events, current_time_ms())
+                    .into_iter()
+                    .map(|group| {
+                        let laps: Vec<LapSummary> = group
+                            .laps
+                            .iter()
+                            .filter_map(|lap| summaries.get(&lap.lap_id).cloned())
+                            .collect();
+                        let label = group
+                            .tag
+                            .as_ref()
+                            .map_or_else(|| "No event".to_owned(), |tag| tag.label.clone());
+                        LibraryGroup {
+                            key: group.key,
+                            label,
+                            event: group.tag,
+                            status: Some(group.status),
+                            laps,
+                            best_lap_ms: group.best_lap_ms,
+                        }
+                    })
+                    .collect()
+            }
+            LibraryGrouping::Track => {
+                let mut groups: Vec<LibraryGroup> = Vec::new();
+                for summary in sorted {
+                    let key = summary.track_key();
+                    let label = if summary.track_label.trim().is_empty() {
+                        "Unknown track".to_owned()
+                    } else {
+                        summary.track_label.clone()
+                    };
+                    if let Some(group) = groups.iter_mut().find(|group| group.key == key) {
+                        group.best_lap_ms = group.best_lap_ms.min(summary.lap_time_ms);
+                        group.laps.push(summary);
+                    } else {
+                        let best_lap_ms = summary.lap_time_ms;
+                        groups.push(LibraryGroup {
+                            key,
+                            label,
+                            event: None,
+                            status: None,
+                            laps: vec![summary],
+                            best_lap_ms,
+                        });
+                    }
+                }
+                groups
             }
         }
-        grouped
+    }
+
+    fn library_rows(&self, cx: &App) -> Vec<LapSummary> {
+        self.library_groups(cx)
+            .into_iter()
+            .flat_map(|group| group.laps)
+            .collect()
     }
 
     fn move_library_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1777,9 +1943,23 @@ impl AppState {
             })
             .flatten();
         Some(if audio {
-            PlayerState::load_with_replay(lap_id, record, samples, has_replay, replay_path)
+            PlayerState::load_with_replay(
+                lap_id,
+                record,
+                samples,
+                has_replay,
+                replay_path,
+                self.settings.default_playback_speed,
+            )
         } else {
-            PlayerState::load_compare(lap_id, record, samples, has_replay, replay_path)
+            PlayerState::load_compare(
+                lap_id,
+                record,
+                samples,
+                has_replay,
+                replay_path,
+                self.settings.default_playback_speed,
+            )
         })
     }
 
@@ -1995,6 +2175,28 @@ impl AppState {
             .as_ref()
             .map_or(EventKind::Daily, |event| event.kind);
         self.edit_original_event = record.event.clone();
+        let created_at_ms = parse_rfc3339_ms(&record.captured_at).unwrap_or(0);
+        self.edit_event_suggestions = event_suggestions(
+            &self.store,
+            record.car_code,
+            &record.track_label,
+            created_at_ms,
+            record.lap_count,
+            record.tyre,
+            &self.catalog,
+            &self.event_cache_store,
+        )
+        .into_iter()
+        .map(|suggestion| suggestion.event)
+        .collect();
+        self.edit_event_suggestion_index = None;
+        self.edit_driver_suggestions = self
+            .profile_book
+            .profiles_sorted()
+            .into_iter()
+            .map(|profile| profile.psn_id)
+            .collect();
+        self.edit_driver_suggestion_index = None;
         self.reencode_progress = 0.0;
         self.reencode_result = None;
         self.reencode_message = None;
@@ -2043,8 +2245,16 @@ impl AppState {
         let event_label = self.edit_event_field.read(cx).content().trim().to_owned();
         let kind = self.edit_event_kind;
         let original = self.edit_original_event.clone();
+        let selected = self
+            .edit_event_suggestion_index
+            .and_then(|index| self.edit_event_suggestions.get(index))
+            .cloned();
         let event = if event_label.is_empty() {
             None
+        } else if let Some(cached) =
+            selected.filter(|cached| cached.label == event_label && cached.kind == kind)
+        {
+            Some(cached.to_tag(false))
         } else if original
             .as_ref()
             .is_some_and(|existing| existing.label == event_label && existing.kind == kind)
@@ -2151,6 +2361,38 @@ impl AppState {
             EventKind::TimeTrial => EventKind::Championship,
             EventKind::Championship => EventKind::Daily,
         };
+        cx.notify();
+    }
+
+    fn cycle_edit_event_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_event_suggestions.is_empty() {
+            return;
+        }
+        let next = match self.edit_event_suggestion_index {
+            Some(index) => (index + 1) % self.edit_event_suggestions.len(),
+            None => 0,
+        };
+        let suggestion = self.edit_event_suggestions[next].clone();
+        self.edit_event_suggestion_index = Some(next);
+        self.edit_event_kind = suggestion.kind;
+        self.edit_event_field.update(cx, |field, cx| {
+            field.set_text(&suggestion.label, window, cx)
+        });
+        cx.notify();
+    }
+
+    fn cycle_edit_driver_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_driver_suggestions.is_empty() {
+            return;
+        }
+        let next = match self.edit_driver_suggestion_index {
+            Some(index) => (index + 1) % self.edit_driver_suggestions.len(),
+            None => 0,
+        };
+        let suggestion = self.edit_driver_suggestions[next].clone();
+        self.edit_driver_suggestion_index = Some(next);
+        self.edit_driver_field
+            .update(cx, |field, cx| field.set_text(&suggestion, window, cx));
         cx.notify();
     }
 
@@ -2292,6 +2534,7 @@ impl AppState {
             return;
         }
         ids.sort();
+        let profile_json = self.profile_book.export_json();
         let receiver = cx.prompt_for_new_path(&self.paths.data_dir, Some("lapcraft-library.zip"));
         let root = self.paths.data_dir.clone();
         let (sender, task) = std::sync::mpsc::channel();
@@ -2307,13 +2550,14 @@ impl AppState {
                         .format(&time::format_description::well_known::Rfc3339)
                         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned());
                     std::thread::spawn(move || {
-                        let result = export_archive(&root, &ids, &exported_at, None)
-                            .map_err(|error| format!("Export failed: {error}"))
-                            .and_then(|(bytes, report)| {
-                                std::fs::write(&path, bytes)
-                                    .map_err(|error| format!("Could not write export: {error}"))
-                                    .map(|_| (report.laps, report.bytes, path))
-                            });
+                        let result =
+                            export_archive(&root, &ids, &exported_at, profile_json.as_deref())
+                                .map_err(|error| format!("Export failed: {error}"))
+                                .and_then(|(bytes, report)| {
+                                    std::fs::write(&path, bytes)
+                                        .map_err(|error| format!("Could not write export: {error}"))
+                                        .map(|_| (report.laps, report.bytes, path))
+                                });
                         let _ = sender.send(result);
                     });
                     None
@@ -2425,7 +2669,25 @@ impl AppState {
         cx.notify();
     }
 
+    fn capture_config(&self) -> Option<CaptureConfig> {
+        let host = self.settings.ps5_ip.parse::<Ipv4Addr>().ok()?;
+        let mut config =
+            CaptureConfig::new(host, self.paths.data_dir.clone(), self.catalog.clone());
+        config.tcs = self.settings.current_tcs;
+        config.brake_balance = self.settings.current_brake_balance;
+        config.driver_psn_id = self.profile_book.owner().map(|profile| profile.psn_id);
+        Some(config)
+    }
+
     fn toggle_connection(&mut self, cx: &mut Context<Self>) {
+        self.toggle_connection_with(start_capture, cx);
+    }
+
+    fn toggle_connection_with(
+        &mut self,
+        start: impl FnOnce(CaptureConfig) -> Result<CaptureHandle, String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.capture.is_some() {
             if let Some(handle) = self.capture.take() {
                 handle.stop();
@@ -2435,16 +2697,12 @@ impl AppState {
             cx.notify();
             return;
         }
-        let Some(host) = self.settings.ps5_ip.parse::<Ipv4Addr>().ok() else {
+        let Some(config) = self.capture_config() else {
             self.set_notice("Set the PS5 address in Settings first", NoticeKind::Error);
             cx.notify();
             return;
         };
-        let mut config =
-            CaptureConfig::new(host, self.paths.data_dir.clone(), self.catalog.clone());
-        config.tcs = self.settings.current_tcs;
-        config.brake_balance = self.settings.current_brake_balance;
-        match start_capture(config) {
+        match start(config) {
             Ok(handle) => {
                 self.capture = Some(handle);
                 self.capture_state = TelemetryUiState::default();
@@ -3509,6 +3767,16 @@ impl AppState {
                     cx.notify();
                 }
             }
+            PaletteCommand::CycleEditEventSuggestion => {
+                if self.overlay == Some(Overlay::EditLap) {
+                    self.cycle_edit_event_suggestion(window, cx);
+                }
+            }
+            PaletteCommand::CycleEditDriverSuggestion => {
+                if self.overlay == Some(Overlay::EditLap) {
+                    self.cycle_edit_driver_suggestion(window, cx);
+                }
+            }
             PaletteCommand::ExportLibrary => self.open_export_archive(window, cx),
             PaletteCommand::ExportCsv => {
                 let lap_id = self
@@ -4262,6 +4530,28 @@ impl AppState {
         }
     }
 
+    fn on_cycle_edit_event_suggestion(
+        &mut self,
+        _: &CycleEditEventSuggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::EditLap) {
+            self.cycle_edit_event_suggestion(window, cx);
+        }
+    }
+
+    fn on_cycle_edit_driver_suggestion(
+        &mut self,
+        _: &CycleEditDriverSuggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::EditLap) {
+            self.cycle_edit_driver_suggestion(window, cx);
+        }
+    }
+
     fn on_save_edit(&mut self, _: &SaveEdit, _window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay == Some(Overlay::EditLap) {
             self.commit_edit_lap(cx);
@@ -4800,7 +5090,11 @@ impl AppState {
     }
 
     fn render_library(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let rows = self.library_rows(cx);
+        let library_groups = self.library_groups(cx);
+        let rows: Vec<LapSummary> = library_groups
+            .iter()
+            .flat_map(|group| group.laps.iter().cloned())
+            .collect();
         let count = rows.len();
         let total = self.library.len();
         let selected = self.library_selected.min(count.saturating_sub(1));
@@ -5020,28 +5314,61 @@ impl AppState {
                         ),
                 )
         } else {
-            let groups: Vec<(String, Vec<(usize, LapSummary)>)> = {
-                let mut groups: Vec<(String, Vec<(usize, LapSummary)>)> = Vec::new();
-                let mut last_key: Option<String> = None;
-                for (index, summary) in rows.iter().cloned().enumerate() {
-                    let key = summary.track_key();
-                    if last_key.as_ref() != Some(&key) {
-                        let label = if summary.track_label.trim().is_empty() {
-                            "Unknown track".to_owned()
-                        } else {
-                            summary.track_label.clone()
-                        };
-                        groups.push((label, Vec::new()));
-                        last_key = Some(key);
-                    }
-                    if let Some(group) = groups.last_mut() {
-                        group.1.push((index, summary));
-                    }
-                }
-                groups
-            };
+            let event_grouping = self.settings.library_grouping == LibraryGrouping::Event;
+            let past_lap_count: usize = library_groups
+                .iter()
+                .filter(|group| group.status == Some(EventStatus::Lapsed))
+                .map(|group| group.laps.len())
+                .sum();
+            let past_event_count = library_groups
+                .iter()
+                .filter(|group| group.status == Some(EventStatus::Lapsed))
+                .count();
+            let mut show_past_header = event_grouping && past_lap_count > 0;
+            let mut row_index = 0usize;
             let mut children: Vec<gpui::AnyElement> = Vec::new();
-            for (label, group_rows) in groups {
+            for group in library_groups {
+                if show_past_header && group.status == Some(EventStatus::Lapsed) {
+                    show_past_header = false;
+                    let summary = if past_event_count == 0 {
+                        format!(
+                            "Past events · {} {}",
+                            past_lap_count,
+                            if past_lap_count == 1 { "lap" } else { "laps" }
+                        )
+                    } else {
+                        format!(
+                            "Past events · {} {} · {} {}",
+                            past_lap_count,
+                            if past_lap_count == 1 { "lap" } else { "laps" },
+                            past_event_count,
+                            if past_event_count == 1 {
+                                "event"
+                            } else {
+                                "events"
+                            }
+                        )
+                    };
+                    children.push(
+                        div()
+                            .pt(px(18.))
+                            .pb(px(4.))
+                            .px(px(4.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.))
+                            .text_color(rgb(theme::MUTED))
+                            .child(summary)
+                            .into_any_element(),
+                    );
+                }
+                let group_len = group.laps.len();
+                let group_rows: Vec<(usize, LapSummary)> = group
+                    .laps
+                    .into_iter()
+                    .enumerate()
+                    .map(|(offset, lap)| (row_index + offset, lap))
+                    .collect();
+                row_index += group_len;
                 let fastest_in_group = group_rows
                     .iter()
                     .filter_map(|(_, summary)| {
@@ -5054,6 +5381,11 @@ impl AppState {
                     .iter()
                     .find(|(_, summary)| fastest.contains(&summary.lap_id))
                     .map(|(_, summary)| summary.lap_id.clone());
+                let header_label = if event_grouping {
+                    group.label
+                } else {
+                    group.label.to_uppercase()
+                };
                 let mut header_left = div()
                     .flex()
                     .items_center()
@@ -5070,9 +5402,25 @@ impl AppState {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(12.))
                             .text_color(rgb(theme::MUTED))
-                            .child(label.to_uppercase()),
+                            .child(header_label),
                     );
-                if let Some(time) = fastest_in_group {
+                if event_grouping
+                    && let Some(event) = group.event.as_ref()
+                    && let Some((start_ms, end_ms)) = event.start_ms.zip(event.end_ms)
+                {
+                    header_left = header_left.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child(event_range_label(start_ms, end_ms, local_offset_seconds())),
+                    );
+                }
+                let group_best = if event_grouping {
+                    Some(group.best_lap_ms)
+                } else {
+                    fastest_in_group
+                };
+                if let Some(time) = group_best.filter(|time| *time > 0) {
                     header_left = header_left.child(
                         div()
                             .text_size(px(11.))
@@ -6497,6 +6845,12 @@ fn current_time_ms() -> i64 {
         .map_or(0, |duration| duration.as_millis() as i64)
 }
 
+fn parse_rfc3339_ms(value: &str) -> Option<i64> {
+    let parsed =
+        time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok()?;
+    i64::try_from(parsed.unix_timestamp_nanos() / 1_000_000).ok()
+}
+
 fn speed_label(speed: f32) -> String {
     if (speed.fract()).abs() < 0.01 {
         format!("{}×", speed.round() as i32)
@@ -7074,7 +7428,9 @@ impl AppState {
             .child(if !primary.samples.is_empty() {
                 chart_panel(
                     primary.visuals.speed.clone(),
-                    primary.cursor_fraction(),
+                    primary_ms,
+                    primary.duration_ms,
+                    self.settings.chart_window_seconds,
                     theme::MINT,
                     true,
                 )
@@ -7106,9 +7462,14 @@ impl AppState {
                     ),
             )
             .child(if !reference.samples.is_empty() {
-                let cursor =
-                    (reference_ms as f32 / reference.duration_ms.max(1) as f32).clamp(0.0, 1.0);
-                chart_panel(reference.visuals.speed.clone(), cursor, theme::AMBER, true)
+                chart_panel(
+                    reference.visuals.speed.clone(),
+                    reference_ms,
+                    reference.duration_ms,
+                    self.settings.chart_window_seconds,
+                    theme::AMBER,
+                    true,
+                )
             } else {
                 empty_chart("No telemetry samples stored for this lap")
             });
@@ -7191,7 +7552,6 @@ impl AppState {
         let record = &player.record;
         let current = player.current_sample();
         let imperial = self.settings.imperial_units;
-        let cursor = player.cursor_fraction();
         let track_cursor = player.current_track_point();
         let lap_ms = player.display_lap_ms();
         let speed_text = current
@@ -7615,7 +7975,14 @@ impl AppState {
                             ),
                     )
                     .child(if has_samples {
-                        chart_panel(player.visuals.speed.clone(), cursor, theme::MINT, true)
+                        chart_panel(
+                            player.visuals.speed.clone(),
+                            player.telemetry_ms(),
+                            player.duration_ms,
+                            self.settings.chart_window_seconds,
+                            theme::MINT,
+                            true,
+                        )
                     } else {
                         empty_chart("No telemetry samples stored for this lap")
                     }),
@@ -7653,13 +8020,17 @@ impl AppState {
                             .gap(px(2.))
                             .child(chart_panel(
                                 player.visuals.throttle.clone(),
-                                cursor,
+                                player.telemetry_ms(),
+                                player.duration_ms,
+                                self.settings.chart_window_seconds,
                                 theme::CYAN,
                                 false,
                             ))
                             .child(chart_panel(
                                 player.visuals.brake.clone(),
-                                cursor,
+                                player.telemetry_ms(),
+                                player.duration_ms,
+                                self.settings.chart_window_seconds,
                                 theme::RED,
                                 false,
                             ))
@@ -8081,6 +8452,10 @@ impl AppState {
                 "⌘⇧T  ·  ⌘⇧C  ·  ⌘⇧B  ·  ⌘⇧E",
                 "In edit lap: tyre, TCS, brake balance, event kind",
             ))
+            .child(shortcut_row(
+                "⌘⇧V  ·  ⌘⇧D",
+                "In edit lap: cycle event or driver suggestion",
+            ))
             .child(shortcut_row("U  ·  ⇧H", "Imperial units, telemetry HUD"))
             .child(shortcut_row(
                 "⇧E  ·  ⇧R",
@@ -8322,7 +8697,36 @@ impl AppState {
                             .text_color(rgb(theme::MUTED_DIM))
                             .child("DRIVER PSN"),
                     )
-                    .child(self.edit_driver_field.clone()),
+                    .child(self.edit_driver_field.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child(format!(
+                                        "Saved profiles: {}",
+                                        self.edit_driver_suggestions.len()
+                                    )),
+                            )
+                            .child(
+                                action_button(
+                                    "edit-driver-suggestion",
+                                    "Cycle driver suggestion",
+                                    "⌘⇧D",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.cycle_edit_driver_suggestion(window, cx)
+                                    },
+                                )),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -8336,7 +8740,36 @@ impl AppState {
                             .text_color(rgb(theme::MUTED_DIM))
                             .child("EVENT"),
                     )
-                    .child(self.edit_event_field.clone()),
+                    .child(self.edit_event_field.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child(format!(
+                                        "Event suggestions: {}",
+                                        self.edit_event_suggestions.len()
+                                    )),
+                            )
+                            .child(
+                                action_button(
+                                    "edit-event-suggestion",
+                                    "Cycle event suggestion",
+                                    "⌘⇧V",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.cycle_edit_event_suggestion(window, cx)
+                                    },
+                                )),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -8861,6 +9294,8 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_cycle_edit_tcs))
             .on_action(cx.listener(Self::on_cycle_edit_brake))
             .on_action(cx.listener(Self::on_cycle_edit_event_kind))
+            .on_action(cx.listener(Self::on_cycle_edit_event_suggestion))
+            .on_action(cx.listener(Self::on_cycle_edit_driver_suggestion))
             .on_action(cx.listener(Self::on_save_edit))
             .on_action(cx.listener(Self::on_export_library))
             .on_action(cx.listener(Self::on_export_csv))
@@ -8985,7 +9420,40 @@ fn transport_button(
     action_button(id, label, hint, primary)
 }
 
-fn chart_panel(series: Vec<(f32, f32)>, cursor: f32, color: u32, filled: bool) -> Div {
+fn chart_window_series(
+    series: &[(f32, f32)],
+    cursor_ms: i32,
+    duration_ms: i32,
+    window_seconds: i32,
+) -> Vec<(f32, f32)> {
+    let half_ms = i64::from(window_seconds.max(1)) * 1000;
+    let cursor = i64::from(cursor_ms);
+    let from = cursor - half_ms;
+    let to = cursor + half_ms;
+    let span = (to - from).max(1) as f32;
+    let duration = f64::from(duration_ms.max(1));
+    series
+        .iter()
+        .filter_map(|&(fraction, y)| {
+            let time_ms = (f64::from(fraction) * duration).round() as i64;
+            if time_ms < from || time_ms > to {
+                return None;
+            }
+            Some((((time_ms - from) as f32 / span).clamp(0.0, 1.0), y))
+        })
+        .collect()
+}
+
+fn chart_panel(
+    series: Vec<(f32, f32)>,
+    cursor_ms: i32,
+    duration_ms: i32,
+    window_seconds: i32,
+    color: u32,
+    filled: bool,
+) -> Div {
+    let series = chart_window_series(&series, cursor_ms, duration_ms, window_seconds);
+    let cursor = 0.5f32;
     let tint = match color {
         theme::CYAN => rgba(0x2038bdf8),
         theme::RED => rgba(0x20f43f5e),
@@ -9996,6 +10464,18 @@ fn bind_keys(cx: &mut App) {
             Box::new(CycleEditEventKind),
             Some("Shell"),
         ),
+        load_binding(
+            cx,
+            "secondary-shift-v",
+            Box::new(CycleEditEventSuggestion),
+            Some("Shell"),
+        ),
+        load_binding(
+            cx,
+            "secondary-shift-d",
+            Box::new(CycleEditDriverSuggestion),
+            Some("Shell"),
+        ),
         load_binding(cx, "secondary-shift-s", Box::new(SaveEdit), Some("Shell")),
         load_binding(cx, "secondary-a", Box::new(SelectAllLaps), Some("Shell")),
         load_binding(
@@ -10414,6 +10894,92 @@ mod tests {
         sample.speed_mps = speed;
         sample.throttle = 200;
         sample
+    }
+
+    fn iso_at(ms: i64) -> String {
+        time::OffsetDateTime::from_unix_timestamp(ms / 1_000)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    }
+
+    fn save_lap_event(paths: &AppPaths, lap_id: &str, event: Option<EventTag>) {
+        let store = LapStore::new(&paths.data_dir);
+        let mut record = store.load(lap_id).unwrap();
+        record.event = event;
+        store.save(lap_id, &record).unwrap();
+    }
+
+    fn cached_event(
+        id: &str,
+        kind: EventKind,
+        label: &str,
+        start_ms: i64,
+        end_ms: i64,
+        track_name: Option<&str>,
+    ) -> CachedEvent {
+        CachedEvent {
+            id: id.to_owned(),
+            kind,
+            label: label.to_owned(),
+            series: None,
+            round: None,
+            car_class: None,
+            track_name: track_name.map(str::to_owned),
+            owner_car_name: None,
+            start_ms,
+            end_ms,
+            source: "gridstats".to_owned(),
+            fetched_at_ms: 0,
+            laps: None,
+            tyre_family: None,
+            tyre_compounds: Vec::new(),
+            cars: Vec::new(),
+        }
+    }
+
+    fn save_event_cache(paths: &AppPaths, events: Vec<CachedEvent>) {
+        let now = current_time_ms();
+        EventCacheStore::new(&paths.cache_dir)
+            .save(&EventCacheFile {
+                gridstats_fetched_at_ms: now,
+                polyphony_fetched_at_ms: now,
+                polyphony_folder: 2,
+                events,
+            })
+            .unwrap();
+    }
+
+    fn profile(psn: &str, nickname: &str) -> DriverProfile {
+        DriverProfile {
+            psn_id: psn.to_owned(),
+            nickname: nickname.to_owned(),
+            country_code: Some("JP".to_owned()),
+            dr: Some("B".to_owned()),
+            sr: Some("S".to_owned()),
+            fetched_at_ms: Some(current_time_ms()),
+            not_found: false,
+        }
+    }
+
+    fn event_tag(
+        id: &str,
+        kind: EventKind,
+        label: &str,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+    ) -> EventTag {
+        EventTag {
+            id: id.to_owned(),
+            kind,
+            label: label.to_owned(),
+            series: None,
+            round: None,
+            car_class: None,
+            auto: false,
+            start_ms,
+            end_ms,
+        }
     }
 
     #[test]
@@ -12411,6 +12977,603 @@ mod tests {
                 assert!(app.settings.telemetry_hud);
                 assert!(!app.settings.developer_tools);
             });
+        });
+    }
+
+    #[test]
+    fn integration_player_speed_and_chart_window_follow_settings() {
+        let paths = temp_paths("integration-player-speed-chart");
+        let samples = (0..=40)
+            .map(|index| sample_at(index * 500, 10.0 + index as f32))
+            .collect::<Vec<_>>();
+        for (id, captured_at) in [
+            ("lap-1", "2026-11-22T10:00:00Z"),
+            ("lap-2", "2026-11-21T10:00:00Z"),
+        ] {
+            save_lap(
+                &paths,
+                id,
+                captured_at,
+                20_000,
+                "Suzuka Circuit",
+                samples.clone(),
+            );
+        }
+        Settings {
+            default_playback_speed: 1.5,
+            chart_window_seconds: 5,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, cx| app.open_lap("lap-1", cx));
+            entity.update(cx, |app, cx| app.seek_player(10_000, cx));
+            entity.read_with(cx, |app, _| {
+                let player = app.player.as_ref().expect("player should open");
+                assert_eq!(player.clock.speed, 1.5);
+                assert_eq!(player.telemetry_ms(), 10_000);
+                let wide = chart_window_series(
+                    &player.visuals.speed,
+                    player.telemetry_ms(),
+                    player.duration_ms,
+                    5,
+                );
+                assert_eq!(wide.len(), 21);
+            });
+            entity.update(cx, |app, cx| app.set_chart_window(2, cx));
+            entity.read_with(cx, |app, _| {
+                let player = app.player.as_ref().unwrap();
+                let narrow = chart_window_series(
+                    &player.visuals.speed,
+                    player.telemetry_ms(),
+                    player.duration_ms,
+                    app.settings.chart_window_seconds,
+                );
+                assert_eq!(narrow.len(), 9);
+                assert!((narrow.first().unwrap().0 - 0.0).abs() < 0.001);
+                assert!((narrow.last().unwrap().0 - 1.0).abs() < 0.001);
+            });
+            entity.update(cx, |app, cx| app.open_compare("lap-1", "lap-2", cx));
+            entity.read_with(cx, |app, _| {
+                let compare = app.compare.as_ref().expect("compare should open");
+                assert_eq!(compare.primary.clock.speed, 1.5);
+            });
+        });
+    }
+
+    #[test]
+    fn integration_capture_uses_owner_psn_and_keeps_existing_laps() {
+        let paths = temp_paths("integration-capture-owner");
+        save_lap(
+            &paths,
+            "lap-existing",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        set_lap_driver(&paths, "lap-existing", "owner_test");
+        let mut book = ProfileBook::default();
+        book.set_owner(profile("owner_test", "Owner One"));
+        save_profile_book(&paths, &book);
+        Settings {
+            ps5_ip: "127.0.0.1".to_owned(),
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        with_app(paths.clone(), |entity, cx| {
+            let first = entity.update(cx, |app, cx| {
+                let mut captured = None;
+                app.toggle_connection_with(
+                    |config| {
+                        captured = Some(config);
+                        Err("injected capture stop".to_owned())
+                    },
+                    cx,
+                );
+                captured.expect("capture config should be built")
+            });
+            assert_eq!(first.driver_psn_id.as_deref(), Some("owner_test"));
+            let boundary = lapcraft_domain::lap::LapBoundary::new(1, 0, 1_000_000_000, 1000);
+            let samples = vec![sample_at(0, 10.0), sample_at(1000, 20.0)];
+            let first_record = lapcraft_app::capture_save_lap(
+                &first,
+                "lap-captured-first",
+                "2026-11-22T11:00:00Z",
+                &boundary,
+                &samples,
+            )
+            .unwrap();
+            assert_eq!(first_record.driver_psn_id.as_deref(), Some("owner_test"));
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.set_owner_field_text("other_test", window, cx);
+                    app.save_owner_psn(window, cx);
+                });
+            });
+            let second = entity.update(cx, |app, cx| {
+                let mut captured = None;
+                app.toggle_connection_with(
+                    |config| {
+                        captured = Some(config);
+                        Err("injected capture stop".to_owned())
+                    },
+                    cx,
+                );
+                captured.expect("capture config should be built")
+            });
+            assert_eq!(second.driver_psn_id.as_deref(), Some("other_test"));
+            let second_record = lapcraft_app::capture_save_lap(
+                &second,
+                "lap-captured-second",
+                "2026-11-22T12:00:00Z",
+                &boundary,
+                &samples,
+            )
+            .unwrap();
+            assert_eq!(second_record.driver_psn_id.as_deref(), Some("other_test"));
+
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.store
+                        .load("lap-existing")
+                        .unwrap()
+                        .driver_psn_id
+                        .as_deref(),
+                    Some("owner_test")
+                );
+                assert_eq!(
+                    app.store
+                        .load("lap-captured-first")
+                        .unwrap()
+                        .driver_psn_id
+                        .as_deref(),
+                    Some("owner_test")
+                );
+                assert_eq!(app.profile_book.owner().unwrap().psn_id, "other_test");
+            });
+        });
+    }
+
+    #[test]
+    fn integration_capture_saved_auto_tags_and_opens_edit() {
+        let paths = temp_paths("integration-capture-autotag");
+        let captured_at = "2026-11-22T10:00:00Z";
+        let captured_ms = parse_rfc3339_ms(captured_at).unwrap();
+        save_event_cache(
+            &paths,
+            vec![cached_event(
+                "daily-suzuka",
+                EventKind::Daily,
+                "Daily Race A",
+                captured_ms - 3_600_000,
+                captured_ms + 3_600_000,
+                Some("Suzuka Circuit"),
+            )],
+        );
+        save_lap(
+            &paths,
+            "lap-1",
+            captured_at,
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        Settings {
+            event_tags: true,
+            open_edit_after_capture: true,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let transport = FakeTransport::new([]);
+        with_app_transport(paths.clone(), transport.clone(), |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_capture_event(
+                        CaptureEvent::LapSaved {
+                            lap_id: "lap-1".to_owned(),
+                            lap_time_ms: 1000,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+            entity.read_with(cx, |app, cx| {
+                let tag = app.store.load("lap-1").unwrap().event.unwrap();
+                assert_eq!(tag.id, "daily-suzuka");
+                assert_eq!(tag.kind, EventKind::Daily);
+                assert_eq!(tag.label, "Daily Race A");
+                assert!(tag.auto);
+                assert_eq!(app.overlay, Some(Overlay::EditLap));
+                assert_eq!(app.edit_event_field.read(cx).content(), "Daily Race A");
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Lap saved"))
+                );
+            });
+            cx.simulate_keystrokes("escape");
+            entity.update(cx, |app, cx| app.toggle_open_edit_after_capture(cx));
+            save_lap(
+                &paths,
+                "lap-2",
+                captured_at,
+                1000,
+                "Suzuka Circuit",
+                vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+            );
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_capture_event(
+                        CaptureEvent::LapSaved {
+                            lap_id: "lap-2".to_owned(),
+                            lap_time_ms: 1000,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                let tag = app.store.load("lap-2").unwrap().event.unwrap();
+                assert_eq!(tag.id, "daily-suzuka");
+                assert!(tag.auto);
+                assert_eq!(app.overlay, None);
+            });
+            entity.update(cx, |app, cx| app.toggle_open_edit_after_capture(cx));
+            save_lap(
+                &paths,
+                "lap-3",
+                captured_at,
+                1000,
+                "Monza",
+                vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+            );
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_capture_event(
+                        CaptureEvent::LapSaved {
+                            lap_id: "lap-3".to_owned(),
+                            lap_time_ms: 1000,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.store.load("lap-3").unwrap().event.is_none());
+                assert_eq!(app.overlay, Some(Overlay::EditLap));
+                assert_eq!(app.edit_lap_id.as_deref(), Some("lap-3"));
+            });
+            cx.simulate_keystrokes("escape");
+            entity.update(cx, |app, cx| {
+                let index = app
+                    .library_rows(cx)
+                    .iter()
+                    .position(|summary| summary.lap_id == "lap-3")
+                    .unwrap();
+                app.library_selected = index;
+            });
+            cx.simulate_keystrokes("e");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::EditLap));
+                assert_eq!(app.edit_lap_id.as_deref(), Some("lap-3"));
+            });
+            assert!(transport.requests().is_empty());
+        });
+    }
+
+    #[test]
+    fn integration_edit_suggestions_and_manual_event_save() {
+        let paths = temp_paths("integration-edit-suggestions");
+        let captured_at = "2026-11-22T10:00:00Z";
+        let captured_ms = parse_rfc3339_ms(captured_at).unwrap();
+        save_event_cache(
+            &paths,
+            vec![
+                cached_event(
+                    "event-a",
+                    EventKind::TimeTrial,
+                    "Time Trial A",
+                    captured_ms - 1_800_000,
+                    captured_ms + 1_800_000,
+                    Some("Suzuka Circuit"),
+                ),
+                cached_event(
+                    "event-b",
+                    EventKind::Daily,
+                    "Daily Race B",
+                    captured_ms - 3_600_000,
+                    captured_ms + 1_800_000,
+                    Some("Suzuka Circuit"),
+                ),
+            ],
+        );
+        let mut book = ProfileBook::default();
+        book.save(profile("driver_alpha", "Alpha"));
+        book.save(profile("driver_beta", "Beta"));
+        save_profile_book(&paths, &book);
+        save_lap(
+            &paths,
+            "lap-1",
+            captured_at,
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("e");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::EditLap));
+                assert_eq!(app.edit_event_suggestions.len(), 2);
+                assert_eq!(app.edit_event_suggestions[0].id, "event-a");
+                assert_eq!(app.edit_driver_suggestions.len(), 2);
+            });
+            cx.simulate_keystrokes("secondary-shift-v");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.edit_event_field.read(cx).content(), "Time Trial A");
+                assert_eq!(app.edit_event_kind, EventKind::TimeTrial);
+            });
+            cx.simulate_keystrokes("secondary-shift-v");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.edit_event_field.read(cx).content(), "Daily Race B");
+                assert_eq!(app.edit_event_kind, EventKind::Daily);
+            });
+            cx.simulate_keystrokes("secondary-shift-v");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.edit_event_field.read(cx).content(), "Time Trial A");
+                assert_eq!(app.edit_event_kind, EventKind::TimeTrial);
+            });
+            cx.simulate_keystrokes("secondary-shift-d");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.edit_driver_field.read(cx).content(), "driver_alpha");
+            });
+            cx.simulate_keystrokes("secondary-shift-d");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.edit_driver_field.read(cx).content(), "driver_beta");
+            });
+            cx.simulate_keystrokes("secondary-shift-d");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.edit_driver_field.read(cx).content(), "driver_alpha");
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                let record = app.store.load("lap-1").unwrap();
+                let event = record.event.unwrap();
+                assert_eq!(event.id, "event-a");
+                assert_eq!(event.kind, EventKind::TimeTrial);
+                assert_eq!(event.label, "Time Trial A");
+                assert!(!event.auto);
+                assert_eq!(record.driver_psn_id.as_deref(), Some("driver_alpha"));
+            });
+            cx.simulate_keystrokes("escape");
+            cx.simulate_keystrokes("e");
+            cx.simulate_keystrokes("secondary-shift-v");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.edit_event_field.update(cx, |field, cx| {
+                        field.set_text("Custom Endurance", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("secondary-shift-e");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.edit_event_kind, EventKind::Championship);
+                assert_eq!(app.edit_event_field.read(cx).content(), "Custom Endurance");
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                let event = app.store.load("lap-1").unwrap().event.unwrap();
+                assert_eq!(event.kind, EventKind::Championship);
+                assert_eq!(event.label, "Custom Endurance");
+                assert!(event.id.starts_with("manual-"));
+                assert!(!event.auto);
+                assert_eq!(event.start_ms, None);
+                assert_eq!(event.end_ms, None);
+            });
+        });
+    }
+
+    #[test]
+    fn integration_library_event_and_track_grouping_and_daily_repair() {
+        let paths = temp_paths("integration-library-groups");
+        let now = current_time_ms();
+        save_lap(
+            &paths,
+            "lap-current",
+            &iso_at(now - 60_000),
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        save_lap_event(
+            &paths,
+            "lap-current",
+            Some(event_tag(
+                "event-current",
+                EventKind::TimeTrial,
+                "Current Cup",
+                Some(now - 3_600_000),
+                Some(now + 3_600_000),
+            )),
+        );
+        save_lap(
+            &paths,
+            "lap-untagged",
+            &iso_at(now - 4 * 86_400_000),
+            1000,
+            "Monza",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        save_lap(
+            &paths,
+            "lap-past",
+            &iso_at(now - 5_400_000),
+            1000,
+            "Spa",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        save_lap_event(
+            &paths,
+            "lap-past",
+            Some(event_tag(
+                "event-past",
+                EventKind::TimeTrial,
+                "Past Cup",
+                Some(now - 7_200_000),
+                Some(now - 3_600_000),
+            )),
+        );
+        save_lap(
+            &paths,
+            "lap-legacy",
+            "2020-01-12T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let legacy_start = parse_rfc3339_ms("2020-01-06T00:00:00Z").unwrap();
+        let legacy_end = parse_rfc3339_ms("2020-01-12T23:59:59Z").unwrap();
+        save_lap_event(
+            &paths,
+            "lap-legacy",
+            Some(event_tag(
+                "daily-legacy-2020-01-06 00:00:00",
+                EventKind::Daily,
+                "Legacy Daily",
+                Some(legacy_start),
+                Some(legacy_end),
+            )),
+        );
+        with_app(paths, |entity, cx| {
+            entity.read_with(cx, |app, cx| {
+                let repaired = app.store.load("lap-legacy").unwrap().event.unwrap();
+                assert_eq!(
+                    repaired.start_ms,
+                    Some(parse_rfc3339_ms("2020-01-06T07:00:00Z").unwrap())
+                );
+                assert_eq!(
+                    repaired.end_ms,
+                    Some(parse_rfc3339_ms("2020-01-13T06:59:59Z").unwrap())
+                );
+                let groups = app.library_groups(cx);
+                let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
+                assert_eq!(
+                    labels,
+                    vec!["Current Cup", "No event", "Past Cup", "Legacy Daily"]
+                );
+                assert_eq!(groups[0].status, Some(EventStatus::Current));
+                assert_eq!(groups[1].status, Some(EventStatus::Unknown));
+                assert_eq!(groups[2].status, Some(EventStatus::Lapsed));
+                assert_eq!(groups[3].status, Some(EventStatus::Lapsed));
+                assert_eq!(groups[0].laps[0].lap_id, "lap-current");
+                assert_eq!(groups[1].laps[0].lap_id, "lap-untagged");
+                assert_eq!(groups[2].laps[0].lap_id, "lap-past");
+                assert_eq!(groups[3].laps[0].lap_id, "lap-legacy");
+            });
+            entity.update(cx, |app, cx| {
+                app.set_library_grouping(LibraryGrouping::Track, cx)
+            });
+            entity.read_with(cx, |app, cx| {
+                let groups = app.library_groups(cx);
+                let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
+                assert_eq!(labels, vec!["Suzuka Circuit", "Spa", "Monza"]);
+                assert!(groups.iter().all(|group| group.status.is_none()));
+                assert_eq!(groups[0].laps.len(), 2);
+            });
+        });
+    }
+
+    #[test]
+    fn integration_archive_profiles_round_trip() {
+        let source = temp_paths("integration-archive-source");
+        let target = source.cache_dir.join("roundtrip.zip");
+        save_lap(
+            &source,
+            "lap-a",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let mut book = ProfileBook::default();
+        book.set_owner(profile("driver_test", "Driver One"));
+        book.save(profile("driver_two", "Driver Two"));
+        save_profile_book(&source, &book);
+        with_app(source, |entity, cx| {
+            cx.simulate_keystrokes("secondary-e");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.start_export_archive(window, cx));
+            });
+            cx.simulate_new_path_selection({
+                let target = target.clone();
+                move |_| Some(target.clone())
+            });
+            for _ in 0..200 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    entity.update(cx, |app, cx| app.tick(window, cx));
+                });
+                if target.exists() && entity.read_with(cx, |app, _| app.export_task.is_none()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(target.is_file(), "archive was not written");
+        });
+        let bytes = fs::read(&target).unwrap();
+        assert!(
+            bytes
+                .windows("profiles.json".len())
+                .any(|window| window == b"profiles.json"),
+            "archive should include profiles.json"
+        );
+        let fresh = temp_paths("integration-archive-fresh");
+        let import_path = target.to_string_lossy().to_string();
+        with_app(fresh.clone(), |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.submit_import_path(&import_path, window, cx);
+                });
+            });
+            for _ in 0..200 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    entity.update(cx, |app, cx| app.tick(window, cx));
+                });
+                if entity.read_with(cx, |app, _| {
+                    app.import_task.is_none() && !app.library.is_empty()
+                }) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.library.len(), 1);
+                assert_eq!(app.library[0].lap_id, "lap-a");
+                assert_eq!(
+                    app.profile_book.profile("driver_test").unwrap().nickname,
+                    "Driver One"
+                );
+                assert_eq!(
+                    app.profile_book.profile("driver_two").unwrap().nickname,
+                    "Driver Two"
+                );
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Backup imported: 1 laps"))
+                );
+            });
+            let saved = DriverProfileStore::new(&fresh.config_dir).load();
+            assert_eq!(saved.profile("driver_test").unwrap().nickname, "Driver One");
+            assert_eq!(saved.profile("driver_two").unwrap().nickname, "Driver Two");
         });
     }
 }
