@@ -50,6 +50,23 @@ export type BoardPage = {
   next: BoardCursor | null
 }
 
+export type OwnLapCursor = {
+  publishedAt: string
+  id: string
+}
+
+export type OwnLapQuery = {
+  ownerId: AccountId
+  after: OwnLapCursor | null
+  limit: number
+}
+
+export type OwnLapPage = {
+  rows: BoardRow[]
+  next: OwnLapCursor | null
+}
+
 export type CommunityQuery = {
   browse(query: BoardQuery): Promise<BoardPage>
+  ownPublished(query: OwnLapQuery): Promise<OwnLapPage>
 }

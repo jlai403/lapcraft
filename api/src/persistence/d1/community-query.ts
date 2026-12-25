@@ -1,4 +1,12 @@
-import type { BoardCursor, BoardKind, BoardPage, BoardQuery, BoardRow, CommunityQuery } from '../../domain/community/board'
+import type {
+  BoardCursor,
+  BoardKind,
+  BoardPage,
+  BoardQuery,
+  BoardRow,
+  CommunityQuery,
+  OwnLapPage,
+} from '../../domain/community/board'
 
 type BoardDbRow = {
   id: string
@@ -122,6 +130,41 @@ export function d1CommunityQuery(db: D1Database): CommunityQuery {
       return {
         rows: page,
         next: overflow && rows.length > 0 ? cursorFor(rows[query.limit - 1] as BoardDbRow, query.sort) : null,
+      }
+    },
+
+    async ownPublished(query): Promise<OwnLapPage> {
+      const where = [
+        'l.owner_id = ?',
+        "l.state = 'published'",
+        'l.deleted_at is null',
+        'l.telemetry_key is not null',
+        'l.published_at is not null',
+        'not exists (select 1 from account_suspension s where s.account_id = l.owner_id)',
+      ]
+      const args: unknown[] = [query.ownerId]
+
+      const after = query.after
+      if (after !== null) {
+        where.push('(l.published_at < ? or (l.published_at = ? and l.id < ?))')
+        args.push(after.publishedAt, after.publishedAt, after.id)
+      }
+
+      const sql = `${SELECT} where ${where.join(' and ')} order by l.published_at desc, l.id desc limit ?`
+      const result = await db
+        .prepare(sql)
+        .bind(...args, query.limit + 1)
+        .all<BoardDbRow>()
+
+      const rows = result.results ?? []
+      const page = rows.slice(0, query.limit).map(toRow)
+      const last = page[page.length - 1]
+      return {
+        rows: page,
+        next:
+          rows.length > query.limit && last !== undefined && last.publishedAt !== null
+            ? { publishedAt: last.publishedAt, id: last.id }
+            : null,
       }
     },
   }

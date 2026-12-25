@@ -2,18 +2,25 @@ import { applyD1Migrations, env } from 'cloudflare:test'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { appendAudit } from '../../src/application/record-audit'
 import type { Env } from '../../src/config/env'
-import { accountId } from '../../src/domain/core/account'
+import { accountId, type AccountId } from '../../src/domain/core/account'
+import { createApp } from '../../src/main/app'
 import { d1AdminRepository, d1AuditLog } from '../../src/persistence/d1/admin-repository'
 import { auditSql, grantAdminSql, revokeAdminSql } from '../../tools/admin-sql'
 
 const bindings = env as unknown as Env['Bindings'] & {
   TEST_MIGRATIONS: Array<{ name: string; queries: string[] }>
+  TEST_LAP_B64: string
 }
+
+const START_TICK = 92_341_166_266_699
+const END_TICK = 92_437_097_348_309
+const LAP_TIME = 95_842
 
 const owner = accountId('mod-owner')!
 const target = accountId('mod-target')!
 const admin = accountId('mod-admin')!
 const now = '2026-12-21T00:00:00.000Z'
+const app = createApp()
 
 type AuditRow = {
   id: string
@@ -36,6 +43,33 @@ async function insertUser(id: string, email: string): Promise<void> {
   )
     .bind(id, id, email, now, now)
     .run()
+}
+
+function lapBytes(): Uint8Array {
+  const binary = atob(bindings.TEST_LAP_B64)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+async function call(path: string, init: RequestInit = {}, token?: string): Promise<Response> {
+  const headers = new Headers(init.headers)
+  if (token !== undefined) headers.set('Authorization', `Bearer ${token}`)
+  return app.request(path, { ...init, headers }, bindings)
+}
+
+async function post(path: string, body: unknown, token?: string): Promise<Response> {
+  return call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, token)
+}
+
+async function createSession(account: AccountId): Promise<string> {
+  const token = `token-${crypto.randomUUID()}`
+  await bindings.DB.prepare(
+    'insert into session (id, expiresAt, token, createdAt, updatedAt, userId) values (?, ?, ?, ?, ?, ?)',
+  )
+    .bind(`session-${crypto.randomUUID()}`, '2030-01-01T00:00:00.000Z', token, now, now, account)
+    .run()
+  return token
 }
 
 describe('moderation persistence', () => {
@@ -240,6 +274,61 @@ describe('moderation persistence', () => {
        where not exists (select 1 from account_suspension s where s.account_id = a.account_id)`,
     ).first<{ total: number }>()
     expect(active?.total).toBe(1)
+  })
+
+  it('omits a taken-down lap from the owner own-laps list', async () => {
+    const ownerToken = await createSession(owner)
+    const adminToken = await createSession(admin)
+    await bindings.DB.prepare(
+      'insert into account_admin (account_id, granted_at, granted_by) values (?, ?, null)',
+    )
+      .bind(admin, now)
+      .run()
+
+    const id = `lap-${crypto.randomUUID()}`
+    const created = await post(
+      '/v1/laps',
+      {
+        id,
+        capturedAt: '2026-12-11T20:00:00.000Z',
+        lapTimeMs: LAP_TIME,
+        sampleRateHz: 60,
+        trackId: 'suzuka',
+        trackLabel: 'Suzuka Circuit',
+        carCode: 3529,
+        carName: 'Dallara SF23 Super Formula / Toyota 23',
+        driverPsnId: 'test_driver',
+        tyre: 'RS',
+        tcs: 0,
+        brakeBalance: 0,
+        event: null,
+      },
+      ownerToken,
+    )
+    expect(created.status).toBe(201)
+
+    const uploaded = await call(
+      `/v1/laps/${id}/telemetry?startTickNanos=${START_TICK}&endTickNanos=${END_TICK}`,
+      { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: lapBytes() },
+      ownerToken,
+    )
+    expect(uploaded.status).toBe(200)
+
+    const published = await post(`/v1/laps/${id}/publish`, {}, ownerToken)
+    expect(published.status).toBe(200)
+
+    const before = (await (await call('/v1/me/laps', {}, ownerToken)).json()) as {
+      laps: Array<{ id: string }>
+    }
+    expect(before.laps.map((lap) => lap.id)).toContain(id)
+
+    const takenDown = await post(`/v1/admin/laps/${id}/take-down`, { reason: 'timer mismatch' }, adminToken)
+    expect(takenDown.status).toBe(200)
+
+    const after = (await (await call('/v1/me/laps', {}, ownerToken)).json()) as {
+      laps: Array<{ id: string }>
+    }
+    expect(after.laps.map((lap) => lap.id)).not.toContain(id)
   })
 
   it('stores audit detail as JSON and appends with the injected clock and id generator', async () => {
