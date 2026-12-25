@@ -38,6 +38,7 @@ use lapcraft_formats::{
     EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv,
     polyphony_region_folder_for_country, setup_label,
 };
+use lapcraft_platform::{ActivationPolicy, SystemActivationPolicy};
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
     AppPaths, DriverProfileStore, EventCacheFile, EventCacheStore, ImportReport, LapStore,
@@ -274,6 +275,7 @@ enum PaletteCommand {
     CycleDefaultSpeed,
     CycleChartWindow,
     ToggleOpenEditAfterCapture,
+    ToggleHideFromDock,
     CycleLibraryGrouping,
     CopyDiagnostics,
     ImportArchivesFromSettings,
@@ -285,7 +287,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 82] = [
+    const ALL: [Self; 83] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -360,6 +362,7 @@ impl PaletteCommand {
         Self::CycleDefaultSpeed,
         Self::CycleChartWindow,
         Self::ToggleOpenEditAfterCapture,
+        Self::ToggleHideFromDock,
         Self::CycleLibraryGrouping,
         Self::CopyDiagnostics,
         Self::ImportArchivesFromSettings,
@@ -446,6 +449,7 @@ impl PaletteCommand {
             Self::CycleDefaultSpeed => "Cycle default playback speed",
             Self::CycleChartWindow => "Cycle chart window",
             Self::ToggleOpenEditAfterCapture => "Toggle open lap details after saving",
+            Self::ToggleHideFromDock => "Toggle Hide from Dock",
             Self::CycleLibraryGrouping => "Cycle library grouping",
             Self::CopyDiagnostics => "Copy diagnostics",
             Self::ImportArchivesFromSettings => "Import library backup from settings",
@@ -1134,12 +1138,36 @@ fn compare_reference_cursor(
         .unwrap_or(0)
 }
 
+struct ActivationConfig {
+    policy: Arc<dyn ActivationPolicy>,
+    hide_from_dock_supported: bool,
+}
+
+impl ActivationConfig {
+    fn system() -> Self {
+        Self {
+            policy: Arc::new(SystemActivationPolicy::new()),
+            hide_from_dock_supported: cfg!(target_os = "macos"),
+        }
+    }
+
+    #[cfg(test)]
+    fn noop() -> Self {
+        Self {
+            policy: Arc::new(SystemActivationPolicy::noop()),
+            hide_from_dock_supported: cfg!(target_os = "macos"),
+        }
+    }
+}
+
 struct AppState {
     paths: AppPaths,
     store: LapStore,
     catalog: Arc<Catalog>,
     transport: Arc<dyn HttpTransport>,
     secrets: Arc<dyn SecretStore>,
+    activation: Arc<dyn ActivationPolicy>,
+    hide_from_dock_supported: bool,
     profile_store: DriverProfileStore,
     profile_book: ProfileBook,
     event_cache_store: EventCacheStore,
@@ -1239,16 +1267,18 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_services_and_country(
+        Self::new_with_platform(
             paths,
             secrets,
             Arc::new(UreqTransport::new()),
             lapcraft_platform::device_country_code(),
+            ActivationConfig::system(),
             window,
             cx,
         )
     }
 
+    #[cfg(test)]
     fn new_with_services_and_country(
         paths: AppPaths,
         secrets: Arc<dyn SecretStore>,
@@ -1257,6 +1287,30 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_platform(
+            paths,
+            secrets,
+            transport,
+            device_country_code,
+            ActivationConfig::noop(),
+            window,
+            cx,
+        )
+    }
+
+    fn new_with_platform(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        transport: Arc<dyn HttpTransport>,
+        device_country_code: Option<String>,
+        activation: ActivationConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let ActivationConfig {
+            policy: activation_policy,
+            hide_from_dock_supported,
+        } = activation;
         let store = LapStore::new(paths.data_dir.clone());
         let settings_path = paths.config_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
@@ -1318,6 +1372,8 @@ impl AppState {
             catalog,
             transport,
             secrets,
+            activation: activation_policy,
+            hide_from_dock_supported,
             profile_store,
             profile_book,
             event_cache_store,
@@ -1398,6 +1454,9 @@ impl AppState {
             _tick_task: tick_task,
         };
         let mut app = app;
+        if app.hide_from_dock_supported {
+            app.activation.set(app.settings.hide_from_dock);
+        }
         app.backfill_library_metadata();
         app.start_next_secret_op();
         app.maybe_start_stale_event_refresh(cx);
@@ -3553,6 +3612,42 @@ impl AppState {
         cx.notify();
     }
 
+    fn has_desktop_settings(&self) -> bool {
+        self.hide_from_dock_supported
+    }
+
+    fn palette_command_unavailable(&self, command: PaletteCommand) -> Option<&'static str> {
+        match command {
+            PaletteCommand::ToggleHideFromDock if !self.hide_from_dock_supported => {
+                Some("Unavailable on this platform")
+            }
+            _ => None,
+        }
+    }
+
+    fn toggle_hide_from_dock(&mut self, cx: &mut Context<Self>) {
+        if !self.hide_from_dock_supported {
+            self.set_notice(
+                "Hide from Dock is unavailable on this platform",
+                NoticeKind::Info,
+            );
+            cx.notify();
+            return;
+        }
+        self.settings.hide_from_dock = !self.settings.hide_from_dock;
+        self.save_settings(cx);
+        self.activation.set(self.settings.hide_from_dock);
+        self.set_notice(
+            if self.settings.hide_from_dock {
+                "Hide from Dock on"
+            } else {
+                "Hide from Dock off"
+            },
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
     fn set_library_grouping(&mut self, grouping: LibraryGrouping, cx: &mut Context<Self>) {
         self.settings.library_grouping = grouping;
         self.save_settings(cx);
@@ -3893,6 +3988,7 @@ impl AppState {
             PaletteCommand::CycleDefaultSpeed => self.cycle_default_speed(cx),
             PaletteCommand::CycleChartWindow => self.cycle_chart_window(cx),
             PaletteCommand::ToggleOpenEditAfterCapture => self.toggle_open_edit_after_capture(cx),
+            PaletteCommand::ToggleHideFromDock => self.toggle_hide_from_dock(cx),
             PaletteCommand::CycleLibraryGrouping => self.cycle_library_grouping(cx),
             PaletteCommand::CopyDiagnostics => self.copy_diagnostics(cx),
             PaletteCommand::ImportArchivesFromSettings => {
@@ -6125,6 +6221,7 @@ impl AppState {
         let speed = self.settings.default_playback_speed;
         let chart_window = self.settings.chart_window_seconds;
         let open_edit = self.settings.open_edit_after_capture;
+        let hide_from_dock = self.settings.hide_from_dock;
         let grouping = self.settings.library_grouping;
         let event_tags = self.settings.event_tags;
         let refreshing_events = self.event_refresh_task.is_some();
@@ -6681,6 +6778,41 @@ impl AppState {
                         ),
                     ),
             )
+            .children(self.has_desktop_settings().then(|| {
+                settings_panel("DESKTOP").child(
+                    settings_row("Hide from Dock", "Hide the LapCraft icon from the Dock while it runs.")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    segment_button(
+                                        "settings-hide-from-dock-on",
+                                        "On",
+                                        hide_from_dock,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if !this.settings.hide_from_dock {
+                                            this.toggle_hide_from_dock(cx);
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    segment_button(
+                                        "settings-hide-from-dock-off",
+                                        "Off",
+                                        !hide_from_dock,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if this.settings.hide_from_dock {
+                                            this.toggle_hide_from_dock(cx);
+                                        }
+                                    })),
+                                ),
+                        ),
+                )
+            }))
             .child(self.render_replay_defaults(cx))
             .child(
                 settings_panel("LIBRARY").child(
@@ -8415,6 +8547,7 @@ impl AppState {
                 .children(commands.iter().enumerate().map(|(index, command)| {
                     let command = *command;
                     let is_selected = index == selected;
+                    let unavailable = self.palette_command_unavailable(command);
                     div()
                         .id(("palette-row", index))
                         .flex()
@@ -8428,7 +8561,9 @@ impl AppState {
                         } else {
                             rgba(0x00000000)
                         })
-                        .text_color(if is_selected {
+                        .text_color(if unavailable.is_some() {
+                            rgb(theme::MUTED_DIM)
+                        } else if is_selected {
                             rgb(theme::MINT)
                         } else {
                             rgb(theme::TEXT)
@@ -8440,7 +8575,12 @@ impl AppState {
                             this.run_palette_command(command, window, cx)
                         }))
                         .child(command.label())
-                        .child(if is_selected {
+                        .child(if let Some(reason) = unavailable {
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(reason)
+                        } else if is_selected {
                             div()
                                 .text_size(px(10.))
                                 .font_family(theme::MONO)
@@ -10920,10 +11060,57 @@ mod tests {
         test(entity, cx);
     }
 
+    fn with_app_platform(
+        paths: AppPaths,
+        activation: Arc<dyn lapcraft_platform::ActivationPolicy>,
+        hide_from_dock_supported: bool,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_platform(
+                paths,
+                Arc::new(MemorySecretStore::new()),
+                Arc::new(UreqTransport::new()),
+                None,
+                ActivationConfig {
+                    policy: activation,
+                    hide_from_dock_supported,
+                },
+                window,
+                cx,
+            )
+        });
+        test(entity, cx);
+    }
+
     fn drive_app(entity: &Entity<AppState>, cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.drive_tasks(window, cx));
         });
+    }
+
+    struct RecordingActivationPolicy {
+        calls: Mutex<Vec<bool>>,
+    }
+
+    impl RecordingActivationPolicy {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn calls(&self) -> Vec<bool> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl lapcraft_platform::ActivationPolicy for RecordingActivationPolicy {
+        fn set(&self, hide_from_dock: bool) {
+            self.calls.lock().unwrap().push(hide_from_dock);
+        }
     }
 
     struct FakeTransport {
@@ -12196,6 +12383,76 @@ mod tests {
                 Settings::load(&config_path).library_grouping,
                 LibraryGrouping::Event
             );
+        });
+    }
+
+    #[test]
+    fn hide_from_dock_toggle_persists_and_applies_activation_policy() {
+        let paths = temp_paths("hide-from-dock-toggle");
+        let config_path = paths.config_dir.join("settings.json");
+        Settings {
+            hide_from_dock: true,
+            ..Settings::default()
+        }
+        .save(&config_path)
+        .unwrap();
+        let activation = RecordingActivationPolicy::new();
+        with_app_platform(paths, activation.clone(), true, |entity, cx| {
+            entity.read_with(cx, |app, _| assert!(app.settings.hide_from_dock));
+            assert_eq!(activation.calls(), vec![true]);
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.hide_from_dock);
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Hide from Dock"))
+                );
+            });
+            assert!(!Settings::load(&config_path).hide_from_dock);
+            assert_eq!(activation.calls(), vec![true, false]);
+        });
+    }
+
+    #[test]
+    fn hide_from_dock_unavailable_without_platform_support() {
+        let paths = temp_paths("hide-from-dock-unavailable");
+        let config_path = paths.config_dir.join("settings.json");
+        let activation = RecordingActivationPolicy::new();
+        with_app_platform(paths, activation.clone(), false, |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert!(!app.hide_from_dock_supported);
+                assert!(!app.has_desktop_settings());
+                assert!(
+                    app.palette_command_unavailable(PaletteCommand::ToggleHideFromDock)
+                        .is_some()
+                );
+            });
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.hide_from_dock);
+                assert!(
+                    app.notice.as_ref().is_some_and(|notice| {
+                        notice.text.to_lowercase().contains("unavailable")
+                    })
+                );
+            });
+            assert!(!Settings::load(&config_path).hide_from_dock);
+            assert!(activation.calls().is_empty());
         });
     }
 

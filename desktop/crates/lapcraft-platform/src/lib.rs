@@ -3,6 +3,45 @@ use lapcraft_app::secrets::{SecretError, SecretStore};
 
 pub use lapcraft_app::secrets::GRIDSTATS_API_KEY;
 
+pub trait ActivationPolicy: Send + Sync {
+    fn set(&self, hide_from_dock: bool);
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemActivationPolicy;
+
+impl SystemActivationPolicy {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn noop() -> Self {
+        Self
+    }
+}
+
+impl ActivationPolicy for SystemActivationPolicy {
+    fn set(&self, hide_from_dock: bool) {
+        #[cfg(target_os = "macos")]
+        {
+            let Some(mtm) = objc2::MainThreadMarker::new() else {
+                return;
+            };
+            let policy = if hide_from_dock {
+                objc2_app_kit::NSApplicationActivationPolicy::Accessory
+            } else {
+                objc2_app_kit::NSApplicationActivationPolicy::Regular
+            };
+            let _ =
+                objc2_app_kit::NSApplication::sharedApplication(mtm).setActivationPolicy(policy);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = hide_from_dock;
+        }
+    }
+}
+
 pub struct SystemSecretStore {
     service: String,
 }

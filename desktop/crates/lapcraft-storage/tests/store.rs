@@ -342,6 +342,29 @@ fn settings_round_trip_new_fields_and_reset_on_corrupt_json() {
 }
 
 #[test]
+fn settings_hide_from_dock_defaults_round_trips_and_sanitizes() {
+    let root = temp_root("hide-from-dock");
+    let path = root.join("settings.json");
+    fs::write(&path, br#"{"ps5_ip":"192.168.1.50"}"#).unwrap();
+    assert!(!Settings::load(&path).hide_from_dock);
+
+    let mut settings = Settings::default();
+    assert!(!settings.hide_from_dock);
+    settings.hide_from_dock = true;
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path);
+    assert!(loaded.hide_from_dock);
+    assert!(
+        Settings {
+            hide_from_dock: true,
+            ..Settings::default()
+        }
+        .sanitize()
+        .hide_from_dock
+    );
+}
+
+#[test]
 fn android_library_archive_fixture_imports_with_metadata_and_clip() {
     let root = temp_root("android-archive-fixture");
     let bytes =
