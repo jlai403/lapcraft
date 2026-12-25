@@ -46,7 +46,7 @@ class HttpCommunityApi(
         if (!response.ok) return refused(response)
         val body = decode<AccountBody>(response)
             ?: return CommunityOutcome.Failed("The server returned an unreadable account.")
-        return CommunityOutcome.Ok(AccountProfile(body.email, body.psn))
+        return CommunityOutcome.Ok(AccountProfile(body.id, body.email, body.psn))
     }
 
     override suspend fun setPsn(psn: String?): CommunityOutcome<AccountProfile> {
@@ -55,7 +55,7 @@ class HttpCommunityApi(
         if (!response.ok) return refused(response)
         val decoded = decode<AccountBody>(response)
             ?: return CommunityOutcome.Failed("The server returned an unreadable account.")
-        return CommunityOutcome.Ok(AccountProfile(decoded.email, decoded.psn))
+        return CommunityOutcome.Ok(AccountProfile(decoded.id, decoded.email, decoded.psn))
     }
 
     override suspend fun settings(): CommunityOutcome<Map<String, String>> {
@@ -92,6 +92,19 @@ class HttpCommunityApi(
             cursor?.let { add("cursor=" + encode(it)) }
         }
         val response = send("GET", "/v1/community/laps?" + params.joinToString("&"))
+        return boardPage(response)
+    }
+
+    override suspend fun ownLaps(cursor: String?): CommunityOutcome<BoardPage> {
+        val path = buildString {
+            append("/v1/me/laps")
+            cursor?.let { append("?cursor=").append(encode(it)) }
+        }
+        val response = send("GET", path)
+        return boardPage(response)
+    }
+
+    private fun boardPage(response: Response): CommunityOutcome<BoardPage> {
         if (!response.ok) return refused(response)
         val body = decode<BoardResponse>(response)
             ?: return CommunityOutcome.Failed("The server returned an unreadable board.")
@@ -345,7 +358,7 @@ class HttpCommunityApi(
         }
     }
 
-    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8").replace("%7E", "~")
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)

@@ -96,6 +96,7 @@ fun SettingsScreen(
     suspend fun syncAccount() {
         when (val result = api.me()) {
             is CommunityOutcome.Ok -> {
+                tokens.saveAccountId(result.value.id)
                 settings.accountEmail = result.value.email
                 accountEmail = result.value.email
                 accountStatus = null

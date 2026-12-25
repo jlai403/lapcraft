@@ -50,7 +50,7 @@ class HttpCommunityApiTest {
 
         val result = api.me()
 
-        assertEquals(CommunityOutcome.Ok(AccountProfile("driver@example.com", "Skino")), result)
+        assertEquals(CommunityOutcome.Ok(AccountProfile("a", "driver@example.com", "Skino")), result)
         assertEquals("GET", method)
         assertEquals("/v1/me", path)
         assertEquals("Bearer token", authorization)
@@ -60,7 +60,8 @@ class HttpCommunityApiTest {
     fun `setPsn sends the value and an empty value clears it`() = runBlocking {
         val api = HttpCommunityApi(start("""{"id":"a","email":"driver@example.com","psn":null}""")) { "token" }
 
-        api.setPsn("Skino2024")
+        val updated = api.setPsn("Skino2024")
+        assertEquals(CommunityOutcome.Ok(AccountProfile("a", "driver@example.com", null)), updated)
         assertEquals("PUT", method)
         assertEquals("/v1/me", path)
         assertTrue(body.contains("\"psn\":\"Skino2024\""))
@@ -137,5 +138,48 @@ class HttpCommunityApiTest {
         assertTrue(query.contains("q=suzuka"))
         assertTrue(query.contains("kind=daily"))
         assertTrue(query.contains("sort=fastest"))
+    }
+
+    @Test
+    fun `ownLaps reads a page without a cursor`() = runBlocking {
+        val api = HttpCommunityApi(start(BOARD_RESPONSE)) { "token" }
+
+        val result = api.ownLaps()
+
+        val page = (result as CommunityOutcome.Ok).value
+        assertEquals(1, page.laps.size)
+        assertEquals("l1", page.laps[0].id)
+        assertEquals("Suzuka Circuit", page.laps[0].trackLabel)
+        assertEquals("2026-12-11T20:00:10.000Z", page.laps[0].publishedAt)
+        assertEquals(null, page.next)
+        assertEquals("GET", method)
+        assertEquals("/v1/me/laps", path)
+        assertEquals("", query)
+        assertEquals("Bearer token", authorization)
+    }
+
+    @Test
+    fun `ownLaps sends the cursor and returns next`() = runBlocking {
+        val next = "2026-12-11T20:00:10.000Z~l1"
+        val api = HttpCommunityApi(
+            start(BOARD_RESPONSE.replace("""],"next":null}""", """],"next":"$next"}""")),
+        ) { "token" }
+
+        val result = api.ownLaps(next)
+
+        val page = (result as CommunityOutcome.Ok).value
+        assertEquals(next, page.next)
+        assertEquals("GET", method)
+        assertEquals("/v1/me/laps", path)
+        assertEquals("cursor=2026-12-11T20%3A00%3A10.000Z~l1", query)
+        assertEquals("Bearer token", authorization)
+    }
+
+    private companion object {
+        const val BOARD_RESPONSE =
+            """{"laps":[{"id":"l1","lapTimeMs":95842,"trackId":"suzuka",""" +
+                """"trackLabel":"Suzuka Circuit","carName":"Dallara SF23","driverPsnId":"Skino","driverCountry":"GB",""" +
+                """"capturedAt":"2026-12-11T20:00:00.000Z","publishedAt":"2026-12-11T20:00:10.000Z",""" +
+                """"event":null,"hasClip":false}],"next":null}"""
     }
 }
