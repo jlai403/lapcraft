@@ -119,6 +119,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    sourceSets["test"].resources.srcDir(rootProject.file("../conformance"))
 }
 
 // Robolectric's MavenArtifactFetcher bypasses Gradle's cache, retries and mirrors at test runtime, so resolve android-all as a real dependency and point it at the copy.

@@ -11,10 +11,14 @@ lapcraft-app = { path = "../lapcraft-app" }
 lapcraft-domain = { path = "../lapcraft-domain" }
 lapcraft-formats = { path = "../lapcraft-formats" }
 lapcraft-media = { path = "../lapcraft-media" }
+lapcraft-platform = { path = "../lapcraft-platform" }
 lapcraft-playback = { path = "../lapcraft-playback" }
 image = { version = "0.25", default-features = false }
 lapcraft-storage = { path = "../lapcraft-storage" }
 time = { version = "0.3", features = ["formatting"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }

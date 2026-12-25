@@ -7,6 +7,7 @@ use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use lapcraft_domain::profile::{DriverProfile, valid_archive_profile};
 use lapcraft_formats::{LapOrigin, LapRecord, validate_record};
 
 pub const MAX_ENTRIES: usize = 100_000;
@@ -30,6 +31,7 @@ pub struct ImportReport {
     pub laps: usize,
     pub skipped: usize,
     pub failed: usize,
+    pub profiles: Vec<DriverProfile>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,6 +71,7 @@ fn import_into(
         return Err(ArchiveError::Invalid("too many archive entries".to_owned()));
     }
     let mut manifest: Option<LibraryManifest> = None;
+    let mut profiles: Vec<DriverProfile> = Vec::new();
     let mut read_bytes: u64 = 0;
     for index in 0..archive.len() {
         let mut entry = archive
@@ -96,6 +99,9 @@ fn import_into(
             "profiles.json" => {
                 let data = read_limited(&mut entry, MAX_PROFILES_BYTES)?;
                 read_bytes += data.len() as u64;
+                let parsed =
+                    serde_json::from_slice::<Vec<DriverProfile>>(&data).unwrap_or_default();
+                profiles = parsed.into_iter().filter(valid_archive_profile).collect();
             }
             _ => {
                 let relative = safe_entry_path(&name)?;
@@ -125,7 +131,10 @@ fn import_into(
         )));
     }
 
-    let mut report = ImportReport::default();
+    let mut report = ImportReport {
+        profiles,
+        ..ImportReport::default()
+    };
     for entry in fs::read_dir(staging)? {
         let dir = entry?.path();
         if !dir.is_dir() {

@@ -1,19 +1,32 @@
 mod capture;
 mod catalog;
+pub mod events;
 mod library;
+pub mod net;
 mod player;
+pub mod profiles;
 mod reencode;
 mod replay;
+pub mod secrets;
 
 pub use capture::{
     CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState, capture_save_lap, start_capture,
 };
 pub use catalog::Catalog;
+pub use events::{
+    RefreshResult, auto_tag_lap, event_suggestions, refresh_events, repair_championship_tags,
+    repair_daily_tags,
+};
 pub use library::{LibrarySort, fastest_per_track, sort_summaries};
+pub use net::{HttpRequest, HttpResponse, HttpTransport, UreqTransport};
 pub use player::{
     LapEvent, LapEventType, LapStats, PlaybackClock, PlayerSample, format_lap_time,
     interpolate_sample, lap_events, lap_samples, lap_stats_line, lap_time_ms, speed_unit,
     speed_value, stats_at,
+};
+pub use profiles::{
+    GridStatsClient, ProfileError, merge_imported_profiles, parse_api_profile, parse_api_profiles,
+    parse_gridstats_profile, refresh_profiles, stale_driver_psns,
 };
 pub use reencode::{ReencodeEvent, ReencodeHandle, start_reencode};
 pub use replay::{

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use lapcraft_domain::LapTimeSource;
+pub use lapcraft_domain::events::{EventKind, EventTag};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TyreCompound {
@@ -120,6 +121,18 @@ impl TyreCompound {
         }
     }
 
+    pub fn tier_name(self) -> &'static str {
+        match self.tier() {
+            TyreTier::Hard => "Hard",
+            TyreTier::Medium => "Medium",
+            TyreTier::Soft => "Soft",
+            TyreTier::Intermediate => "Intermediate",
+            TyreTier::Wet => "Wet",
+            TyreTier::Dirt => "Dirt",
+            TyreTier::Snow => "Snow",
+        }
+    }
+
     pub fn from_code(code: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -132,78 +145,6 @@ impl TyreCompound {
             .into_iter()
             .find(|compound| compound.family().eq_ignore_ascii_case(value))
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum EventKind {
-    Daily,
-    TimeTrial,
-    Championship,
-}
-
-impl EventKind {
-    pub fn wire(self) -> &'static str {
-        match self {
-            Self::Daily => "daily",
-            Self::TimeTrial => "time-trial",
-            Self::Championship => "championship",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Daily => "Daily",
-            Self::TimeTrial => "Time Trial",
-            Self::Championship => "World Series",
-        }
-    }
-
-    pub fn from_wire(value: &str) -> Self {
-        match value {
-            "daily" => Self::Daily,
-            "time-trial" => Self::TimeTrial,
-            _ => Self::Championship,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EventTag {
-    pub id: String,
-    pub kind: EventKind,
-    pub label: String,
-    #[serde(default)]
-    pub series: Option<String>,
-    #[serde(default)]
-    pub round: Option<i32>,
-    #[serde(default)]
-    pub car_class: Option<String>,
-    #[serde(default)]
-    pub auto: bool,
-    #[serde(default)]
-    pub start_ms: Option<i64>,
-    #[serde(default)]
-    pub end_ms: Option<i64>,
-}
-
-impl EventTag {
-    pub fn match_key(&self) -> String {
-        if self.id.starts_with("manual-") {
-            format!("manual-{}", normalize_label(&self.label))
-        } else {
-            self.id.clone()
-        }
-    }
-}
-
-fn normalize_label(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| character.is_alphanumeric())
-        .collect::<String>()
-        .to_lowercase()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
