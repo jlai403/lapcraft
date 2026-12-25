@@ -42,6 +42,7 @@ A driver can publish a lap to a community of signed-in accounts, and fetch someo
 - Unpublish deletes the lap from the server and retires its id.
 - Takedown is reversible: it hides a published lap and keeps its bytes. Suspension blocks API use and hides the account's laps, and the audit log is append-only with no email or PSN.
 - A fetched lap is a library lap: read-only, never auto published, excluded from export.
+- Published state is account-scoped: the library stays device-local and unchanged by account, and only the account that published a lap gets its Published state, Yours entry, Unpublish and Upload replay. Yours is a server-backed list of the signed-in account's published laps.
 - Comparison scope in v1 is track plus event. Track plus car later.
 - Listed requires a non-empty track id, an assigned driver, and a passing check.
 - Telemetry is validated server-side on publish. Clips are validated at container level only.
@@ -80,6 +81,7 @@ api/src/
     set-visibility.ts
     fetch-lap.ts
     browse-community.ts
+    own-laps.ts
     report-lap.ts
     moderate-lap.ts
     moderate-account.ts
@@ -212,7 +214,7 @@ publishLap(deps, cmd: PublishLap): Promise<Result<LapDto, Refusal>>
 ### Two interfaces per context
 
 - `LapRepository`: `findById`, `save`. Aggregate work only.
-- `CommunityQueries`: `listed(...)`, `byOwner(...)`. Returns `LapDto` straight from SQL. Reads never hydrate a `Lap`.
+- `CommunityQuery`: `browse(...)`, `ownPublished(...)`. Returns board pages straight from SQL. Reads never hydrate a `Lap`.
 
 Rule: a query for display lives in `CommunityQueries`; anything about to be modified comes from `LapRepository`.
 
@@ -390,6 +392,7 @@ A clip is uploaded after the lap is published, in 8 MiB parts through the Worker
 | GET | `/v1/me` | account id, email, and PSN |
 | PUT | `/v1/me` | set or clear the PSN (`{ psn: string \| null }`) |
 | GET | `/v1/me/settings` | the account's synced preferences |
+| GET | `/v1/me/laps` | the caller's own published laps, newest first |
 | PUT | `/v1/me/settings` | merge preference keys and return the full set |
 | POST | `/v1/laps` | create draft, returns `{id}` |
 | PUT | `/v1/laps/{id}/telemetry` | `application/octet-stream`, validate and store |
@@ -461,6 +464,14 @@ type BoardPage = {
 ```
 
 The cursor is opaque to the client and carries its sort, so a cursor from one sort is refused rather than silently reinterpreted. The feed groups rows by event in first-appearance order, so a page boundary can split a group.
+
+### Own published laps
+
+```
+GET /v1/me/laps?cursor=&limit=
+```
+
+Implemented by the `listOwnLaps` use case over the `CommunityQuery.ownPublished` query. The response is `{ laps: BoardLapDto[], next: string | null }`, newest first. The opaque cursor is `<publishedAt>~<id>`, `limit` is 1..50 and defaults to 30. Deleted, taken-down, non-published and suspended-owner rows are excluded. The board query keeps excluding the caller's own laps.
 
 ### Errors
 
@@ -546,8 +557,8 @@ android/
 - `:community` has no Android and no Compose. `HttpURLConnection` and kotlinx.serialization, as with GridStats.
 - `:app` supplies the token through a `TokenProvider` port.
 - `:app` shows the community in its own tab, between Library and Record. The tab is search-first and paged; the library keeps showing only local laps.
-- `LapRecord.schemaVersion = 3` gains `published: PublishedRef?` (id, state, visibility, publishedAt). Readers tolerate v2.
-- **Capabilities are computed once**, in `:core`, as `LapSummary.actions` derived from `origin` and publish state. A fetched lap yields no `Publish` and no `Edit`. Screens and the edit sheet read that set instead of testing `origin`.
+- `LapRecord.schemaVersion = 4` adds `published.accountId` to `PublishedRef` (id, state, visibility, publishedAt, accountId). Readers tolerate v2 and v3.
+- **Capabilities are computed once**, in `:core`, as `LapSummary.actions` derived from `origin` and publish state for the signed-in account. A fetched lap yields no `Publish` and no `Edit`. A lap published by another account yields only `Edit`. Screens and the edit sheet read that set instead of testing `origin`.
 
 ## Testing
 
