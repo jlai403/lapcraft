@@ -1,5 +1,6 @@
 pub mod capture;
 pub mod clip;
+pub mod events;
 pub mod hud;
 pub mod lap;
 pub mod model;

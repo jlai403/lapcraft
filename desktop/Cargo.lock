@@ -3173,8 +3173,10 @@ version = "0.1.0"
 dependencies = [
  "image",
  "lapcraft-conformance",
+ "lapcraft-formats",
  "serde",
  "serde_json",
+ "time",
 ]
 
 [[package]]

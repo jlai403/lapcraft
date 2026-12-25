@@ -66,6 +66,12 @@
       "area": "compare",
       "path": "compare/alignment.json",
       "sha256": "007d563aef55bc9a8f4995898c115d0883ca307fd300ba649d0a5657a80e0738"
+    },
+    {
+      "id": "events/tags",
+      "area": "events",
+      "path": "events/tags.json",
+      "sha256": "e1d82e0ed73d5183b41e40334becf6a058686a0ff5cda9892b5cf84c6eab64fe"
     }
   ]
 }

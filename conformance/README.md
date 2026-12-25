@@ -16,12 +16,13 @@ not copies of Android source.
 Fixtures are generated from the Android implementation or the repository
 reference tools, not written by hand. The opt-in Android
 `ConformanceWriteTest`, `SessionConformanceWriteTest`,
-`ReplayConformanceWriteTest` and `CompareConformanceWriteTest` write
+`ReplayConformanceWriteTest`, `CompareConformanceWriteTest` and
+`EventTagsConformanceWriteTest` write
 `protocol/packet-a-basic.json`, `records/lap-record-v3.json`,
 `telemetry/lap-telemetry-v2.json`, `archive/library-format2.zip`,
-`replay/clip-rules.json`, `replay/hud-sync.json` and
-`compare/alignment.json` when `LAPCRAFT_WRITE_CONFORMANCE` points at this
-directory. The archive fixture
+`replay/clip-rules.json`, `replay/hud-sync.json`,
+`compare/alignment.json` and `events/tags.json` when
+`LAPCRAFT_WRITE_CONFORMANCE` points at this directory. The archive fixture
 uses a fixed export timestamp and fixed zip entry times so the bytes stay
 deterministic.
 
