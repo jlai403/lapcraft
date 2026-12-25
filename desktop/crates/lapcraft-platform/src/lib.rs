@@ -1,6 +1,9 @@
 use keyring::{Entry, Error};
 use lapcraft_app::secrets::{SecretError, SecretStore};
 
+mod instance;
+
+pub use instance::{InstanceBridge, InstanceCommand, InstanceError, SingleInstance};
 pub use lapcraft_app::secrets::GRIDSTATS_API_KEY;
 
 pub trait ActivationPolicy: Send + Sync {
