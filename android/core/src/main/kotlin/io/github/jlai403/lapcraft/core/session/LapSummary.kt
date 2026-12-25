@@ -30,13 +30,19 @@ data class LapSummary(
     val origin: LapOrigin = LapOrigin.Captured,
     val published: PublishedRef? = null,
     val actions: Set<LapAction> = lapActions(origin, published),
+    val publishedHere: Boolean = false,
+    val publishedElsewhere: Boolean = false,
 )
 
 enum class LapAction { Publish, Unpublish, Edit }
 
-fun lapActions(origin: LapOrigin, published: PublishedRef?): Set<LapAction> {
+fun PublishedRef.isActiveFor(accountId: String?): Boolean =
+    accountId != null && this.accountId == accountId
+
+fun lapActions(origin: LapOrigin, published: PublishedRef?, accountId: String? = null): Set<LapAction> {
     if (origin == LapOrigin.Fetched) return emptySet()
-    return if (published == null) setOf(LapAction.Publish, LapAction.Edit) else setOf(LapAction.Unpublish, LapAction.Edit)
+    if (published == null) return setOf(LapAction.Publish, LapAction.Edit)
+    return if (published.isActiveFor(accountId)) setOf(LapAction.Unpublish, LapAction.Edit) else setOf(LapAction.Edit)
 }
 
 enum class LapSort { Newest, Fastest, Track, Event }
