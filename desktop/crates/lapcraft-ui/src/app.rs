@@ -988,6 +988,7 @@ enum SecretOutcome {
     },
     Saved {
         value: String,
+        prior_store_may_hold_key: bool,
         result: Result<(), SecretError>,
     },
     Deleted(Result<(), SecretError>),
@@ -1086,9 +1087,10 @@ struct AppState {
     event_cache_store: EventCacheStore,
     event_cache: EventCacheFile,
     gridstats_key: Option<String>,
-    gridstats_key_persisted: bool,
+    credential_store_may_hold_key: bool,
     gridstats_key_session_only: bool,
     secret_generation: u64,
+    secret_pending_saves: usize,
     key_storage_available: bool,
     key_status: Option<String>,
     event_status: Option<String>,
@@ -1246,9 +1248,10 @@ impl AppState {
             event_cache_store,
             event_cache,
             gridstats_key: None,
-            gridstats_key_persisted: false,
+            credential_store_may_hold_key: true,
             gridstats_key_session_only: false,
             secret_generation: 0,
+            secret_pending_saves: 0,
             key_storage_available: true,
             key_status: None,
             event_status: None,
@@ -2673,6 +2676,7 @@ impl AppState {
             return;
         }
         let operation = self.secret_queue.remove(0);
+        let prior_store_may_hold_key = self.credential_store_may_hold_key;
         let secrets = self.secrets.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -2683,7 +2687,11 @@ impl AppState {
                 },
                 SecretOperation::Save(value) => {
                     let result = secrets.set(GRIDSTATS_API_KEY, &value);
-                    SecretOutcome::Saved { value, result }
+                    SecretOutcome::Saved {
+                        value,
+                        prior_store_may_hold_key,
+                        result,
+                    }
                 }
                 SecretOperation::Delete => {
                     SecretOutcome::Deleted(secrets.delete(GRIDSTATS_API_KEY))
@@ -2721,6 +2729,11 @@ impl AppState {
         match outcome {
             SecretOutcome::Loaded { generation, result } => {
                 if generation != self.secret_generation {
+                    if matches!(result, Ok(None)) {
+                        self.credential_store_may_hold_key = false;
+                    } else if matches!(result, Ok(Some(_))) {
+                        self.credential_store_may_hold_key = true;
+                    }
                     return;
                 }
                 match result {
@@ -2728,17 +2741,16 @@ impl AppState {
                         if self.gridstats_key.is_none() {
                             self.gridstats_key = Some(key);
                         }
-                        self.gridstats_key_persisted = true;
+                        self.credential_store_may_hold_key = true;
                         self.gridstats_key_session_only = false;
                         self.key_storage_available = true;
                     }
                     Ok(None) => {
-                        self.gridstats_key_persisted = false;
+                        self.credential_store_may_hold_key = false;
                         self.gridstats_key_session_only = false;
                         self.key_storage_available = true;
                     }
                     Err(SecretError::Unavailable(_)) => {
-                        self.gridstats_key_persisted = false;
                         self.gridstats_key_session_only = false;
                         self.key_storage_available = false;
                         self.key_status = Some(
@@ -2747,7 +2759,6 @@ impl AppState {
                         );
                     }
                     Err(SecretError::Failed(message)) => {
-                        self.gridstats_key_persisted = false;
                         self.gridstats_key_session_only = false;
                         self.key_storage_available = false;
                         self.key_status =
@@ -2755,11 +2766,16 @@ impl AppState {
                     }
                 }
             }
-            SecretOutcome::Saved { value, result } => {
+            SecretOutcome::Saved {
+                value,
+                prior_store_may_hold_key,
+                result,
+            } => {
+                self.secret_pending_saves = self.secret_pending_saves.saturating_sub(1);
                 let current = self.gridstats_key.as_deref() == Some(value.as_str());
                 match result {
                     Ok(()) => {
-                        self.gridstats_key_persisted = true;
+                        self.credential_store_may_hold_key = true;
                         self.gridstats_key_session_only = false;
                         self.key_storage_available = true;
                         self.key_status = Some("Saved to the system credential store.".to_owned());
@@ -2768,7 +2784,7 @@ impl AppState {
                         }
                     }
                     Err(SecretError::Unavailable(_)) => {
-                        self.gridstats_key_persisted = false;
+                        self.credential_store_may_hold_key = prior_store_may_hold_key;
                         self.gridstats_key_session_only = true;
                         self.key_storage_available = false;
                         self.key_status = Some(SESSION_ONLY_NOTICE.to_owned());
@@ -2777,7 +2793,7 @@ impl AppState {
                         }
                     }
                     Err(SecretError::Failed(message)) => {
-                        self.gridstats_key_persisted = false;
+                        self.credential_store_may_hold_key = prior_store_may_hold_key;
                         self.gridstats_key_session_only = true;
                         self.key_storage_available = false;
                         let text = format!(
@@ -2791,14 +2807,16 @@ impl AppState {
                 }
             }
             SecretOutcome::Deleted(Ok(())) => {
-                self.gridstats_key_persisted = false;
+                self.credential_store_may_hold_key = false;
                 self.gridstats_key_session_only = false;
                 self.key_status = Some("Cleared".to_owned());
                 self.set_notice("GridStats API key cleared", NoticeKind::Info);
             }
             SecretOutcome::Deleted(Err(error)) => {
-                if matches!(error, SecretError::Unavailable(_)) && !self.key_storage_available {
-                    self.gridstats_key_persisted = false;
+                if matches!(error, SecretError::Unavailable(_))
+                    && !self.credential_store_may_hold_key
+                    && self.gridstats_key_session_only
+                {
                     self.gridstats_key_session_only = false;
                     self.key_status = Some("Cleared".to_owned());
                     self.set_notice("GridStats API key cleared", NoticeKind::Info);
@@ -2823,8 +2841,8 @@ impl AppState {
             return;
         }
         self.secret_generation += 1;
+        self.secret_pending_saves += 1;
         self.gridstats_key = Some(raw.clone());
-        self.gridstats_key_persisted = true;
         self.gridstats_key_session_only = false;
         self.key_status = None;
         self.secret_queue.push(SecretOperation::Save(raw));
@@ -2838,14 +2856,14 @@ impl AppState {
         self.secret_generation += 1;
         self.gridstats_key = None;
         self.key_status = None;
-        if self.gridstats_key_session_only && !self.gridstats_key_persisted {
-            self.gridstats_key_persisted = false;
+        let needs_delete = self.credential_store_may_hold_key || self.secret_pending_saves > 0;
+        if needs_delete {
+            self.secret_queue.push(SecretOperation::Delete);
+            self.start_next_secret_op();
+        } else {
             self.gridstats_key_session_only = false;
             self.key_status = Some("Cleared".to_owned());
             self.set_notice("GridStats API key cleared", NoticeKind::Info);
-        } else {
-            self.secret_queue.push(SecretOperation::Delete);
-            self.start_next_secret_op();
         }
         cx.notify();
     }
@@ -11757,6 +11775,50 @@ mod tests {
         });
     }
 
+    struct ToggledSecretStore {
+        value: Mutex<Option<String>>,
+        fail_writes: Mutex<bool>,
+    }
+
+    impl ToggledSecretStore {
+        fn new(value: Option<&str>, fail_writes: bool) -> Self {
+            Self {
+                value: Mutex::new(value.map(str::to_owned)),
+                fail_writes: Mutex::new(fail_writes),
+            }
+        }
+
+        fn stored(&self) -> Option<String> {
+            self.value.lock().unwrap().clone()
+        }
+
+        fn set_failing(&self, fail_writes: bool) {
+            *self.fail_writes.lock().unwrap() = fail_writes;
+        }
+    }
+
+    impl SecretStore for ToggledSecretStore {
+        fn get(&self, _key: &str) -> Result<Option<String>, SecretError> {
+            Ok(self.stored())
+        }
+
+        fn set(&self, _key: &str, value: &str) -> Result<(), SecretError> {
+            if *self.fail_writes.lock().unwrap() {
+                return Err(SecretError::Unavailable("writes unavailable".to_owned()));
+            }
+            *self.value.lock().unwrap() = Some(value.to_owned());
+            Ok(())
+        }
+
+        fn delete(&self, _key: &str) -> Result<(), SecretError> {
+            if *self.fail_writes.lock().unwrap() {
+                return Err(SecretError::Unavailable("writes unavailable".to_owned()));
+            }
+            *self.value.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
     struct SlowSecretStore {
         started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
@@ -11965,6 +12027,126 @@ mod tests {
             let requests = transport.requests();
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0].bearer.as_deref(), Some("super_secret_key"));
+        });
+    }
+
+    #[test]
+    fn settings_clear_after_failed_delete_keeps_tracking_persisted_key() {
+        let paths = temp_paths("settings-secret-failed-delete");
+        let secrets = Arc::new(ToggledSecretStore::new(Some("stored_key"), true));
+        with_app_services(paths, secrets.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.gridstats_key.as_deref(), Some("stored_key"));
+                assert!(app.credential_store_may_hold_key);
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.gridstats_key, None);
+                assert!(app.credential_store_may_hold_key);
+                assert!(!app.key_storage_available);
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Could not clear"))
+                );
+                assert!(
+                    app.key_status
+                        .as_deref()
+                        .is_some_and(|status| status.contains("Could not clear"))
+                );
+            });
+            assert_eq!(secrets.stored().as_deref(), Some("stored_key"));
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.credential_store_may_hold_key);
+                assert_ne!(app.key_status.as_deref(), Some("Cleared"));
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Could not clear"))
+                );
+            });
+            assert_eq!(secrets.stored().as_deref(), Some("stored_key"));
+            secrets.set_failing(false);
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.gridstats_key, None);
+                assert!(!app.credential_store_may_hold_key);
+                assert_eq!(app.key_status.as_deref(), Some("Cleared"));
+                assert_eq!(
+                    app.notice.as_ref().unwrap().text,
+                    "GridStats API key cleared"
+                );
+            });
+            assert_eq!(secrets.stored(), None);
+        });
+    }
+
+    #[test]
+    fn settings_clear_after_failed_overwrite_of_persisted_key_deletes_old_key() {
+        let paths = temp_paths("settings-secret-failed-overwrite");
+        let secrets = Arc::new(ToggledSecretStore::new(Some("old_key"), true));
+        with_app_services(paths, secrets.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.gridstats_key.as_deref(), Some("old_key"));
+                assert!(app.credential_store_may_hold_key);
+            });
+            cx.simulate_keystrokes("secondary-4");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.set_gridstats_field_text("new_key", window, cx);
+                    app.save_gridstats_key(window, cx);
+                });
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.gridstats_key.as_deref(), Some("new_key"));
+                assert!(app.credential_store_may_hold_key);
+                assert!(app.gridstats_key_session_only);
+                assert!(!app.key_storage_available);
+            });
+            assert_eq!(secrets.stored().as_deref(), Some("old_key"));
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.gridstats_key, None);
+                assert!(app.credential_store_may_hold_key);
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Could not clear"))
+                );
+            });
+            assert_eq!(secrets.stored().as_deref(), Some("old_key"));
+            secrets.set_failing(false);
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.gridstats_key, None);
+                assert!(!app.credential_store_may_hold_key);
+                assert!(!app.gridstats_key_session_only);
+                assert_eq!(app.key_status.as_deref(), Some("Cleared"));
+                assert_eq!(
+                    app.notice.as_ref().unwrap().text,
+                    "GridStats API key cleared"
+                );
+            });
+            assert_eq!(secrets.stored(), None);
         });
     }
 
