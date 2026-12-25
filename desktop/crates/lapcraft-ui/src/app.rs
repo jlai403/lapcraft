@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Action, App, AppContext as _, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle,
@@ -14,20 +14,30 @@ use gpui::{
     WindowBounds, WindowOptions, actions, canvas, div, fill, img, point, prelude::*, px, relative,
     rgb, rgba, size,
 };
+#[cfg(test)]
+use lapcraft_app::secrets::MemorySecretStore;
+use lapcraft_app::secrets::{GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
-    CaptureConfig, CaptureEvent, CaptureHandle, Catalog, LapEvent, LapEventType, LapStats,
-    LibrarySort, PlaybackClock, ReencodeEvent, ReencodeHandle, ReplayHandle, TelemetryUiState,
+    CaptureConfig, CaptureEvent, CaptureHandle, Catalog, GridStatsClient, HttpTransport, LapEvent,
+    LapEventType, LapStats, LibrarySort, PlaybackClock, ProfileError, ReencodeEvent,
+    ReencodeHandle, RefreshResult, ReplayHandle, TelemetryUiState, UreqTransport,
     fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
-    sort_summaries, speed_unit, speed_value, start_capture, start_reencode, stats_at,
+    refresh_events, sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture,
+    start_reencode, stats_at,
 };
 use lapcraft_domain::Sample;
 use lapcraft_domain::clip::{LapClock, TrackAlignment, TrackProgress, TrackProgressTable};
+use lapcraft_domain::profile::{
+    DriverProfile, RATING_MAX_AGE_MS, needs_refresh, rating_with_age_label,
+};
 use lapcraft_formats::{
-    EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv, setup_label,
+    EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv, polyphony_region_folder,
+    setup_label,
 };
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
-    AppPaths, ImportReport, LapStore, LapSummary, Settings, default_paths, export_archive,
+    AppPaths, DriverProfileStore, EventCacheFile, EventCacheStore, ImportReport, LapStore,
+    LapSummary, LibraryGrouping, ProfileBook, Settings, default_paths, export_archive,
     import_archive,
 };
 
@@ -103,6 +113,24 @@ actions!(
         ReplayAudioNext,
         ReplayDiscard,
         ReplaySave,
+        ToggleUnits,
+        ToggleHud,
+        ToggleEventTags,
+        RefreshEvents,
+        SaveOwnerPsn,
+        ClearOwnerProfile,
+        RefreshOwnerProfile,
+        SaveGridStatsKey,
+        ClearGridStatsKey,
+        RefreshStaleProfiles,
+        CycleDefaultSpeed,
+        CycleChartWindow,
+        ToggleOpenEditAfterCapture,
+        CycleLibraryGrouping,
+        CopyDiagnostics,
+        ImportArchivesFromSettings,
+        ExportArchiveFromSettings,
+        ToggleAnalyticsInternal,
         Quit,
     ]
 );
@@ -142,6 +170,7 @@ enum Overlay {
     ImportArchive,
     EditLap,
     ExportArchive,
+    RemoveProfile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,11 +245,27 @@ enum PaletteCommand {
     CycleDefaultCodec,
     CycleDefaultKeyframes,
     CycleDefaultAudio,
+    ToggleEventTags,
+    RefreshEvents,
+    SaveOwnerPsn,
+    ClearOwnerProfile,
+    RefreshOwnerProfile,
+    SaveGridStatsKey,
+    ClearGridStatsKey,
+    RefreshStaleProfiles,
+    CycleDefaultSpeed,
+    CycleChartWindow,
+    ToggleOpenEditAfterCapture,
+    CycleLibraryGrouping,
+    CopyDiagnostics,
+    ImportArchivesFromSettings,
+    ExportArchiveFromSettings,
+    ToggleAnalyticsInternal,
     Quit,
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 58] = [
+    const ALL: [Self; 74] = [
         Self::GoLibrary,
         Self::GoRecord,
         Self::GoSettings,
@@ -278,6 +323,22 @@ impl PaletteCommand {
         Self::CycleDefaultCodec,
         Self::CycleDefaultKeyframes,
         Self::CycleDefaultAudio,
+        Self::ToggleEventTags,
+        Self::RefreshEvents,
+        Self::SaveOwnerPsn,
+        Self::ClearOwnerProfile,
+        Self::RefreshOwnerProfile,
+        Self::SaveGridStatsKey,
+        Self::ClearGridStatsKey,
+        Self::RefreshStaleProfiles,
+        Self::CycleDefaultSpeed,
+        Self::CycleChartWindow,
+        Self::ToggleOpenEditAfterCapture,
+        Self::CycleLibraryGrouping,
+        Self::CopyDiagnostics,
+        Self::ImportArchivesFromSettings,
+        Self::ExportArchiveFromSettings,
+        Self::ToggleAnalyticsInternal,
         Self::Quit,
     ];
 
@@ -340,6 +401,22 @@ impl PaletteCommand {
             Self::CycleDefaultCodec => "Cycle default replay codec",
             Self::CycleDefaultKeyframes => "Cycle default replay keyframes",
             Self::CycleDefaultAudio => "Cycle default replay audio",
+            Self::ToggleEventTags => "Toggle event tags",
+            Self::RefreshEvents => "Refresh event tags",
+            Self::SaveOwnerPsn => "Save owner PSN",
+            Self::ClearOwnerProfile => "Clear owner profile",
+            Self::RefreshOwnerProfile => "Refresh owner profile",
+            Self::SaveGridStatsKey => "Save GridStats API key",
+            Self::ClearGridStatsKey => "Clear GridStats API key",
+            Self::RefreshStaleProfiles => "Refresh stale driver profiles",
+            Self::CycleDefaultSpeed => "Cycle default playback speed",
+            Self::CycleChartWindow => "Cycle chart window",
+            Self::ToggleOpenEditAfterCapture => "Toggle open lap details after saving",
+            Self::CycleLibraryGrouping => "Cycle library grouping",
+            Self::CopyDiagnostics => "Copy diagnostics",
+            Self::ImportArchivesFromSettings => "Import library backup from settings",
+            Self::ExportArchiveFromSettings => "Export library archive from settings",
+            Self::ToggleAnalyticsInternal => "Toggle analytics internal",
             Self::Quit => "Quit LapCraft",
         }
     }
@@ -882,6 +959,40 @@ fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> 
 
 type ExportTask = Receiver<Result<(usize, u64, PathBuf), String>>;
 
+enum SecretOperation {
+    Load,
+    Save(String),
+    Delete,
+}
+
+enum SecretOutcome {
+    Loaded(Result<Option<String>, SecretError>),
+    Saved {
+        value: String,
+        result: Result<(), SecretError>,
+    },
+    Deleted(Result<(), SecretError>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileFetchKind {
+    Owner,
+    Stale,
+    Single,
+}
+
+struct ProfileFetchOutcome {
+    kind: ProfileFetchKind,
+    results: Vec<(String, Result<DriverProfile, ProfileError>)>,
+}
+
+const DEFAULT_PLAYBACK_SPEEDS: [f32; 4] = [0.5, 1.0, 1.5, 2.0];
+const CHART_WINDOW_OPTIONS: [i32; 4] = [2, 3, 5, 10];
+const GRIDSTATS_URL: &str = "https://gt-gridstats.com";
+const GRAN_TURISMO_URL: &str = "https://www.gran-turismo.com";
+const SESSION_ONLY_NOTICE: &str =
+    "Saved for this session. System credential storage is unavailable.";
+
 struct CompareState {
     primary: PlayerState,
     reference: PlayerState,
@@ -949,6 +1060,23 @@ struct AppState {
     paths: AppPaths,
     store: LapStore,
     catalog: Arc<Catalog>,
+    transport: Arc<dyn HttpTransport>,
+    secrets: Arc<dyn SecretStore>,
+    profile_store: DriverProfileStore,
+    profile_book: ProfileBook,
+    event_cache_store: EventCacheStore,
+    event_cache: EventCacheFile,
+    gridstats_key: Option<String>,
+    key_storage_available: bool,
+    key_status: Option<String>,
+    event_status: Option<String>,
+    profile_status: Option<String>,
+    event_refresh_task: Option<Receiver<RefreshResult>>,
+    profile_task: Option<Receiver<ProfileFetchOutcome>>,
+    secret_task: Option<Receiver<SecretOutcome>>,
+    secret_queue: Vec<SecretOperation>,
+    diagnostics: String,
+    pending_remove_psn: Option<String>,
     settings: Settings,
     settings_path: PathBuf,
     section: Section,
@@ -994,6 +1122,8 @@ struct AppState {
     nav_handles: Vec<FocusHandle>,
     search_field: Entity<TextField>,
     ps5_field: Entity<TextField>,
+    owner_field: Entity<TextField>,
+    gridstats_field: Entity<TextField>,
     import_field: Entity<TextField>,
     palette_field: Entity<TextField>,
     overlay_handle: FocusHandle,
@@ -1002,15 +1132,41 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_paths(default_paths(), window, cx)
+    #[cfg(test)]
+    fn new_with_paths(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_services(paths, Arc::new(MemorySecretStore::new()), window, cx)
     }
 
-    fn new_with_paths(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new_with_services(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_services_and_transport(
+            paths,
+            secrets,
+            Arc::new(UreqTransport::new()),
+            window,
+            cx,
+        )
+    }
+
+    fn new_with_services_and_transport(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        transport: Arc<dyn HttpTransport>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let store = LapStore::new(paths.data_dir.clone());
         let settings_path = paths.config_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
         let catalog = Arc::new(Catalog::new());
+        let profile_store = DriverProfileStore::new(&paths.config_dir);
+        let profile_book = profile_store.load();
+        let event_cache_store = EventCacheStore::new(&paths.cache_dir);
+        let event_cache = event_cache_store.load();
         let library = store.summaries();
         let focus_handle = cx.focus_handle().tab_stop(false);
         let nav_handles = Section::ALL
@@ -1025,6 +1181,9 @@ impl AppState {
         let search_field =
             cx.new(|cx| TextField::new(cx, "search-field", "Search track, car or driver", 4));
         let ps5_field = cx.new(|cx| TextField::new(cx, "ps5-field", "192.168.1.50", 4));
+        let owner_field = cx.new(|cx| TextField::new(cx, "owner-field", "Your PSN ID", 4));
+        let gridstats_field =
+            cx.new(|cx| TextField::new(cx, "gridstats-field", "GridStats API key", 4));
         let import_field =
             cx.new(|cx| TextField::new(cx, "import-field", "Path to library backup .zip", 4));
         let palette_field = cx.new(|cx| TextField::new(cx, "palette-field", "Type a command", 4));
@@ -1057,6 +1216,23 @@ impl AppState {
             paths,
             store,
             catalog,
+            transport,
+            secrets,
+            profile_store,
+            profile_book,
+            event_cache_store,
+            event_cache,
+            gridstats_key: None,
+            key_storage_available: true,
+            key_status: None,
+            event_status: None,
+            profile_status: None,
+            event_refresh_task: None,
+            profile_task: None,
+            secret_task: None,
+            secret_queue: vec![SecretOperation::Load],
+            diagnostics: String::new(),
+            pending_remove_psn: None,
             settings,
             settings_path,
             section: Section::Library,
@@ -1102,6 +1278,8 @@ impl AppState {
             nav_handles,
             search_field,
             ps5_field,
+            owner_field,
+            gridstats_field,
             import_field,
             palette_field,
             overlay_handle,
@@ -1110,6 +1288,8 @@ impl AppState {
         };
         let mut app = app;
         app.backfill_library_metadata();
+        app.start_next_secret_op();
+        app.refresh_diagnostics();
         app
     }
 
@@ -1129,7 +1309,7 @@ impl AppState {
         }
         for event in capture_events {
             changed = true;
-            self.handle_capture_event(event);
+            self.handle_capture_event(event, cx);
         }
         if let Some(task) = self.import_task.as_ref() {
             match task.try_recv() {
@@ -1265,6 +1445,15 @@ impl AppState {
                 }
             }
         }
+        if self.poll_secret_task(cx) {
+            changed = true;
+        }
+        if self.poll_event_refresh_task(cx) {
+            changed = true;
+        }
+        if self.poll_profile_task(cx) {
+            changed = true;
+        }
         if self.poll_replay_jobs(cx) {
             changed = true;
         }
@@ -1273,7 +1462,7 @@ impl AppState {
         }
     }
 
-    fn handle_capture_event(&mut self, event: CaptureEvent) {
+    fn handle_capture_event(&mut self, event: CaptureEvent, cx: &mut Context<Self>) {
         match event {
             CaptureEvent::State(state) => self.capture_state = state,
             CaptureEvent::LapSaved { lap_time_ms, .. } => {
@@ -1282,6 +1471,7 @@ impl AppState {
                     text: format!("Lap saved · {}", format_lap_time(lap_time_ms)),
                     kind: NoticeKind::Success,
                 });
+                self.maybe_start_stale_event_refresh(cx);
             }
             CaptureEvent::Error(error) => {
                 self.notice = Some(Notice {
@@ -1365,6 +1555,11 @@ impl AppState {
             let ps5 = self.settings.ps5_ip.clone();
             self.ps5_field
                 .update(cx, |field, cx| field.set_text(&ps5, window, cx));
+            let owner = self.profile_book.owner_psn.clone().unwrap_or_default();
+            self.owner_field
+                .update(cx, |field, cx| field.set_text(&owner, window, cx));
+            self.gridstats_field
+                .update(cx, |field, cx| field.clear(window, cx));
         }
         if section == Section::Library {
             self.refresh_library();
@@ -1707,7 +1902,10 @@ impl AppState {
                 let handle = self.import_field.read(cx).focus_handle();
                 window.focus(&handle, cx);
             }
-            Overlay::Help | Overlay::ConfirmDelete | Overlay::ExportArchive => {
+            Overlay::Help
+            | Overlay::ConfirmDelete
+            | Overlay::ExportArchive
+            | Overlay::RemoveProfile => {
                 window.focus(&self.overlay_handle, cx);
             }
             Overlay::EditLap => {}
@@ -1726,6 +1924,9 @@ impl AppState {
         }
         if self.pending_delete.is_some() {
             self.pending_delete = None;
+        }
+        if self.pending_remove_psn.is_some() {
+            self.pending_remove_psn = None;
         }
         if self.overlay.is_none() {
             self.edit_lap_id = None;
@@ -2310,6 +2511,742 @@ impl AppState {
         cx.notify();
     }
 
+    fn settings_active(&self) -> bool {
+        self.section == Section::Settings
+            && self.overlay.is_none()
+            && self.player.is_none()
+            && self.compare.is_none()
+            && self.replay_screen.is_none()
+    }
+
+    fn has_gridstats_key(&self) -> bool {
+        self.gridstats_key
+            .as_deref()
+            .is_some_and(|key| !key.trim().is_empty())
+    }
+
+    fn event_region_folder(&self) -> i32 {
+        let country = self
+            .profile_book
+            .owner()
+            .and_then(|profile| profile.country_code)
+            .unwrap_or_default();
+        polyphony_region_folder(&country)
+    }
+
+    fn event_cache_stale(&self, now_ms: i64) -> bool {
+        self.event_cache_store.is_gridstats_stale(now_ms)
+            || self
+                .event_cache_store
+                .is_polyphony_stale(now_ms, self.event_region_folder())
+    }
+
+    fn maybe_start_stale_event_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.event_tags
+            || self.event_refresh_task.is_some()
+            || !self.event_cache_stale(current_time_ms())
+        {
+            return;
+        }
+        self.start_event_refresh(false, cx);
+    }
+
+    fn start_event_refresh(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.event_refresh_task.is_some() {
+            if force {
+                self.set_notice("An event refresh is already running", NoticeKind::Info);
+                cx.notify();
+            }
+            return;
+        }
+        let transport = self.transport.clone();
+        let cache_store = EventCacheStore::new(&self.paths.cache_dir);
+        let store = LapStore::new(self.paths.data_dir.clone());
+        let settings = self.settings.clone();
+        let api_key = self.gridstats_key.clone();
+        let owner = self.profile_book.owner_psn.clone();
+        let folder = self.event_region_folder();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = refresh_events(
+                transport.as_ref(),
+                &cache_store,
+                &store,
+                &settings,
+                api_key.as_deref(),
+                owner.as_deref(),
+                current_time_ms(),
+                force,
+                folder,
+            );
+            let _ = sender.send(result);
+        });
+        self.event_refresh_task = Some(receiver);
+        if force {
+            self.event_status = Some("Refreshing events…".to_owned());
+        }
+        cx.notify();
+    }
+
+    fn poll_event_refresh_task(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(task) = self.event_refresh_task.as_ref() else {
+            return false;
+        };
+        match task.try_recv() {
+            Ok(result) => {
+                self.event_refresh_task = None;
+                self.handle_event_refresh_result(result, cx);
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.event_refresh_task = None;
+                self.event_status = Some("Event refresh stopped unexpectedly".to_owned());
+                self.set_notice("Event refresh stopped unexpectedly", NoticeKind::Error);
+                true
+            }
+        }
+    }
+
+    fn handle_event_refresh_result(&mut self, result: RefreshResult, cx: &mut Context<Self>) {
+        self.event_cache = self.event_cache_store.load();
+        self.refresh_library();
+        let mut written = Vec::new();
+        if result.polyphony_written {
+            written.push(format!("CDN {}", result.polyphony_count));
+        }
+        if result.grid_stats_written {
+            written.push(format!("GridStats {}", result.grid_stats_count));
+        }
+        let mut status = if written.is_empty() {
+            "Nothing refreshed".to_owned()
+        } else {
+            format!(
+                "Updated · {} events ({})",
+                self.event_cache.events.len(),
+                written.join(", ")
+            )
+        };
+        if !result.errors.is_empty() {
+            status.push_str(" · ");
+            status.push_str(&result.errors.join("; "));
+        }
+        self.event_status = Some(status.clone());
+        if result.errors.is_empty() {
+            self.set_notice(status, NoticeKind::Success);
+        } else {
+            self.set_notice(status, NoticeKind::Error);
+        }
+        self.refresh_diagnostics();
+        cx.notify();
+    }
+
+    fn start_next_secret_op(&mut self) {
+        if self.secret_task.is_some() || self.secret_queue.is_empty() {
+            return;
+        }
+        let operation = self.secret_queue.remove(0);
+        let secrets = self.secrets.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = match operation {
+                SecretOperation::Load => SecretOutcome::Loaded(secrets.get(GRIDSTATS_API_KEY)),
+                SecretOperation::Save(value) => {
+                    let result = secrets.set(GRIDSTATS_API_KEY, &value);
+                    SecretOutcome::Saved { value, result }
+                }
+                SecretOperation::Delete => {
+                    SecretOutcome::Deleted(secrets.delete(GRIDSTATS_API_KEY))
+                }
+            };
+            let _ = sender.send(outcome);
+        });
+        self.secret_task = Some(receiver);
+    }
+
+    fn poll_secret_task(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(task) = self.secret_task.as_ref() else {
+            return false;
+        };
+        let outcome = match task.try_recv() {
+            Ok(outcome) => Some(outcome),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        self.secret_task = None;
+        match outcome {
+            Some(outcome) => self.handle_secret_outcome(outcome),
+            None => {
+                self.key_status = Some("Credential storage stopped unexpectedly".to_owned());
+                self.set_notice("Credential storage stopped unexpectedly", NoticeKind::Error);
+            }
+        }
+        self.start_next_secret_op();
+        self.refresh_diagnostics();
+        cx.notify();
+        true
+    }
+
+    fn handle_secret_outcome(&mut self, outcome: SecretOutcome) {
+        match outcome {
+            SecretOutcome::Loaded(Ok(Some(key))) => {
+                if self.gridstats_key.is_none() {
+                    self.gridstats_key = Some(key);
+                }
+                self.key_storage_available = true;
+            }
+            SecretOutcome::Loaded(Ok(None)) => {
+                self.key_storage_available = true;
+            }
+            SecretOutcome::Loaded(Err(SecretError::Unavailable(_))) => {
+                self.key_storage_available = false;
+                self.key_status = Some(
+                    "System credential storage is unavailable. Keys are kept for this session only."
+                        .to_owned(),
+                );
+            }
+            SecretOutcome::Loaded(Err(SecretError::Failed(message))) => {
+                self.key_storage_available = false;
+                self.key_status = Some(format!("Could not load the GridStats API key: {message}"));
+            }
+            SecretOutcome::Saved { value, result } => {
+                let current = self.gridstats_key.as_deref() == Some(value.as_str());
+                match result {
+                    Ok(()) => {
+                        self.key_storage_available = true;
+                        self.key_status = Some("Saved to the system credential store.".to_owned());
+                        if current {
+                            self.set_notice("GridStats API key saved", NoticeKind::Success);
+                        }
+                    }
+                    Err(SecretError::Unavailable(_)) => {
+                        self.key_storage_available = false;
+                        self.key_status = Some(SESSION_ONLY_NOTICE.to_owned());
+                        if current {
+                            self.set_notice(SESSION_ONLY_NOTICE, NoticeKind::Info);
+                        }
+                    }
+                    Err(SecretError::Failed(message)) => {
+                        self.key_storage_available = false;
+                        let text = format!(
+                            "Saved for this session. System credential storage failed: {message}"
+                        );
+                        self.key_status = Some(text.clone());
+                        if current {
+                            self.set_notice(text, NoticeKind::Info);
+                        }
+                    }
+                }
+            }
+            SecretOutcome::Deleted(Ok(())) => {
+                self.key_status = Some("Cleared".to_owned());
+                self.set_notice("GridStats API key cleared", NoticeKind::Info);
+            }
+            SecretOutcome::Deleted(Err(error)) => {
+                if matches!(error, SecretError::Unavailable(_)) {
+                    self.key_storage_available = false;
+                }
+                let text = format!("Could not clear the GridStats API key: {error}");
+                self.key_status = Some(text.clone());
+                self.set_notice(text, NoticeKind::Error);
+            }
+        }
+    }
+
+    fn save_gridstats_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.gridstats_field.read(cx).content().trim().to_owned();
+        self.gridstats_field
+            .update(cx, |field, cx| field.clear(window, cx));
+        if raw.is_empty() {
+            self.clear_gridstats_key(window, cx);
+            return;
+        }
+        self.gridstats_key = Some(raw.clone());
+        self.key_status = None;
+        self.secret_queue.push(SecretOperation::Save(raw));
+        self.start_next_secret_op();
+        cx.notify();
+    }
+
+    fn clear_gridstats_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gridstats_field
+            .update(cx, |field, cx| field.clear(window, cx));
+        self.gridstats_key = None;
+        self.key_status = None;
+        self.secret_queue.push(SecretOperation::Delete);
+        self.start_next_secret_op();
+        cx.notify();
+    }
+
+    fn save_profile_book(&mut self) -> Result<(), String> {
+        self.profile_store
+            .save_book(&self.profile_book)
+            .map_err(|error| format!("Could not save driver profiles: {error}"))
+    }
+
+    fn save_owner_psn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.owner_field.read(cx).content().trim().to_owned();
+        if target.is_empty() {
+            self.set_notice("Enter a PSN ID.", NoticeKind::Error);
+            cx.notify();
+            return;
+        }
+        if target.chars().count() > 32 {
+            self.set_notice("PSN IDs are at most 32 characters.", NoticeKind::Error);
+            cx.notify();
+            return;
+        }
+        let profile = self
+            .profile_book
+            .profile(&target)
+            .cloned()
+            .unwrap_or_else(|| DriverProfile {
+                psn_id: target.clone(),
+                nickname: target.clone(),
+                country_code: None,
+                dr: None,
+                sr: None,
+                fetched_at_ms: None,
+                not_found: false,
+            });
+        self.profile_book.set_owner(profile);
+        let normalized = self
+            .profile_book
+            .owner_psn
+            .clone()
+            .unwrap_or_else(|| target.clone());
+        self.owner_field
+            .update(cx, |field, cx| field.set_text(&normalized, window, cx));
+        let result = self.save_profile_book();
+        self.refresh_diagnostics();
+        match result {
+            Ok(()) => self.set_notice(
+                format!("Owner PSN saved: {normalized}"),
+                NoticeKind::Success,
+            ),
+            Err(error) => self.set_notice(error, NoticeKind::Error),
+        }
+        cx.notify();
+    }
+
+    fn clear_owner_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.owner_field
+            .update(cx, |field, cx| field.clear(window, cx));
+        let Some(owner) = self.profile_book.owner_psn.clone() else {
+            self.set_notice("No owner PSN set", NoticeKind::Info);
+            cx.notify();
+            return;
+        };
+        self.profile_book.remove(&owner);
+        let result = self.save_profile_book();
+        self.refresh_diagnostics();
+        match result {
+            Ok(()) => self.set_notice(format!("Owner profile removed: {owner}"), NoticeKind::Info),
+            Err(error) => self.set_notice(error, NoticeKind::Error),
+        }
+        cx.notify();
+    }
+
+    fn refresh_owner_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(owner) = self
+            .profile_book
+            .owner_psn
+            .as_deref()
+            .map(str::trim)
+            .filter(|psn| !psn.is_empty())
+            .map(str::to_owned)
+        else {
+            self.set_notice("Set an owner PSN ID first", NoticeKind::Error);
+            cx.notify();
+            return;
+        };
+        self.start_profile_fetch(ProfileFetchKind::Owner, vec![owner], cx);
+    }
+
+    fn stale_profile_psns(&self) -> Vec<String> {
+        let psns: Vec<String> = self
+            .library
+            .iter()
+            .filter_map(|summary| summary.driver_psn_id.clone())
+            .collect();
+        stale_driver_psns(
+            &self.profile_book,
+            &psns,
+            current_time_ms(),
+            self.has_gridstats_key(),
+        )
+    }
+
+    fn stale_profile_count(&self) -> usize {
+        self.stale_profile_psns().len()
+    }
+
+    fn refresh_stale_profiles(&mut self, cx: &mut Context<Self>) {
+        let targets = self.stale_profile_psns();
+        if targets.is_empty() {
+            self.profile_status = Some("No profiles need refresh".to_owned());
+            self.set_notice("No profiles need refresh", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        self.start_profile_fetch(ProfileFetchKind::Stale, targets, cx);
+    }
+
+    fn refresh_single_profile(&mut self, psn: &str, cx: &mut Context<Self>) {
+        let target = psn.trim();
+        if target.is_empty() {
+            return;
+        }
+        self.start_profile_fetch(ProfileFetchKind::Single, vec![target.to_owned()], cx);
+    }
+
+    fn start_profile_fetch(
+        &mut self,
+        kind: ProfileFetchKind,
+        targets: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_task.is_some() {
+            self.set_notice("A profile refresh is already running", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let transport = self.transport.clone();
+        let api_key = self.gridstats_key.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let client = GridStatsClient::new(transport, api_key);
+            let mut results = Vec::with_capacity(targets.len());
+            for psn in targets {
+                let result = client.fetch(&psn);
+                results.push((psn, result));
+            }
+            let _ = sender.send(ProfileFetchOutcome { kind, results });
+        });
+        self.profile_task = Some(receiver);
+        self.profile_status = Some("Refreshing profiles…".to_owned());
+        cx.notify();
+    }
+
+    fn poll_profile_task(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(task) = self.profile_task.as_ref() else {
+            return false;
+        };
+        match task.try_recv() {
+            Ok(outcome) => {
+                self.profile_task = None;
+                self.handle_profile_outcome(outcome, cx);
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.profile_task = None;
+                self.profile_status = Some("Profile refresh stopped unexpectedly".to_owned());
+                self.set_notice("Profile refresh stopped unexpectedly", NoticeKind::Error);
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    fn handle_profile_outcome(&mut self, outcome: ProfileFetchOutcome, cx: &mut Context<Self>) {
+        let total = outcome.results.len();
+        let mut successes = 0usize;
+        let mut failures = Vec::new();
+        let mut owner_profile = None;
+        let mut owner_psn = None;
+        for (psn, result) in outcome.results {
+            match result {
+                Ok(profile) => {
+                    if outcome.kind == ProfileFetchKind::Owner {
+                        owner_psn = Some(profile.psn_id.clone());
+                        owner_profile = Some(profile.clone());
+                    }
+                    self.profile_book.save(profile);
+                    successes += 1;
+                }
+                Err(error) => failures.push(format!("{psn}: {error}")),
+            }
+        }
+        if let Some(profile) = owner_profile {
+            self.profile_book.set_owner(profile);
+        }
+        let mut save_error = None;
+        if successes > 0
+            && let Err(error) = self.save_profile_book()
+        {
+            save_error = Some(error);
+        }
+        if let Some(error) = save_error {
+            self.profile_status = Some(error.clone());
+            self.set_notice(error, NoticeKind::Error);
+            cx.notify();
+            return;
+        }
+        if outcome.kind == ProfileFetchKind::Owner {
+            if let Some(psn) = owner_psn {
+                self.profile_status = Some(format!("Profile updated for {psn}"));
+                self.set_notice(format!("Owner profile updated: {psn}"), NoticeKind::Success);
+            } else {
+                let text = failures.join("; ");
+                self.profile_status = Some(text.clone());
+                self.set_notice(text, NoticeKind::Error);
+            }
+        } else if failures.is_empty() {
+            let text = if successes == 1 {
+                "Refreshed 1 profile".to_owned()
+            } else {
+                format!("Refreshed {successes} profiles")
+            };
+            self.profile_status = Some(text.clone());
+            self.set_notice(text, NoticeKind::Success);
+        } else {
+            let text = format!(
+                "Refreshed {successes} of {total} profiles · {}",
+                failures.join("; ")
+            );
+            self.profile_status = Some(text.clone());
+            self.set_notice(text, NoticeKind::Error);
+        }
+        self.refresh_diagnostics();
+        cx.notify();
+    }
+
+    fn request_remove_profile(&mut self, psn: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = psn.trim();
+        if target.is_empty() {
+            return;
+        }
+        self.pending_remove_psn = Some(target.to_owned());
+        self.open_overlay(Overlay::RemoveProfile, window, cx);
+    }
+
+    fn remove_profile(&mut self, psn: &str, cx: &mut Context<Self>) {
+        let target = psn.trim();
+        if target.is_empty() {
+            return;
+        }
+        self.profile_book.remove(target);
+        let result = self.save_profile_book();
+        self.profile_status = Some(format!("Removed cached profile for {target}"));
+        self.refresh_diagnostics();
+        match result {
+            Ok(()) => self.set_notice(
+                format!("Removed cached profile for {target}"),
+                NoticeKind::Info,
+            ),
+            Err(error) => self.set_notice(error, NoticeKind::Error),
+        }
+        cx.notify();
+    }
+
+    fn confirm_remove_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(psn) = self.pending_remove_psn.take() else {
+            return;
+        };
+        self.close_overlay(window, cx);
+        self.remove_profile(&psn, cx);
+    }
+
+    fn set_default_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        self.settings.default_playback_speed = speed;
+        self.save_settings(cx);
+        self.set_notice(
+            format!("Default playback speed {}", speed_label(speed)),
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    fn cycle_default_speed(&mut self, cx: &mut Context<Self>) {
+        let current = self.settings.default_playback_speed;
+        let index = DEFAULT_PLAYBACK_SPEEDS
+            .iter()
+            .position(|speed| (speed - current).abs() < 0.01)
+            .unwrap_or(1);
+        let next = DEFAULT_PLAYBACK_SPEEDS[(index + 1) % DEFAULT_PLAYBACK_SPEEDS.len()];
+        self.set_default_speed(next, cx);
+    }
+
+    fn set_chart_window(&mut self, seconds: i32, cx: &mut Context<Self>) {
+        self.settings.chart_window_seconds = seconds.clamp(2, 10);
+        self.save_settings(cx);
+        self.set_notice(
+            format!("Chart window ±{}s", self.settings.chart_window_seconds),
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    fn cycle_chart_window(&mut self, cx: &mut Context<Self>) {
+        let current = self.settings.chart_window_seconds;
+        let index = CHART_WINDOW_OPTIONS
+            .iter()
+            .position(|seconds| *seconds == current)
+            .unwrap_or(2);
+        let next = CHART_WINDOW_OPTIONS[(index + 1) % CHART_WINDOW_OPTIONS.len()];
+        self.set_chart_window(next, cx);
+    }
+
+    fn toggle_open_edit_after_capture(&mut self, cx: &mut Context<Self>) {
+        self.settings.open_edit_after_capture = !self.settings.open_edit_after_capture;
+        self.save_settings(cx);
+        self.set_notice(
+            if self.settings.open_edit_after_capture {
+                "Open lap details after capture on"
+            } else {
+                "Open lap details after capture off"
+            },
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    fn set_library_grouping(&mut self, grouping: LibraryGrouping, cx: &mut Context<Self>) {
+        self.settings.library_grouping = grouping;
+        self.save_settings(cx);
+        self.set_notice(
+            match self.settings.library_grouping {
+                LibraryGrouping::Event => "Library grouped by event",
+                LibraryGrouping::Track => "Library grouped by track",
+            },
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    fn cycle_library_grouping(&mut self, cx: &mut Context<Self>) {
+        let next = match self.settings.library_grouping {
+            LibraryGrouping::Event => LibraryGrouping::Track,
+            LibraryGrouping::Track => LibraryGrouping::Event,
+        };
+        self.set_library_grouping(next, cx);
+    }
+
+    fn toggle_event_tags(&mut self, cx: &mut Context<Self>) {
+        self.settings.event_tags = !self.settings.event_tags;
+        self.save_settings(cx);
+        if self.settings.event_tags {
+            self.set_notice("Event tags on", NoticeKind::Info);
+            self.maybe_start_stale_event_refresh(cx);
+        } else {
+            self.set_notice("Event tags off", NoticeKind::Info);
+        }
+        cx.notify();
+    }
+
+    fn refresh_events_manual(&mut self, cx: &mut Context<Self>) {
+        self.start_event_refresh(true, cx);
+    }
+
+    fn toggle_analytics_internal(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.developer_tools {
+            self.set_notice(
+                "Tap Version 7 times in Settings to unlock developer tools",
+                NoticeKind::Info,
+            );
+            cx.notify();
+            return;
+        }
+        let next = !self.settings.analytics_internal.unwrap_or(false);
+        self.settings.analytics_internal = Some(next);
+        self.save_settings(cx);
+        self.set_notice(
+            if next {
+                "Analytics internal on"
+            } else {
+                "Analytics internal off"
+            },
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    fn refresh_diagnostics(&mut self) {
+        let key_state = if self.has_gridstats_key() {
+            "stored"
+        } else {
+            "not set"
+        };
+        let storage = if self.key_storage_available {
+            "available"
+        } else {
+            "unavailable, session only"
+        };
+        self.diagnostics = format!(
+            "LapCraft diagnostics\nVersion: 0.1.0\nChannel: preview\nData folder: {}\nLaps: {}\nEvents cached: {}\nEvents last updated: {}\nSaved profiles: {}\nGridStats key: {key_state}\nCredential storage: {storage}\nEvent tags: {}\n",
+            self.paths.data_dir.display(),
+            self.library.len(),
+            self.event_cache.events.len(),
+            format_event_timestamp(self.event_cache.last_fetched_at_ms()),
+            self.profile_book.profiles.len(),
+            if self.settings.event_tags {
+                "on"
+            } else {
+                "off"
+            }
+        );
+    }
+
+    fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.refresh_diagnostics();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.diagnostics.clone()));
+        self.set_notice("Diagnostics copied", NoticeKind::Success);
+        cx.notify();
+    }
+
+    fn open_import_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            self.open_overlay(Overlay::ImportArchive, window, cx);
+        }
+    }
+
+    fn open_export_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_export_archive(window, cx);
+    }
+
+    fn open_data_source(&mut self, url: &str, cx: &mut Context<Self>) {
+        cx.open_url(url);
+    }
+
+    #[cfg(test)]
+    fn set_test_transport(&mut self, transport: Arc<dyn HttpTransport>) {
+        self.transport = transport;
+    }
+
+    #[cfg(test)]
+    fn set_owner_field_text(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.owner_field
+            .update(cx, |field, cx| field.set_text(value, window, cx));
+    }
+
+    #[cfg(test)]
+    fn set_gridstats_field_text(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.gridstats_field
+            .update(cx, |field, cx| field.set_text(value, window, cx));
+    }
+
+    #[cfg(test)]
+    fn drive_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.tick(window, cx);
+            let pending = self.event_refresh_task.is_some()
+                || self.profile_task.is_some()
+                || self.secret_task.is_some()
+                || !self.secret_queue.is_empty();
+            if !pending || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn run_palette_command(
         &mut self,
         command: PaletteCommand,
@@ -2478,6 +3415,24 @@ impl AppState {
             PaletteCommand::CycleDefaultCodec => self.cycle_default_replay_codec(cx),
             PaletteCommand::CycleDefaultKeyframes => self.cycle_default_replay_keyframes(cx),
             PaletteCommand::CycleDefaultAudio => self.cycle_default_replay_audio(cx),
+            PaletteCommand::ToggleEventTags => self.toggle_event_tags(cx),
+            PaletteCommand::RefreshEvents => self.refresh_events_manual(cx),
+            PaletteCommand::SaveOwnerPsn => self.save_owner_psn(window, cx),
+            PaletteCommand::ClearOwnerProfile => self.clear_owner_profile(window, cx),
+            PaletteCommand::RefreshOwnerProfile => self.refresh_owner_profile(cx),
+            PaletteCommand::SaveGridStatsKey => self.save_gridstats_key(window, cx),
+            PaletteCommand::ClearGridStatsKey => self.clear_gridstats_key(window, cx),
+            PaletteCommand::RefreshStaleProfiles => self.refresh_stale_profiles(cx),
+            PaletteCommand::CycleDefaultSpeed => self.cycle_default_speed(cx),
+            PaletteCommand::CycleChartWindow => self.cycle_chart_window(cx),
+            PaletteCommand::ToggleOpenEditAfterCapture => self.toggle_open_edit_after_capture(cx),
+            PaletteCommand::CycleLibraryGrouping => self.cycle_library_grouping(cx),
+            PaletteCommand::CopyDiagnostics => self.copy_diagnostics(cx),
+            PaletteCommand::ImportArchivesFromSettings => {
+                self.open_import_from_settings(window, cx)
+            }
+            PaletteCommand::ExportArchiveFromSettings => self.open_export_from_settings(window, cx),
+            PaletteCommand::ToggleAnalyticsInternal => self.toggle_analytics_internal(cx),
             PaletteCommand::Quit => cx.quit(),
         }
     }
@@ -2731,6 +3686,10 @@ impl AppState {
             self.confirm_delete(cx);
             return;
         }
+        if self.overlay == Some(Overlay::RemoveProfile) {
+            self.confirm_remove_profile(window, cx);
+            return;
+        }
         if self.overlay == Some(Overlay::EditLap) {
             self.commit_edit_lap(cx);
             return;
@@ -2800,7 +3759,20 @@ impl AppState {
                 self.commit_edit_lap(cx);
             }
             None => match self.section {
-                Section::Settings => self.save_ps5(window, cx),
+                Section::Settings => {
+                    if self.owner_field.read(cx).focus_handle().is_focused(window) {
+                        self.save_owner_psn(window, cx);
+                    } else if self
+                        .gridstats_field
+                        .read(cx)
+                        .focus_handle()
+                        .is_focused(window)
+                    {
+                        self.save_gridstats_key(window, cx);
+                    } else {
+                        self.save_ps5(window, cx);
+                    }
+                }
                 Section::Library => self.open_selected_lap(cx),
                 Section::Record => {}
             },
@@ -3226,6 +4198,189 @@ impl AppState {
     ) {
         if self.section == Section::Record && self.overlay.is_none() {
             self.request_capture(cx);
+        }
+    }
+
+    fn on_toggle_units(&mut self, _: &ToggleUnits, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            self.toggle_units(cx);
+        }
+    }
+
+    fn on_toggle_hud(&mut self, _: &ToggleHud, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            self.toggle_hud(cx);
+        }
+    }
+
+    fn on_toggle_event_tags(
+        &mut self,
+        _: &ToggleEventTags,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.toggle_event_tags(cx);
+        }
+    }
+
+    fn on_refresh_events(
+        &mut self,
+        _: &RefreshEvents,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.refresh_events_manual(cx);
+        }
+    }
+
+    fn on_save_owner_psn(&mut self, _: &SaveOwnerPsn, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_active() {
+            self.save_owner_psn(window, cx);
+        }
+    }
+
+    fn on_clear_owner_profile(
+        &mut self,
+        _: &ClearOwnerProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.clear_owner_profile(window, cx);
+        }
+    }
+
+    fn on_refresh_owner_profile(
+        &mut self,
+        _: &RefreshOwnerProfile,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.refresh_owner_profile(cx);
+        }
+    }
+
+    fn on_save_gridstats_key(
+        &mut self,
+        _: &SaveGridStatsKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.save_gridstats_key(window, cx);
+        }
+    }
+
+    fn on_clear_gridstats_key(
+        &mut self,
+        _: &ClearGridStatsKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.clear_gridstats_key(window, cx);
+        }
+    }
+
+    fn on_refresh_stale_profiles(
+        &mut self,
+        _: &RefreshStaleProfiles,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.refresh_stale_profiles(cx);
+        }
+    }
+
+    fn on_cycle_default_speed(
+        &mut self,
+        _: &CycleDefaultSpeed,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.cycle_default_speed(cx);
+        }
+    }
+
+    fn on_cycle_chart_window(
+        &mut self,
+        _: &CycleChartWindow,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.cycle_chart_window(cx);
+        }
+    }
+
+    fn on_toggle_open_edit_after_capture(
+        &mut self,
+        _: &ToggleOpenEditAfterCapture,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.toggle_open_edit_after_capture(cx);
+        }
+    }
+
+    fn on_cycle_library_grouping(
+        &mut self,
+        _: &CycleLibraryGrouping,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.cycle_library_grouping(cx);
+        }
+    }
+
+    fn on_copy_diagnostics(
+        &mut self,
+        _: &CopyDiagnostics,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.copy_diagnostics(cx);
+        }
+    }
+
+    fn on_import_archives_from_settings(
+        &mut self,
+        _: &ImportArchivesFromSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.open_import_from_settings(window, cx);
+        }
+    }
+
+    fn on_export_archive_from_settings(
+        &mut self,
+        _: &ExportArchiveFromSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.open_export_from_settings(window, cx);
+        }
+    }
+
+    fn on_toggle_analytics_internal(
+        &mut self,
+        _: &ToggleAnalyticsInternal,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_active() {
+            self.toggle_analytics_internal(cx);
         }
     }
 
@@ -4349,15 +5504,358 @@ impl AppState {
             )
     }
 
-    fn render_settings(&self, cx: &mut Context<Self>) -> Div {
+    fn render_settings(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let units = self.settings.imperial_units;
         let hud = self.settings.telemetry_hud;
+        let speed = self.settings.default_playback_speed;
+        let chart_window = self.settings.chart_window_seconds;
+        let open_edit = self.settings.open_edit_after_capture;
+        let grouping = self.settings.library_grouping;
+        let event_tags = self.settings.event_tags;
+        let refreshing_events = self.event_refresh_task.is_some();
+        let last_updated = format_event_timestamp(self.event_cache.last_fetched_at_ms());
+        let owner = self.profile_book.owner();
+        let now_ms = current_time_ms();
+        let expect_rating = self.has_gridstats_key();
+        let profiles = self.profile_book.profiles_sorted();
+        let owner_psn_key = self.profile_book.owner_psn.clone();
+        let stale_count = self.stale_profile_count();
+        let event_status = self.event_status.clone();
+        let profile_status = self.profile_status.clone();
+        let key_status = self.key_status.clone();
+        let has_key = self.has_gridstats_key();
+        let profiles_refreshing = self.profile_task.is_some();
+        let developer = self.settings.developer_tools;
+        let analytics_internal = self.settings.analytics_internal.unwrap_or(false);
+
+        let mut owner_row = settings_row("Owner profile", "Profile from GT GridStats.");
+        if let Some(profile) = owner.as_ref() {
+            let flag = profile
+                .country_code
+                .clone()
+                .unwrap_or_else(|| "--".to_owned());
+            let rating = rating_with_age_label(profile, now_ms, 0);
+            let mut details = div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .text_color(rgb(theme::TEXT))
+                        .child(profile.nickname.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .text_size(px(11.))
+                        .text_color(rgb(theme::MUTED))
+                        .child(format!("{} · {flag}", profile.psn_id)),
+                );
+            if let Some(rating) = rating {
+                details = details.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme::MUTED_DIM))
+                        .child(rating),
+                );
+            }
+            owner_row = owner_row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(details)
+                    .child(
+                        action_button("settings-refresh-owner", "Refresh", "⇧F", false).on_click(
+                            cx.listener(|this, _, _window, cx| this.refresh_owner_profile(cx)),
+                        ),
+                    ),
+            );
+        } else {
+            owner_row = owner_row.child(pill("Not set", theme::MUTED, rgb(theme::PANEL_RAISED)));
+        }
+
+        let mut profiles_panel = settings_panel("DRIVER PROFILES")
+            .child(
+                settings_row(
+                    "Owner PSN",
+                    "Default driver for new laps. Changing it does not change existing laps.",
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().w(px(190.)).child(self.owner_field.clone()))
+                        .child(
+                            action_button("save-owner-psn", "Save", "⇧P", true).on_click(
+                                cx.listener(|this, _, window, cx| this.save_owner_psn(window, cx)),
+                            ),
+                        )
+                        .child(
+                            action_button("clear-owner-profile", "Remove", "⇧O", false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.clear_owner_profile(window, cx)
+                                }),
+                            ),
+                        ),
+                ),
+            )
+            .child(owner_row);
+        if let Some(status) = profile_status {
+            profiles_panel = profiles_panel.child(
+                div()
+                    .py(px(4.))
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(status),
+            );
+        }
+        profiles_panel = profiles_panel
+            .child(
+                settings_row(
+                    "GridStats API key",
+                    "Optional. Enables DR/SR ratings and event feeds. Stored in the system credential store.",
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(190.))
+                                .child(self.gridstats_field.clone()),
+                        )
+                        .child(
+                            action_button("save-gridstats-key", "Save", "⇧K", true).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.save_gridstats_key(window, cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            action_button("clear-gridstats-key", "Clear", "⇧C", false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.clear_gridstats_key(window, cx)
+                                }),
+                            ),
+                        ),
+                ),
+            );
+        if let Some(status) = key_status {
+            profiles_panel = profiles_panel.child(
+                div()
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .text_color(rgb(if self.key_storage_available {
+                        theme::MUTED_DIM
+                    } else {
+                        theme::AMBER
+                    }))
+                    .child(status),
+            );
+        } else if has_key {
+            profiles_panel = profiles_panel.child(
+                div()
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("A GridStats API key is stored."),
+            );
+        }
+        profiles_panel = profiles_panel.child(
+            div()
+                .pt(px(10.))
+                .pb(px(4.))
+                .text_size(px(10.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::MUTED_DIM))
+                .child("SAVED PROFILES"),
+        );
+        if profiles.is_empty() {
+            profiles_panel = profiles_panel.child(
+                div()
+                    .pb(px(8.))
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED))
+                    .child("Drivers from your laps appear here."),
+            );
+        }
+        for (index, profile) in profiles.iter().enumerate() {
+            let stale = needs_refresh(profile, now_ms, expect_rating, RATING_MAX_AGE_MS);
+            let psn = profile.psn_id.clone();
+            let remove_psn = psn.clone();
+            let flag = profile
+                .country_code
+                .clone()
+                .unwrap_or_else(|| "--".to_owned());
+            let is_owner = owner_psn_key
+                .as_deref()
+                .is_some_and(|owner| owner.eq_ignore_ascii_case(&psn));
+            let rating = rating_with_age_label(profile, now_ms, 0);
+            let mut detail = format!("{} · {flag}", profile.psn_id);
+            if let Some(rating) = rating {
+                detail.push_str(format!(" · {rating}").as_str());
+            }
+            let mut buttons = div().flex().items_center().gap(px(6.));
+            if stale {
+                buttons = buttons.child(
+                    action_button(("settings-profile-refresh", index), "Refresh", "", false)
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.refresh_single_profile(&psn, cx)
+                        })),
+                );
+            }
+            buttons = buttons.child(
+                action_button(("settings-profile-remove", index), "Remove", "", false).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.request_remove_profile(&remove_psn, window, cx)
+                    }),
+                ),
+            );
+            profiles_panel = profiles_panel.child(
+                div()
+                    .id(("settings-profile-row", index))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .py(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .flex_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(13.))
+                                            .child(profile.nickname.clone()),
+                                    )
+                                    .children(
+                                        is_owner
+                                            .then(|| pill("Owner", theme::MINT, rgba(0x2634d399))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::MUTED))
+                                    .child(detail),
+                            ),
+                    )
+                    .child(buttons),
+            );
+        }
+        if stale_count > 0 {
+            profiles_panel = profiles_panel.child(
+                settings_row(
+                    format!("Refresh profiles ({stale_count})"),
+                    "Refresh fetches missing profiles and ratings older than a week from GT GridStats.",
+                )
+                .child(
+                    action_button(
+                        "settings-refresh-stale-profiles",
+                        if profiles_refreshing {
+                            "Refreshing…"
+                        } else {
+                            "Refresh profiles"
+                        },
+                        "⇧U",
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _window, cx| this.refresh_stale_profiles(cx))),
+                ),
+            );
+        }
+
+        let event_panel = settings_panel("EVENT TAGS")
+            .child(
+                settings_row(
+                    "Event tags",
+                    "Tag laps with Daily Races, Time Trials, and World Series rounds. Uses your GT GridStats key and the official GT championship schedule.",
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            segment_button("settings-event-tags-on", "On", event_tags).on_click(
+                                cx.listener(|this, _, _window, cx| {
+                                    if !this.settings.event_tags {
+                                        this.toggle_event_tags(cx);
+                                    }
+                                }),
+                            ),
+                        )
+                        .child(
+                            segment_button("settings-event-tags-off", "Off", !event_tags).on_click(
+                                cx.listener(|this, _, _window, cx| {
+                                    if this.settings.event_tags {
+                                        this.toggle_event_tags(cx);
+                                    }
+                                }),
+                            ),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(6.))
+                    .child(
+                        action_button(
+                            "settings-refresh-events",
+                            if refreshing_events {
+                                "Refreshing…"
+                            } else {
+                                "Refresh events"
+                            },
+                            "⇧R",
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.refresh_events_manual(cx)
+                        })),
+                    )
+                    .children(event_status.map(|status| {
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::MUTED))
+                            .child(status)
+                    })),
+            )
+            .child(
+                div()
+                    .pb(px(8.))
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child(format!("Last updated: {last_updated}")),
+            );
+
         div()
+            .id("settings-scroll")
             .flex()
             .flex_col()
             .flex_1()
             .h_full()
             .min_h(px(0.))
+            .overflow_y_scroll()
             .p(px(24.))
             .gap(px(14.))
             .child(
@@ -4365,32 +5863,22 @@ impl AppState {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().font_weight(FontWeight::BLACK).text_size(px(30.)).line_height(px(36.)).child("Settings"))
-                    .child(div().text_color(rgb(theme::MUTED)).text_size(px(13.)).child("Local preferences for this device")),
-            )
-            .child(
-                settings_panel("CAPTURE")
                     .child(
-                        settings_row("PS5 address", "GT7 telemetry destination. Find it in PS5 Settings > Network > View Connection Status.")
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(div().w(px(190.)).child(self.ps5_field.clone()))
-                                    .child(
-                                        action_button("save-ps5", "Save", "↵", true)
-                                            .on_click(cx.listener(|this, _, window, cx| this.save_ps5(window, cx))),
-                                    )
-                                    .child(
-                                        action_button("clear-ps5", "Clear", "", false)
-                                            .on_click(cx.listener(|this, _, window, cx| this.clear_ps5(window, cx))),
-                                    ),
-                            ),
+                        div()
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(px(30.))
+                            .line_height(px(36.))
+                            .child("Settings"),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(theme::MUTED))
+                            .text_size(px(13.))
+                            .child("Local preferences for this device"),
                     ),
             )
             .child(
-                settings_panel("DISPLAY")
+                settings_panel("DISPLAY AND PLAYBACK")
                     .child(
                         settings_row("Units", "Used by the live telemetry view, player and stats.")
                             .child(
@@ -4400,19 +5888,23 @@ impl AppState {
                                     .gap(px(6.))
                                     .child(
                                         segment_button("segment-metric", "Metric", !units)
-                                            .on_click(cx.listener(|this, _, _window, cx| {
-                                                if this.settings.imperial_units {
-                                                    this.toggle_units(cx);
-                                                }
-                                            })),
+                                            .on_click(cx.listener(
+                                                |this, _, _window, cx| {
+                                                    if this.settings.imperial_units {
+                                                        this.toggle_units(cx);
+                                                    }
+                                                },
+                                            )),
                                     )
                                     .child(
                                         segment_button("segment-imperial", "Imperial", units)
-                                            .on_click(cx.listener(|this, _, _window, cx| {
-                                                if !this.settings.imperial_units {
-                                                    this.toggle_units(cx);
-                                                }
-                                            })),
+                                            .on_click(cx.listener(
+                                                |this, _, _window, cx| {
+                                                    if !this.settings.imperial_units {
+                                                        this.toggle_units(cx);
+                                                    }
+                                                },
+                                            )),
                                     ),
                             ),
                     )
@@ -4425,53 +5917,226 @@ impl AppState {
                                     .gap(px(6.))
                                     .child(
                                         segment_button("segment-on", "On", hud)
-                                            .on_click(cx.listener(|this, _, _window, cx| {
-                                                if !this.settings.telemetry_hud {
-                                                    this.toggle_hud(cx);
-                                                }
-                                            })),
+                                            .on_click(cx.listener(
+                                                |this, _, _window, cx| {
+                                                    if !this.settings.telemetry_hud {
+                                                        this.toggle_hud(cx);
+                                                    }
+                                                },
+                                            )),
                                     )
                                     .child(
                                         segment_button("segment-off", "Off", !hud)
-                                            .on_click(cx.listener(|this, _, _window, cx| {
-                                                if this.settings.telemetry_hud {
-                                                    this.toggle_hud(cx);
-                                                }
-                                            })),
+                                            .on_click(cx.listener(
+                                                |this, _, _window, cx| {
+                                                    if this.settings.telemetry_hud {
+                                                        this.toggle_hud(cx);
+                                                    }
+                                                },
+                                            )),
                                     ),
                             ),
+                    )
+                    .child(
+                        settings_row(
+                            "Default playback speed",
+                            "Starting speed for the lap player and compare screen.",
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .children(DEFAULT_PLAYBACK_SPEEDS.into_iter().map(|option| {
+                                    let id = match option {
+                                        value if (value - 0.5).abs() < 0.01 => "settings-speed-0.5",
+                                        value if (value - 1.0).abs() < 0.01 => "settings-speed-1",
+                                        value if (value - 1.5).abs() < 0.01 => "settings-speed-1.5",
+                                        _ => "settings-speed-2",
+                                    };
+                                    let active = (speed - option).abs() < 0.01;
+                                    segment_button(id, speed_label(option), active).on_click(
+                                        cx.listener(move |this, _, _window, cx| {
+                                            this.set_default_speed(option, cx)
+                                        }),
+                                    )
+                                })),
+                        ),
+                    )
+                    .child(
+                        settings_row(
+                            "Chart window",
+                            "Telemetry chart time shown on each side of the cursor.",
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .children(CHART_WINDOW_OPTIONS.into_iter().map(|option| {
+                                    let id = match option {
+                                        2 => "settings-chart-2",
+                                        3 => "settings-chart-3",
+                                        5 => "settings-chart-5",
+                                        _ => "settings-chart-10",
+                                    };
+                                    segment_button(id, format!("±{option}s"), chart_window == option)
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.set_chart_window(option, cx)
+                                        }))
+                                })),
+                        ),
+                    ),
+            )
+            .child(
+                settings_panel("CAPTURE")
+                    .child(
+                        settings_row(
+                            "PS5 address",
+                            "GT7 telemetry destination. Find it in PS5 Settings > Network > View Connection Status.",
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().w(px(190.)).child(self.ps5_field.clone()))
+                                .child(
+                                    action_button("save-ps5", "Save", "↵", true).on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.save_ps5(window, cx)
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    action_button("clear-ps5", "Clear", "", false).on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.clear_ps5(window, cx)
+                                        }),
+                                    ),
+                                ),
+                        ),
+                    )
+                    .child(
+                        settings_row(
+                            "Open lap details after capture",
+                            "Opens lap details when a lap is saved so you can set the driver and event tag.",
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    segment_button(
+                                        "settings-open-edit-on",
+                                        "On",
+                                        open_edit,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if !this.settings.open_edit_after_capture {
+                                            this.toggle_open_edit_after_capture(cx);
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    segment_button(
+                                        "settings-open-edit-off",
+                                        "Off",
+                                        !open_edit,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if this.settings.open_edit_after_capture {
+                                            this.toggle_open_edit_after_capture(cx);
+                                        }
+                                    })),
+                                ),
+                        ),
                     ),
             )
             .child(self.render_replay_defaults(cx))
             .child(
-                settings_panel("PRIVACY")
-                    .child(
-                        settings_row("Usage analytics and crash reports", "Opt-in and off by default. This preview build sends nothing.")
-                            .child(pill("Off in this preview", theme::MUTED, rgb(theme::PANEL_RAISED))),
-                    ),
+                settings_panel("LIBRARY").child(
+                    settings_row("Group by", "Group library laps by event or track.")
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    segment_button(
+                                        "settings-group-event",
+                                        "Event",
+                                        grouping == LibraryGrouping::Event,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if this.settings.library_grouping != LibraryGrouping::Event {
+                                            this.set_library_grouping(LibraryGrouping::Event, cx);
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    segment_button(
+                                        "settings-group-track",
+                                        "Track",
+                                        grouping == LibraryGrouping::Track,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if this.settings.library_grouping != LibraryGrouping::Track {
+                                            this.set_library_grouping(LibraryGrouping::Track, cx);
+                                        }
+                                    })),
+                                ),
+                        ),
+                ),
             )
-            .children(self.settings.developer_tools.then(|| {
-                settings_panel("DEVELOPER").child(
+            .child(event_panel)
+            .child(profiles_panel)
+            .child(
+                settings_panel("PRIVACY").child(
                     settings_row(
-                        "Developer tools",
-                        "Shows clip re-encode and diagnostic actions on this device.",
+                        "Usage analytics and crash reports",
+                        "Opt-in and off by default. This preview build sends nothing until analytics lands.",
+                    )
+                    .child(pill("Off in this preview", theme::MUTED, rgb(theme::PANEL_RAISED))),
+                ),
+            )
+            .children(developer.then(|| {
+                settings_panel("DEVELOPER")
+                    .child(
+                        settings_row(
+                            "Developer tools",
+                            "Shows clip re-encode and diagnostic actions on this device.",
+                        )
+                        .child(
+                            action_button(
+                                "toggle-developer-tools",
+                                if developer { "On" } else { "Off" },
+                                "",
+                                developer,
+                            )
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.toggle_developer_tools(cx)
+                            })),
+                        ),
                     )
                     .child(
-                        action_button(
-                            "toggle-developer-tools",
-                            if self.settings.developer_tools {
-                                "On"
-                            } else {
-                                "Off"
-                            },
-                            "",
-                            self.settings.developer_tools,
+                        settings_row(
+                            "Analytics internal",
+                            "Excludes this install from product reporting. It does not send data by itself.",
                         )
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.toggle_developer_tools(cx)
-                        })),
-                    ),
-                )
+                        .child(
+                            action_button(
+                                "toggle-analytics-internal",
+                                if analytics_internal { "On" } else { "Off" },
+                                "⇧J",
+                                analytics_internal,
+                            )
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.toggle_analytics_internal(cx)
+                            })),
+                        ),
+                    )
             }))
             .child(
                 settings_panel("ABOUT")
@@ -4480,17 +6145,121 @@ impl AppState {
                             .id("version-row")
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _window, cx| this.tap_version(cx)))
-                            .child(div().font_family(theme::MONO).text_size(px(12.)).text_color(rgb(theme::MUTED)).child("0.1.0 · preview")),
-                    )
-                    .child(
-                        settings_row("Data folder", "Laps, telemetry clips and local settings for this channel.")
                             .child(
                                 div()
-                                    .max_w(px(420.))
                                     .font_family(theme::MONO)
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(rgb(theme::MUTED))
-                                    .child(self.paths.data_dir.display().to_string()),
+                                    .child("0.1.0 · preview"),
+                            ),
+                    )
+                    .child(
+                        settings_row("Channel", "Update channel for this build.").child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED))
+                                .child("preview"),
+                        ),
+                    )
+                    .child(
+                        settings_row("Build identity", "Version for this build.").child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED))
+                                .child("0.1.0"),
+                        ),
+                    )
+                    .child(
+                        settings_row(
+                            "Data folder",
+                            "Laps, telemetry clips and local settings for this channel.",
+                        )
+                        .child(
+                            div()
+                                .max_w(px(420.))
+                                .font_family(theme::MONO)
+                                .text_size(px(11.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(self.paths.data_dir.display().to_string()),
+                        ),
+                    )
+                    .child(
+                        settings_row(
+                            "Import library backup",
+                            "Merge a LapCraft library backup into this device.",
+                        )
+                        .id("settings-import-backup")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_import_from_settings(window, cx)
+                        }))
+                        .child(pill("Open", theme::MINT, rgba(0x2634d399))),
+                    )
+                    .child(
+                        settings_row(
+                            "Export library archive",
+                            "Export selected laps as a library archive.",
+                        )
+                        .id("settings-export-archive")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_export_from_settings(window, cx)
+                        }))
+                        .child(pill("Open", theme::MINT, rgba(0x2634d399))),
+                    )
+                    .child(
+                        settings_row(
+                            "Check for updates",
+                            "Updates are not enabled in this preview build",
+                        )
+                        .child(pill("Disabled", theme::MUTED, rgb(theme::PANEL_RAISED))),
+                    )
+                    .child(
+                        settings_row(
+                            "Copy diagnostics",
+                            "Copy app, lap and cache facts to the clipboard.",
+                        )
+                        .id("settings-copy-diagnostics")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _window, cx| this.copy_diagnostics(cx)))
+                        .child(pill("Copy", theme::MINT, rgba(0x2634d399))),
+                    ),
+            )
+            .child(
+                settings_panel("DATA SOURCES")
+                    .child(
+                        settings_row(
+                            "GT GridStats",
+                            "Driver profiles, ratings, event data and the car catalogue.",
+                        )
+                        .id("settings-data-gridstats")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.open_data_source(GRIDSTATS_URL, cx)
+                        }))
+                        .child(pill("gt-gridstats.com", theme::MUTED, rgb(theme::PANEL_RAISED))),
+                    )
+                    .child(
+                        settings_row(
+                            "Gran Turismo 7",
+                            "Official GT7 site and championship schedule.",
+                        )
+                        .id("settings-data-gt7")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.open_data_source(GRAN_TURISMO_URL, cx)
+                        }))
+                        .child(pill("gran-turismo.com", theme::MUTED, rgb(theme::PANEL_RAISED))),
+                    )
+                    .child(
+                        div()
+                            .pb(px(8.))
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child(
+                                "LapCraft is an independent project, not affiliated with GT GridStats, Polyphony Digital or Sony Interactive Entertainment.",
                             ),
                     ),
             )
@@ -4510,6 +6279,37 @@ fn expand_home(raw: &str) -> PathBuf {
         return PathBuf::from(home).join(rest);
     }
     PathBuf::from(raw)
+}
+
+fn current_time_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as i64)
+}
+
+fn speed_label(speed: f32) -> String {
+    if (speed.fract()).abs() < 0.01 {
+        format!("{}×", speed.round() as i32)
+    } else {
+        format!("{speed}×")
+    }
+}
+
+fn format_event_timestamp(ms: i64) -> String {
+    if ms <= 0 {
+        return "Never".to_owned();
+    }
+    let Ok(datetime) = time::OffsetDateTime::from_unix_timestamp(ms / 1_000) else {
+        return "Never".to_owned();
+    };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        datetime.year(),
+        u8::from(datetime.month()),
+        datetime.day(),
+        datetime.hour(),
+        datetime.minute()
+    )
 }
 
 fn format_date(iso: &str) -> String {
@@ -4563,11 +6363,12 @@ fn pill(text: &str, fg: u32, bg: gpui::Rgba) -> Div {
 }
 
 fn action_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     hint: &'static str,
     primary: bool,
 ) -> gpui::Stateful<Div> {
+    let id = id.into();
     let label: SharedString = label.into();
     let bg = if primary {
         rgb(theme::MINT)
@@ -4703,7 +6504,8 @@ fn settings_panel(title: &'static str) -> Div {
         )
 }
 
-fn settings_row(title: &'static str, description: &'static str) -> Div {
+fn settings_row(title: impl Into<SharedString>, description: &'static str) -> Div {
+    let title: SharedString = title.into();
     div()
         .py(px(10.))
         .flex()
@@ -4732,7 +6534,12 @@ fn settings_row(title: &'static str, description: &'static str) -> Div {
         )
 }
 
-fn segment_button(id: &'static str, label: &'static str, active: bool) -> gpui::Stateful<Div> {
+fn segment_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<Div> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .px(px(14.))
@@ -6025,6 +7832,35 @@ impl AppState {
                 "⌘⇧T  ·  ⌘⇧C  ·  ⌘⇧B  ·  ⌘⇧E",
                 "In edit lap: tyre, TCS, brake balance, event kind",
             ))
+            .child(shortcut_row("U  ·  ⇧H", "Imperial units, telemetry HUD"))
+            .child(shortcut_row(
+                "⇧E  ·  ⇧R",
+                "Toggle event tags, refresh events",
+            ))
+            .child(shortcut_row(
+                "⇧V  ·  ⇧W",
+                "Default playback speed, chart window",
+            ))
+            .child(shortcut_row(
+                "⇧A  ·  ⇧G",
+                "Open lap details after capture, library grouping",
+            ))
+            .child(shortcut_row(
+                "⇧P  ·  ⇧O  ·  ⇧F",
+                "Save owner PSN, remove owner profile, refresh owner profile",
+            ))
+            .child(shortcut_row(
+                "⇧K  ·  ⇧C  ·  ⇧U",
+                "Save GridStats key, clear GridStats key, refresh stale profiles",
+            ))
+            .child(shortcut_row(
+                "⇧J  ·  ⇧D",
+                "Analytics internal, copy diagnostics",
+            ))
+            .child(shortcut_row(
+                "⇧I  ·  ⇧X",
+                "Import or export library archive from settings",
+            ))
             .child(
                 div()
                     .pt(px(6.))
@@ -6070,6 +7906,49 @@ impl AppState {
                     .child(
                         action_button("confirm-delete", "Delete lap", "↵", true)
                             .on_click(cx.listener(|this, _, _window, cx| this.confirm_delete(cx))),
+                    ),
+            )
+    }
+
+    fn render_remove_profile(&self, cx: &mut Context<Self>) -> Div {
+        let label = self
+            .pending_remove_psn
+            .as_deref()
+            .and_then(|psn| self.profile_book.profile(psn))
+            .map(|profile| profile.nickname.clone())
+            .or_else(|| self.pending_remove_psn.clone())
+            .unwrap_or_else(|| "this profile".to_owned());
+        overlay_shell("remove-profile-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .child(format!("Remove {label}?")),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .text_size(px(13.))
+                    .child("Laps keep the PSN ID; only the cached profile is deleted."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(6.))
+                    .child(
+                        action_button("keep-profile", "Keep", "Esc", false).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
+                    )
+                    .child(
+                        action_button("confirm-remove-profile", "Remove", "↵", true).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.confirm_remove_profile(window, cx)
+                            }),
+                        ),
                     ),
             )
     }
@@ -6643,14 +8522,19 @@ impl Render for AppState {
         }
         let show_search =
             !overlay_open && self.player.is_none() && self.section == Section::Library;
-        let show_ps5 = !overlay_open && self.player.is_none() && self.section == Section::Settings;
+        let show_settings =
+            !overlay_open && self.player.is_none() && self.section == Section::Settings;
         let show_import = self.overlay == Some(Overlay::ImportArchive);
         let show_palette = self.overlay == Some(Overlay::Palette);
         let show_edit = self.overlay == Some(Overlay::EditLap);
         self.search_field
             .update(cx, |field, _| field.set_tab_stop(show_search));
         self.ps5_field
-            .update(cx, |field, _| field.set_tab_stop(show_ps5));
+            .update(cx, |field, _| field.set_tab_stop(show_settings));
+        self.owner_field
+            .update(cx, |field, _| field.set_tab_stop(show_settings));
+        self.gridstats_field
+            .update(cx, |field, _| field.set_tab_stop(show_settings));
         self.import_field
             .update(cx, |field, _| field.set_tab_stop(show_import));
         self.palette_field
@@ -6672,7 +8556,11 @@ impl Render for AppState {
             match self.section {
                 Section::Library => self.render_library(window, cx),
                 Section::Record => self.render_record(cx),
-                Section::Settings => self.render_settings(cx),
+                Section::Settings => div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.render_settings(cx)),
             }
         };
 
@@ -6740,6 +8628,24 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_replay_audio))
             .on_action(cx.listener(Self::on_replay_discard))
             .on_action(cx.listener(Self::on_replay_save))
+            .on_action(cx.listener(Self::on_toggle_units))
+            .on_action(cx.listener(Self::on_toggle_hud))
+            .on_action(cx.listener(Self::on_toggle_event_tags))
+            .on_action(cx.listener(Self::on_refresh_events))
+            .on_action(cx.listener(Self::on_save_owner_psn))
+            .on_action(cx.listener(Self::on_clear_owner_profile))
+            .on_action(cx.listener(Self::on_refresh_owner_profile))
+            .on_action(cx.listener(Self::on_save_gridstats_key))
+            .on_action(cx.listener(Self::on_clear_gridstats_key))
+            .on_action(cx.listener(Self::on_refresh_stale_profiles))
+            .on_action(cx.listener(Self::on_cycle_default_speed))
+            .on_action(cx.listener(Self::on_cycle_chart_window))
+            .on_action(cx.listener(Self::on_toggle_open_edit_after_capture))
+            .on_action(cx.listener(Self::on_cycle_library_grouping))
+            .on_action(cx.listener(Self::on_copy_diagnostics))
+            .on_action(cx.listener(Self::on_import_archives_from_settings))
+            .on_action(cx.listener(Self::on_export_archive_from_settings))
+            .on_action(cx.listener(Self::on_toggle_analytics_internal))
             .on_action(cx.listener(Self::on_quit))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_dropped_paths(paths, window, cx)
@@ -6776,6 +8682,7 @@ impl Render for AppState {
             Some(Overlay::ImportArchive) => root = root.child(self.render_import(cx)),
             Some(Overlay::EditLap) => root = root.child(self.render_edit_lap(cx)),
             Some(Overlay::ExportArchive) => root = root.child(self.render_export_archive(cx)),
+            Some(Overlay::RemoveProfile) => root = root.child(self.render_remove_profile(cx)),
             None => {}
         }
 
@@ -7900,6 +9807,109 @@ fn bind_keys(cx: &mut App) {
         ),
         load_binding(cx, "secondary-s", Box::new(ReplaySave), Some("Shell")),
         load_binding(cx, "secondary-q", Box::new(Quit), Some("Shell")),
+        load_binding(cx, "u", Box::new(ToggleUnits), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "shift-h",
+            Box::new(ToggleHud),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-e",
+            Box::new(ToggleEventTags),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-r",
+            Box::new(RefreshEvents),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-p",
+            Box::new(SaveOwnerPsn),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-o",
+            Box::new(ClearOwnerProfile),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-f",
+            Box::new(RefreshOwnerProfile),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-k",
+            Box::new(SaveGridStatsKey),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-c",
+            Box::new(ClearGridStatsKey),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-u",
+            Box::new(RefreshStaleProfiles),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-v",
+            Box::new(CycleDefaultSpeed),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-w",
+            Box::new(CycleChartWindow),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-a",
+            Box::new(ToggleOpenEditAfterCapture),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-g",
+            Box::new(CycleLibraryGrouping),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-d",
+            Box::new(CopyDiagnostics),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-i",
+            Box::new(ImportArchivesFromSettings),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-x",
+            Box::new(ExportArchiveFromSettings),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-j",
+            Box::new(ToggleAnalyticsInternal),
+            Some("Shell && !TextInput"),
+        ),
         load_binding(cx, "backspace", Box::new(Backspace), Some("TextInput")),
         load_binding(cx, "delete", Box::new(Delete), Some("TextInput")),
         load_binding(cx, "left", Box::new(Left), Some("TextInput")),
@@ -7916,10 +9926,10 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-pub fn run_app() -> gpui::Result<()> {
+pub fn run_app(secrets: Arc<dyn SecretStore>) -> gpui::Result<()> {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             let fonts: Vec<Cow<'static, [u8]>> = vec![
                 Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
                 Cow::Borrowed(include_bytes!("../assets/fonts/geist_medium.ttf")),
@@ -7944,7 +9954,19 @@ pub fn run_app() -> gpui::Result<()> {
                     app_id: Some("io.github.jlai403.lapcraft.preview".to_owned()),
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| AppState::new(window, cx)),
+                {
+                    let secrets = secrets.clone();
+                    move |window, cx| {
+                        cx.new(|cx| {
+                            AppState::new_with_services(
+                                default_paths(),
+                                secrets.clone(),
+                                window,
+                                cx,
+                            )
+                        })
+                    }
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);
@@ -7956,12 +9978,15 @@ pub fn run_app() -> gpui::Result<()> {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
+    use lapcraft_app::{HttpRequest, HttpResponse, HttpTransport};
     use lapcraft_domain::Sample;
     use lapcraft_formats::{
         LapRecord, ReplayAudio, ReplayCodec, ReplayKeyframes, ReplayPreset, ReplayResolution,
     };
     use lapcraft_storage::LapStore;
+    use std::collections::VecDeque;
     use std::fs;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -7987,6 +10012,99 @@ mod tests {
         let (entity, cx) =
             app.add_window_view(|window, cx| AppState::new_with_paths(paths, window, cx));
         test(entity, cx);
+    }
+
+    fn with_app_services(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app
+            .add_window_view(|window, cx| AppState::new_with_services(paths, secrets, window, cx));
+        test(entity, cx);
+    }
+
+    fn with_app_transport(
+        paths: AppPaths,
+        transport: Arc<dyn HttpTransport>,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services_and_transport(
+                paths,
+                Arc::new(MemorySecretStore::new()),
+                transport,
+                window,
+                cx,
+            )
+        });
+        test(entity, cx);
+    }
+
+    fn drive_app(entity: &Entity<AppState>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.drive_tasks(window, cx));
+        });
+    }
+
+    struct FakeTransport {
+        requests: Mutex<Vec<HttpRequest>>,
+        responses: Mutex<VecDeque<Result<HttpResponse, String>>>,
+    }
+
+    impl FakeTransport {
+        fn new(responses: impl IntoIterator<Item = Result<HttpResponse, String>>) -> Arc<Self> {
+            Arc::new(Self {
+                requests: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses.into_iter().collect()),
+            })
+        }
+
+        fn requests(&self) -> Vec<HttpRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.requests()
+                .into_iter()
+                .map(|request| request.url)
+                .collect()
+        }
+    }
+
+    impl HttpTransport for FakeTransport {
+        fn get(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
+            self.requests.lock().unwrap().push(request.clone());
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err("unexpected request".to_owned()))
+        }
+    }
+
+    fn fake_ok(body: &str) -> Result<HttpResponse, String> {
+        Ok(HttpResponse {
+            status: 200,
+            body: body.to_owned(),
+        })
+    }
+
+    fn set_lap_driver(paths: &AppPaths, lap_id: &str, psn: &str) {
+        let store = LapStore::new(&paths.data_dir);
+        let mut record = store.load(lap_id).unwrap();
+        record.driver_psn_id = Some(psn.to_owned());
+        store.save(lap_id, &record).unwrap();
+    }
+
+    fn save_profile_book(paths: &AppPaths, book: &ProfileBook) {
+        DriverProfileStore::new(&paths.config_dir)
+            .save_book(book)
+            .unwrap();
     }
 
     fn save_lap(
@@ -8958,6 +11076,673 @@ mod tests {
                     app.car_label(summary.car_code, &summary.car_name),
                     summary.car_name
                 );
+            });
+        });
+    }
+
+    #[test]
+    fn settings_palette_labels_are_unique_and_sentence_case() {
+        let labels: Vec<&str> = PaletteCommand::ALL
+            .into_iter()
+            .map(PaletteCommand::label)
+            .collect();
+        let unique: HashSet<&str> = labels.iter().copied().collect();
+        assert_eq!(unique.len(), labels.len());
+        for label in labels {
+            assert!(
+                label.chars().next().is_some_and(char::is_uppercase),
+                "label should start uppercase: {label}"
+            );
+            assert!(!label.contains('\u{2014}') && !label.contains('\u{2013}'));
+            assert!(!label.contains('\u{201c}') && !label.contains('\u{201d}'));
+            assert!(!label.contains('\u{2018}') && !label.contains('\u{2019}'));
+        }
+        for command in [
+            PaletteCommand::ToggleEventTags,
+            PaletteCommand::RefreshEvents,
+            PaletteCommand::SaveOwnerPsn,
+            PaletteCommand::ClearOwnerProfile,
+            PaletteCommand::RefreshOwnerProfile,
+            PaletteCommand::SaveGridStatsKey,
+            PaletteCommand::ClearGridStatsKey,
+            PaletteCommand::RefreshStaleProfiles,
+            PaletteCommand::CycleDefaultSpeed,
+            PaletteCommand::CycleChartWindow,
+            PaletteCommand::ToggleOpenEditAfterCapture,
+            PaletteCommand::CycleLibraryGrouping,
+            PaletteCommand::CopyDiagnostics,
+            PaletteCommand::ImportArchivesFromSettings,
+            PaletteCommand::ExportArchiveFromSettings,
+            PaletteCommand::ToggleAnalyticsInternal,
+        ] {
+            assert!(PaletteCommand::ALL.contains(&command));
+        }
+    }
+
+    #[test]
+    fn settings_display_controls_cycle_and_persist() {
+        let paths = temp_paths("settings-display");
+        let config_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.default_playback_speed, 1.0);
+                assert_eq!(app.settings.chart_window_seconds, 5);
+            });
+            cx.simulate_keystrokes("shift-v");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.default_playback_speed, 1.5);
+            });
+            let mut speeds = vec![1.5];
+            for _ in 0..3 {
+                entity.update(cx, |app, cx| app.cycle_default_speed(cx));
+                speeds.push(entity.read_with(cx, |app, _| app.settings.default_playback_speed));
+            }
+            assert_eq!(speeds, vec![1.5, 2.0, 0.5, 1.0]);
+            entity.update(cx, |app, cx| app.set_chart_window(2, cx));
+            let mut windows = vec![2];
+            for _ in 0..4 {
+                entity.update(cx, |app, cx| app.cycle_chart_window(cx));
+                windows.push(entity.read_with(cx, |app, _| app.settings.chart_window_seconds));
+            }
+            assert_eq!(windows, vec![2, 3, 5, 10, 2]);
+            cx.simulate_keystrokes("u");
+            cx.simulate_keystrokes("shift-h");
+            entity.read_with(cx, |app, _| {
+                assert!(app.settings.imperial_units);
+                assert!(!app.settings.telemetry_hud);
+            });
+            let saved = Settings::load(&config_path);
+            assert_eq!(saved.default_playback_speed, 1.0);
+            assert_eq!(saved.chart_window_seconds, 2);
+            assert!(saved.imperial_units);
+            assert!(!saved.telemetry_hud);
+        });
+    }
+
+    #[test]
+    fn settings_capture_and_library_controls_persist() {
+        let paths = temp_paths("settings-capture-library");
+        let config_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            entity.read_with(cx, |app, _| {
+                assert!(app.settings.open_edit_after_capture);
+                assert_eq!(app.settings.library_grouping, LibraryGrouping::Event);
+            });
+            cx.simulate_keystrokes("shift-a");
+            cx.simulate_keystrokes("shift-g");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.open_edit_after_capture);
+                assert_eq!(app.settings.library_grouping, LibraryGrouping::Track);
+            });
+            let saved = Settings::load(&config_path);
+            assert!(!saved.open_edit_after_capture);
+            assert_eq!(saved.library_grouping, LibraryGrouping::Track);
+            entity.update(cx, |app, cx| app.cycle_library_grouping(cx));
+            assert_eq!(
+                Settings::load(&config_path).library_grouping,
+                LibraryGrouping::Event
+            );
+        });
+    }
+
+    #[test]
+    fn settings_event_tags_toggle_persists_and_refreshes_stale_cache() {
+        let paths = temp_paths("settings-events-toggle");
+        let config_path = paths.config_dir.join("settings.json");
+        let cache_dir = paths.cache_dir.clone();
+        let transport = FakeTransport::new([fake_ok(r#"{"result":[]}"#)]);
+        with_app_transport(paths, transport.clone(), |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.simulate_keystrokes("shift-e");
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.settings.event_tags);
+                assert!(app.event_cache.last_fetched_at_ms() > 0);
+                assert!(
+                    app.event_status
+                        .as_deref()
+                        .is_some_and(|status| status.contains("Updated"))
+                );
+            });
+            assert!(Settings::load(&config_path).event_tags);
+            let urls = transport.urls();
+            assert_eq!(urls.len(), 1);
+            assert!(urls[0].ends_with("/2/active.json"));
+            let cache = EventCacheStore::new(&cache_dir).load();
+            assert!(cache.polyphony_fetched_at_ms > 0);
+        });
+    }
+
+    #[test]
+    fn settings_refresh_events_manual_forces_both_feeds_while_disabled() {
+        let paths = temp_paths("settings-events-manual");
+        let cache_dir = paths.cache_dir.clone();
+        let transport = FakeTransport::new([
+            fake_ok(r#"{"result":[]}"#),
+            fake_ok(r#"{"data":[]}"#),
+            fake_ok(r#"{"data":[]}"#),
+            fake_ok(r#"{"data":[]}"#),
+        ]);
+        with_app_transport(paths, transport.clone(), |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            entity.update(cx, |app, cx| {
+                app.gridstats_key = Some("key_test".to_owned());
+                app.refresh_events_manual(cx);
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(!app.settings.event_tags);
+                assert!(app.event_status.as_deref().is_some_and(|status| {
+                    status.contains("Updated") && status.contains("GridStats")
+                }));
+            });
+            let requests = transport.requests();
+            assert_eq!(requests.len(), 4);
+            assert!(requests[0].url.ends_with("/2/active.json"));
+            assert_eq!(requests[0].bearer, None);
+            assert_eq!(
+                requests[1].url,
+                "https://gt-gridstats.com/api/dailies/this-week"
+            );
+            assert_eq!(requests[1].bearer.as_deref(), Some("key_test"));
+            let cache = EventCacheStore::new(&cache_dir).load();
+            assert!(cache.polyphony_fetched_at_ms > 0);
+            assert!(cache.gridstats_fetched_at_ms > 0);
+        });
+    }
+
+    #[test]
+    fn settings_refresh_events_failure_keeps_cache_and_shows_error() {
+        let paths = temp_paths("settings-events-failure");
+        let cache_dir = paths.cache_dir.clone();
+        let cache_store = EventCacheStore::new(&cache_dir);
+        let original = EventCacheFile {
+            gridstats_fetched_at_ms: 100,
+            polyphony_fetched_at_ms: 200,
+            polyphony_folder: 2,
+            events: Vec::new(),
+        };
+        cache_store.save(&original).unwrap();
+        let transport = FakeTransport::new([Err("offline".to_owned())]);
+        with_app_transport(paths, transport, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            entity.update(cx, |app, cx| app.refresh_events_manual(cx));
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(
+                    app.event_status
+                        .as_deref()
+                        .is_some_and(|status| status.contains("offline"))
+                );
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("offline"))
+                );
+            });
+            assert_eq!(EventCacheStore::new(&cache_dir).load(), original);
+        });
+    }
+
+    #[test]
+    fn settings_owner_psn_saves_normalized_profile_and_selects_owner() {
+        let paths = temp_paths("settings-owner");
+        let config_dir = paths.config_dir.clone();
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.set_owner_field_text("  owner_test  ", window, cx);
+                    app.save_owner_psn(window, cx);
+                });
+            });
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.profile_book.owner_psn.as_deref(), Some("owner_test"));
+                let owner = app.profile_book.owner().unwrap();
+                assert_eq!(owner.psn_id, "owner_test");
+                assert_eq!(owner.nickname, "owner_test");
+                assert_eq!(app.owner_field.read(cx).content(), "owner_test");
+            });
+            let saved = DriverProfileStore::new(&config_dir).load();
+            assert_eq!(saved.owner_psn.as_deref(), Some("owner_test"));
+            assert!(saved.profile("owner_test").is_some());
+        });
+    }
+
+    #[test]
+    fn settings_refresh_owner_profile_updates_nickname_and_ratings() {
+        let paths = temp_paths("settings-owner-refresh");
+        let config_dir = paths.config_dir.clone();
+        let transport = FakeTransport::new([fake_ok(
+            r#"{"drivers":[{"PSN_ID":"driver_test","Nickname":"Alpha","DR":"B","SR":"S","country_code":"jp"}]}"#,
+        )]);
+        with_app_transport(paths, transport.clone(), |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.gridstats_key = Some("key_test".to_owned());
+                    app.set_owner_field_text("driver_test", window, cx);
+                    app.save_owner_psn(window, cx);
+                    app.refresh_owner_profile(cx);
+                });
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                let owner = app.profile_book.owner().unwrap();
+                assert_eq!(owner.nickname, "Alpha");
+                assert_eq!(owner.country_code.as_deref(), Some("JP"));
+                assert_eq!(owner.dr.as_deref(), Some("B"));
+                assert_eq!(owner.sr.as_deref(), Some("S"));
+                assert!(
+                    app.profile_status
+                        .as_deref()
+                        .is_some_and(|status| status.contains("driver_test"))
+                );
+            });
+            let requests = transport.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0].url,
+                "https://gt-gridstats.com/api/racers/driver_test"
+            );
+            assert_eq!(requests[0].bearer.as_deref(), Some("key_test"));
+            let saved = DriverProfileStore::new(&config_dir).load();
+            assert_eq!(saved.owner().unwrap().nickname, "Alpha");
+        });
+    }
+
+    #[test]
+    fn settings_profile_removal_keeps_lap_driver_and_clears_owner_only_when_owner() {
+        let paths = temp_paths("settings-profile-remove");
+        let config_dir = paths.config_dir.clone();
+        let profile = |psn: &str, nickname: &str| DriverProfile {
+            psn_id: psn.to_owned(),
+            nickname: nickname.to_owned(),
+            country_code: Some("JP".to_owned()),
+            dr: Some("B".to_owned()),
+            sr: Some("S".to_owned()),
+            fetched_at_ms: Some(current_time_ms()),
+            not_found: false,
+        };
+        let mut book = ProfileBook::default();
+        book.save(profile("driver_a", "Alpha"));
+        book.save(profile("driver_b", "Beta"));
+        book.set_owner(profile("driver_a", "Alpha"));
+        save_profile_book(&paths, &book);
+        save_lap(
+            &paths,
+            "lap-a",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        save_lap(
+            &paths,
+            "lap-b",
+            "2026-11-21T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        set_lap_driver(&paths, "lap-a", "driver_a");
+        set_lap_driver(&paths, "lap-b", "driver_b");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            entity.update(cx, |app, cx| app.remove_profile("driver_b", cx));
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.profile_book.owner_psn.as_deref(), Some("driver_a"));
+                assert_eq!(
+                    app.store.load("lap-a").unwrap().driver_psn_id.as_deref(),
+                    Some("driver_a")
+                );
+                assert_eq!(
+                    app.store.load("lap-b").unwrap().driver_psn_id.as_deref(),
+                    Some("driver_b")
+                );
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.request_remove_profile("driver_a", window, cx)
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::RemoveProfile));
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.profile_book.owner_psn, None);
+                assert!(app.profile_book.profile("driver_a").is_none());
+                assert_eq!(
+                    app.store.load("lap-a").unwrap().driver_psn_id.as_deref(),
+                    Some("driver_a")
+                );
+                assert_eq!(
+                    app.store.load("lap-b").unwrap().driver_psn_id.as_deref(),
+                    Some("driver_b")
+                );
+            });
+            let saved = DriverProfileStore::new(&config_dir).load();
+            assert!(saved.profile("driver_a").is_none());
+            assert!(saved.profile("driver_b").is_none());
+        });
+    }
+
+    #[test]
+    fn settings_refresh_stale_profiles_fetches_and_updates_count() {
+        let paths = temp_paths("settings-profiles-stale");
+        let transport = FakeTransport::new([
+            fake_ok(
+                r#"{"drivers":[{"PSN_ID":"driver_a","Nickname":"Alpha","DR":"B","SR":"S","country_code":"JP"}]}"#,
+            ),
+            fake_ok(
+                r#"{"drivers":[{"PSN_ID":"driver_b","Nickname":"Beta","DR":"C","SR":"B","country_code":"GB"}]}"#,
+            ),
+        ]);
+        save_lap(
+            &paths,
+            "lap-a",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        save_lap(
+            &paths,
+            "lap-b",
+            "2026-11-21T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        set_lap_driver(&paths, "lap-a", "driver_a");
+        set_lap_driver(&paths, "lap-b", "driver_b");
+        with_app_transport(paths, transport.clone(), |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            entity.update(cx, |app, cx| {
+                app.gridstats_key = Some("key_test".to_owned());
+                assert_eq!(app.stale_profile_count(), 2);
+                app.refresh_stale_profiles(cx);
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.stale_profile_count(), 0);
+                assert_eq!(
+                    app.profile_book.profile("driver_a").unwrap().nickname,
+                    "Alpha"
+                );
+                assert_eq!(
+                    app.profile_book.profile("driver_b").unwrap().nickname,
+                    "Beta"
+                );
+            });
+            assert_eq!(transport.requests().len(), 2);
+        });
+    }
+
+    struct SlowSecretStore {
+        started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        value: String,
+    }
+
+    impl SecretStore for SlowSecretStore {
+        fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+            if key != GRIDSTATS_API_KEY {
+                return Ok(None);
+            }
+            if let Some(sender) = self.started.lock().unwrap().take() {
+                let _ = sender.send(());
+            }
+            let (lock, condvar) = &*self.gate;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = condvar.wait(released).unwrap();
+            }
+            Ok(Some(self.value.clone()))
+        }
+
+        fn set(&self, _key: &str, _value: &str) -> Result<(), SecretError> {
+            Ok(())
+        }
+
+        fn delete(&self, _key: &str) -> Result<(), SecretError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn settings_secret_key_loads_from_store_off_ui_thread_and_starts_hidden() {
+        let paths = temp_paths("settings-secret-load");
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let secrets = Arc::new(SlowSecretStore {
+            started: Mutex::new(Some(started_tx)),
+            gate: gate.clone(),
+            value: "stored_key".to_owned(),
+        });
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app
+            .add_window_view(|window, cx| AppState::new_with_services(paths, secrets, window, cx));
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("secret load starts");
+        entity.read_with(cx, |app, cx| {
+            assert_eq!(app.gridstats_key, None);
+            assert_eq!(app.gridstats_field.read(cx).content(), "");
+        });
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        drive_app(&entity, cx);
+        entity.read_with(cx, |app, cx| {
+            assert_eq!(app.gridstats_key.as_deref(), Some("stored_key"));
+            assert_eq!(app.gridstats_field.read(cx).content(), "");
+        });
+    }
+
+    #[test]
+    fn settings_secret_key_saves_clears_and_field_clears() {
+        let paths = temp_paths("settings-secret");
+        let secrets = Arc::new(MemorySecretStore::new());
+        let config_path = paths.config_dir.join("settings.json");
+        let profiles_path = paths.config_dir.join("driver-profiles.json");
+        with_app_services(paths, secrets.clone(), |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.toggle_units(cx);
+                    app.set_owner_field_text("driver_test", window, cx);
+                    app.save_owner_psn(window, cx);
+                    app.set_gridstats_field_text("  key_test  ", window, cx);
+                    app.save_gridstats_key(window, cx);
+                });
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.gridstats_key.as_deref(), Some("key_test"));
+                assert_eq!(app.gridstats_field.read(cx).content(), "");
+            });
+            assert_eq!(
+                secrets.get(GRIDSTATS_API_KEY).unwrap().as_deref(),
+                Some("key_test")
+            );
+            let settings_text = fs::read_to_string(&config_path).unwrap();
+            let profiles_text = fs::read_to_string(&profiles_path).unwrap();
+            assert!(!settings_text.contains("key_test"));
+            assert!(!profiles_text.contains("key_test"));
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.clear_gridstats_key(window, cx));
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.gridstats_key, None);
+                assert_eq!(app.gridstats_field.read(cx).content(), "");
+            });
+            assert_eq!(secrets.get(GRIDSTATS_API_KEY).unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn settings_failing_secret_store_keeps_key_in_memory_and_reports_session_only() {
+        let paths = temp_paths("settings-secret-failing");
+        let secrets = Arc::new(MemorySecretStore::failing());
+        let config_path = paths.config_dir.join("settings.json");
+        let profiles_path = paths.config_dir.join("driver-profiles.json");
+        let transport = FakeTransport::new([fake_ok(
+            r#"{"drivers":[{"PSN_ID":"driver_test","Nickname":"Session Driver","DR":"A","SR":"S","country_code":"JP"}]}"#,
+        )]);
+        with_app_services(paths, secrets.clone(), |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.set_test_transport(transport.clone());
+                    app.toggle_units(cx);
+                    app.set_owner_field_text("driver_test", window, cx);
+                    app.save_owner_psn(window, cx);
+                    app.set_gridstats_field_text("super_secret_key", window, cx);
+                    app.save_gridstats_key(window, cx);
+                });
+            });
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.gridstats_key.as_deref(), Some("super_secret_key"));
+                assert!(!app.key_storage_available);
+                assert_eq!(
+                    app.notice.as_ref().unwrap().text,
+                    "Saved for this session. System credential storage is unavailable."
+                );
+                assert_eq!(
+                    app.key_status.as_deref(),
+                    Some("Saved for this session. System credential storage is unavailable.")
+                );
+                assert_eq!(app.gridstats_field.read(cx).content(), "");
+            });
+            assert_eq!(secrets.get(GRIDSTATS_API_KEY).unwrap(), None);
+            assert!(
+                !fs::read_to_string(&config_path)
+                    .unwrap()
+                    .contains("super_secret_key")
+            );
+            assert!(
+                !fs::read_to_string(&profiles_path)
+                    .unwrap()
+                    .contains("super_secret_key")
+            );
+            entity.update(cx, |app, cx| app.refresh_owner_profile(cx));
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.profile_book.owner().unwrap().nickname, "Session Driver");
+            });
+            let requests = transport.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].bearer.as_deref(), Some("super_secret_key"));
+        });
+    }
+
+    #[test]
+    fn settings_about_unlocks_developer_tools_opens_flows_urls_and_diagnostics() {
+        let paths = temp_paths("settings-about");
+        let config_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            entity.update(cx, |app, cx| {
+                for _ in 0..7 {
+                    app.tap_version(cx);
+                }
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.settings.developer_tools);
+            });
+            cx.simulate_keystrokes("shift-j");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.analytics_internal, Some(true));
+            });
+            assert_eq!(Settings::load(&config_path).analytics_internal, Some(true));
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_import_from_settings(window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+            });
+            cx.simulate_keystrokes("escape");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_export_from_settings(window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ExportArchive));
+            });
+            cx.simulate_keystrokes("escape");
+            entity.update(cx, |app, cx| {
+                app.open_data_source(GRIDSTATS_URL, cx);
+            });
+            assert_eq!(cx.opened_url().as_deref(), Some(GRIDSTATS_URL));
+            entity.update(cx, |app, cx| {
+                app.open_data_source(GRAN_TURISMO_URL, cx);
+            });
+            assert_eq!(cx.opened_url().as_deref(), Some(GRAN_TURISMO_URL));
+            entity.update(cx, |app, cx| app.copy_diagnostics(cx));
+            let clipboard = cx.update(|_, cx| {
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default()
+            });
+            assert!(clipboard.contains("LapCraft diagnostics"));
+            assert!(clipboard.contains("Version: 0.1.0"));
+        });
+    }
+
+    #[test]
+    fn settings_keyboard_typing_in_fields_does_not_fire_settings_or_navigation_shortcuts() {
+        let paths = temp_paths("settings-keyboard");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            let owner_focus =
+                entity.read_with(cx, |app, cx| app.owner_field.read(cx).focus_handle());
+            cx.update(|window, cx| window.focus(&owner_focus, cx));
+            cx.simulate_keystrokes(
+                "e r p o f k c u v w a g d i x j s b h n z shift-e shift-r shift-p shift-o shift-f shift-k shift-c shift-u shift-v shift-w shift-a shift-g shift-d shift-i shift-x shift-j",
+            );
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Settings);
+                assert!(app.overlay.is_none());
+                assert!(!app.settings.event_tags);
+                assert!(app.settings.open_edit_after_capture);
+                assert_eq!(app.settings.library_grouping, LibraryGrouping::Event);
+                assert_eq!(app.settings.default_playback_speed, 1.0);
+                assert_eq!(app.settings.chart_window_seconds, 5);
+                assert!(!app.settings.imperial_units);
+                assert!(app.settings.telemetry_hud);
+                assert!(!app.settings.developer_tools);
+            });
+            let key_focus =
+                entity.read_with(cx, |app, cx| app.gridstats_field.read(cx).focus_handle());
+            cx.update(|window, cx| window.focus(&key_focus, cx));
+            cx.simulate_keystrokes(
+                "e r p o f k c u v w a g d i x j s b h n z shift-e shift-r shift-p shift-o shift-f shift-k shift-c shift-u shift-v shift-w shift-a shift-g shift-d shift-i shift-x shift-j",
+            );
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Settings);
+                assert!(app.overlay.is_none());
+                assert!(!app.settings.event_tags);
+                assert!(app.settings.open_edit_after_capture);
+                assert_eq!(app.settings.library_grouping, LibraryGrouping::Event);
+                assert_eq!(app.settings.default_playback_speed, 1.0);
+                assert_eq!(app.settings.chart_window_seconds, 5);
+                assert!(!app.settings.imperial_units);
+                assert!(app.settings.telemetry_hud);
+                assert!(!app.settings.developer_tools);
             });
         });
     }
