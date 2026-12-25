@@ -3,14 +3,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Action, App, AppContext as _, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle,
-    FontWeight, ImageSource, KeyBinding, KeyBindingContextPredicate, ObjectFit, PathBuilder,
-    QuitMode, Render, RenderImage, SharedString, Subscription, Task, Window, actions, canvas, div,
-    fill, img, point, prelude::*, px, relative, rgb, rgba, size,
+    FontWeight, ImageSource, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, ObjectFit,
+    PathBuilder, QuitMode, Render, RenderImage, SharedString, Subscription, Task, Window, actions,
+    canvas, div, fill, img, point, prelude::*, px, relative, rgb, rgba, size,
 };
 #[cfg(test)]
 use lapcraft_app::secrets::MemorySecretStore;
@@ -189,6 +190,38 @@ enum Overlay {
     EditLap,
     ExportArchive,
     RemoveProfile,
+    QuitWarning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuitWarningKind {
+    Quit,
+    CloseWindow,
+}
+
+impl QuitWarningKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Quit => "Quit while connected?",
+            Self::CloseWindow => "Close while connected?",
+        }
+    }
+
+    fn copy(self) -> &'static str {
+        match self {
+            Self::Quit => "Quitting disconnects from the PS5 and cancels any pending capture.",
+            Self::CloseWindow => {
+                "Closing LapCraft disconnects from the PS5 and cancels any pending capture."
+            }
+        }
+    }
+
+    fn confirm_label(self) -> &'static str {
+        match self {
+            Self::Quit => "Quit",
+            Self::CloseWindow => "Close",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1184,9 +1217,11 @@ pub(crate) struct AppState {
     compare_mode: bool,
     compare_primary_id: Option<String>,
     capture: Arc<CaptureRuntime>,
+    close_allowed: Arc<AtomicBool>,
     commands: Sender<ShellCommand>,
     notice: Option<Notice>,
     overlay: Option<Overlay>,
+    quit_warning: Option<QuitWarningKind>,
     overlay_focus: Vec<Option<FocusHandle>>,
     palette_selected: usize,
     pending_delete: Option<String>,
@@ -1324,6 +1359,7 @@ impl AppState {
             status: _,
             commands,
             command_rx: _,
+            close_allowed,
         } = services.as_ref();
         let paths = paths.clone();
         let catalog = catalog.clone();
@@ -1429,9 +1465,11 @@ impl AppState {
             compare_mode: false,
             compare_primary_id: None,
             capture: runtime,
+            close_allowed: close_allowed.clone(),
             commands,
             notice: None,
             overlay: None,
+            quit_warning: None,
             overlay_focus: Vec::new(),
             palette_selected: 0,
             pending_delete: None,
@@ -1489,6 +1527,11 @@ impl AppState {
     #[cfg(test)]
     pub(crate) fn capture_runtime(&self) -> Arc<CaptureRuntime> {
         self.capture.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn quit_warning(&self) -> Option<QuitWarningKind> {
+        self.quit_warning
     }
 
     #[cfg(test)]
@@ -2226,7 +2269,8 @@ impl AppState {
             Overlay::Help
             | Overlay::ConfirmDelete
             | Overlay::ExportArchive
-            | Overlay::RemoveProfile => {
+            | Overlay::RemoveProfile
+            | Overlay::QuitWarning => {
                 window.focus(&self.overlay_handle, cx);
             }
             Overlay::EditLap => {}
@@ -2234,10 +2278,42 @@ impl AppState {
         cx.notify();
     }
 
+    pub(crate) fn open_quit_warning(
+        &mut self,
+        kind: QuitWarningKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quit_warning = Some(kind);
+        if self.overlay == Some(Overlay::QuitWarning) {
+            window.focus(&self.overlay_handle, cx);
+            cx.notify();
+            return;
+        }
+        self.open_overlay(Overlay::QuitWarning, window, cx);
+    }
+
+    pub(crate) fn confirm_quit_warning(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kind) = self.quit_warning else {
+            return;
+        };
+        self.capture.stop();
+        self.close_overlay(window, cx);
+        match kind {
+            QuitWarningKind::Quit => cx.quit(),
+            QuitWarningKind::CloseWindow => {
+                self.close_allowed.store(true, Ordering::SeqCst);
+                window.remove_window();
+                self.close_allowed.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay.take().is_none() {
             return;
         }
+        self.quit_warning = None;
         if let Some(restore) = self.overlay_focus.pop().flatten() {
             window.focus(&restore, cx);
         } else {
@@ -4021,7 +4097,7 @@ impl AppState {
             PaletteCommand::ToggleAnalyticsInternal => self.toggle_analytics_internal(cx),
             PaletteCommand::OpenGridStats => self.open_data_source(GRIDSTATS_URL, cx),
             PaletteCommand::OpenGranTurismo => self.open_data_source(GRAN_TURISMO_URL, cx),
-            PaletteCommand::Quit => self.send_shell_command(ShellCommand::Quit),
+            PaletteCommand::Quit => self.send_shell_command(ShellCommand::QuitRequested),
         }
     }
 
@@ -4270,6 +4346,10 @@ impl AppState {
     }
 
     fn on_primary(&mut self, _: &Primary, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::QuitWarning) {
+            self.confirm_quit_warning(window, cx);
+            return;
+        }
         if self.overlay == Some(Overlay::ConfirmDelete) {
             self.confirm_delete(cx);
             return;
@@ -5069,7 +5149,7 @@ impl AppState {
     }
 
     fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
-        self.send_shell_command(ShellCommand::Quit);
+        self.send_shell_command(ShellCommand::QuitRequested);
         cx.notify();
     }
 }
@@ -8740,6 +8820,44 @@ impl AppState {
             )
     }
 
+    fn render_quit_warning(&self, cx: &mut Context<Self>) -> Div {
+        let Some(kind) = self.quit_warning else {
+            return div();
+        };
+        overlay_shell("quit-warning-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .child(kind.title()),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .text_size(px(13.))
+                    .child(kind.copy()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(6.))
+                    .child(
+                        action_button("cancel-quit-warning", "Cancel", "Esc", false).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
+                    )
+                    .child(
+                        action_button("confirm-quit-warning", kind.confirm_label(), "↵", true)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_quit_warning(window, cx)
+                            })),
+                    ),
+            )
+    }
+
     fn render_confirm_delete(&self, cx: &mut Context<Self>) -> Div {
         let detail = self
             .pending_delete
@@ -9620,6 +9738,7 @@ impl Render for AppState {
             Some(Overlay::EditLap) => root = root.child(self.render_edit_lap(cx)),
             Some(Overlay::ExportArchive) => root = root.child(self.render_export_archive(cx)),
             Some(Overlay::RemoveProfile) => root = root.child(self.render_remove_profile(cx)),
+            Some(Overlay::QuitWarning) => root = root.child(self.render_quit_warning(cx)),
             None => {}
         }
 
@@ -10945,6 +11064,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
+fn register_system_menu(cx: &mut App, services: &Arc<AppServices>) {
+    let sender = services.commands.clone();
+    cx.on_action(move |_: &Quit, _cx| {
+        let _ = sender.send(ShellCommand::QuitRequested);
+    });
+    cx.set_menus([Menu::new("LapCraft").items([MenuItem::action("Quit LapCraft", Quit)])]);
+}
+
 pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui::Result<()> {
     let paths = default_paths();
     let lock = match SingleInstance::acquire(&paths.cache_dir, crate::shell::INSTANCE_ID) {
@@ -10980,6 +11107,7 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
             }
             bind_keys(cx);
             register_app_quit(cx, &services);
+            register_system_menu(cx, &services);
             let shell = Shell::new(
                 services.clone(),
                 bridge.map(|bridge| Box::new(bridge) as Box<dyn InstanceSource>),
@@ -11497,6 +11625,173 @@ mod tests {
             cx.simulate_keystrokes("escape");
             entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
         });
+    }
+
+    #[test]
+    fn quit_warning_copy_matches_contract() {
+        assert_eq!(QuitWarningKind::Quit.title(), "Quit while connected?");
+        assert_eq!(
+            QuitWarningKind::Quit.copy(),
+            "Quitting disconnects from the PS5 and cancels any pending capture."
+        );
+        assert_eq!(QuitWarningKind::Quit.confirm_label(), "Quit");
+        assert_eq!(
+            QuitWarningKind::CloseWindow.copy(),
+            "Closing LapCraft disconnects from the PS5 and cancels any pending capture."
+        );
+        assert_eq!(QuitWarningKind::CloseWindow.confirm_label(), "Close");
+    }
+
+    #[test]
+    fn quit_warning_cancel_preserves_capture_and_confirm_stops_runtime() {
+        let paths = temp_paths("quit-warning");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let config = CaptureConfig::new(
+            "127.0.0.1".parse().unwrap(),
+            &paths.data_dir,
+            Arc::new(Catalog::new()),
+        );
+        runtime
+            .start_with(config, |_| Ok(CaptureHandle::detached(receiver)))
+            .unwrap();
+        sender
+            .send(CaptureEvent::State(lapcraft_app::TelemetryUiState {
+                connected: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-pending".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        with_app_runtime(paths, runtime.clone(), |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_quit_warning(QuitWarningKind::Quit, window, cx)
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::QuitWarning));
+                assert_eq!(app.quit_warning, Some(QuitWarningKind::Quit));
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.quit_warning, None);
+            });
+            assert!(runtime.is_running());
+            assert!(runtime.snapshot().connected);
+            assert_eq!(
+                runtime.snapshot().capture_state,
+                lapcraft_domain::CaptureState::Capturing
+            );
+            let events = runtime.poll_events();
+            assert!(events.iter().any(|event| matches!(
+                event,
+                CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                    if lap_id == "lap-pending" && *lap_time_ms == 90_000
+            )));
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_quit_warning(QuitWarningKind::Quit, window, cx)
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
+            assert!(!runtime.is_running());
+            assert!(!runtime.snapshot().connected);
+            assert_eq!(
+                runtime.snapshot().capture_state,
+                lapcraft_domain::CaptureState::Idle
+            );
+        });
+    }
+
+    #[test]
+    fn close_warning_cancel_keeps_capture_and_confirm_allows_close() {
+        let paths = temp_paths("close-warning");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let config = CaptureConfig::new(
+            "127.0.0.1".parse().unwrap(),
+            &paths.data_dir,
+            Arc::new(Catalog::new()),
+        );
+        runtime
+            .start_with(config, |_| Ok(CaptureHandle::detached(receiver)))
+            .unwrap();
+        sender
+            .send(CaptureEvent::State(lapcraft_app::TelemetryUiState {
+                connected: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        with_app_runtime(paths, runtime.clone(), |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_quit_warning(QuitWarningKind::CloseWindow, window, cx)
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::QuitWarning));
+                assert_eq!(app.quit_warning, Some(QuitWarningKind::CloseWindow));
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert!(!app.close_allowed.load(Ordering::SeqCst));
+            });
+            assert!(runtime.is_running());
+            assert!(runtime.snapshot().connected);
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_quit_warning(QuitWarningKind::CloseWindow, window, cx)
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert!(!app.close_allowed.load(Ordering::SeqCst));
+            });
+            assert!(!runtime.is_running());
+        });
+    }
+
+    #[test]
+    fn palette_quit_routes_through_quit_request() {
+        let paths = temp_paths("palette-quit");
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services(services.clone(), window, cx)
+        });
+        cx.simulate_keystrokes("secondary-k");
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.palette_field
+                    .update(cx, |field, cx| field.set_text("Quit LapCraft", window, cx));
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            services.try_recv_command(),
+            Some(ShellCommand::QuitRequested)
+        );
     }
 
     #[test]

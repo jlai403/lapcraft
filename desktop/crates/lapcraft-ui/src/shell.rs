@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -17,7 +18,7 @@ use lapcraft_platform::{
 };
 use lapcraft_storage::{AppPaths, DriverProfileStore, Settings};
 
-use crate::app::{AppState, NoticeKind};
+use crate::app::{AppState, NoticeKind, QuitWarningKind};
 
 pub(crate) const INSTANCE_ID: &str = "io.github.jlai403.lapcraft.preview";
 pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -55,7 +56,7 @@ pub(crate) enum ShellCommand {
     OpenWindow,
     FocusWindow,
     OpenFiles(Vec<PathBuf>),
-    Quit,
+    QuitRequested,
     CloseRequested,
     Connect,
     Disconnect,
@@ -72,6 +73,7 @@ pub(crate) struct AppServices {
     pub(crate) status: Arc<dyn StatusItem>,
     pub(crate) commands: Sender<ShellCommand>,
     pub(crate) command_rx: Mutex<Receiver<ShellCommand>>,
+    pub(crate) close_allowed: Arc<AtomicBool>,
 }
 
 impl AppServices {
@@ -92,6 +94,7 @@ impl AppServices {
             status,
             commands,
             command_rx: Mutex::new(command_rx),
+            close_allowed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -157,6 +160,13 @@ pub(crate) fn close_decision(
     }
 }
 
+pub(crate) fn capture_active(runtime: &CaptureRuntime) -> bool {
+    let snapshot = runtime.snapshot();
+    let pending_capture =
+        runtime.is_running() && snapshot.capture_state == lapcraft_domain::CaptureState::Capturing;
+    snapshot.connected || pending_capture
+}
+
 pub(crate) fn instance_bridge_path(paths: &AppPaths) -> PathBuf {
     paths.cache_dir.join("instance.sock")
 }
@@ -212,7 +222,7 @@ pub(crate) fn menu_command(action: MenuAction, ps5_configured: bool) -> ShellCom
         MenuAction::CaptureLap => ShellCommand::CaptureLap,
         MenuAction::CancelCapture => ShellCommand::CancelCapture,
         MenuAction::OpenWindow => ShellCommand::OpenWindow,
-        MenuAction::Quit => ShellCommand::Quit,
+        MenuAction::Quit => ShellCommand::QuitRequested,
     }
 }
 
@@ -316,6 +326,7 @@ pub(crate) struct Shell {
     _lock: Option<SingleInstance>,
     last_status: Option<MenuState>,
     pending_notice: Arc<Mutex<Option<PendingNotice>>>,
+    pending_warning: Arc<Mutex<Option<QuitWarningKind>>>,
     settings: Arc<Mutex<SettingsCache>>,
 }
 
@@ -350,6 +361,7 @@ impl Shell {
             _lock: lock,
             last_status: None,
             pending_notice,
+            pending_warning: Arc::new(Mutex::new(None)),
             settings,
         }
     }
@@ -359,6 +371,11 @@ impl Shell {
         let hook_services = self.services.clone();
         let os = self.os;
         let pending_notice = take_pending_notice(&self.pending_notice);
+        let pending_warning = self
+            .pending_warning
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         let task = cx.open_window(
             WindowOptions {
@@ -372,9 +389,12 @@ impl Shell {
             },
             move |window, cx| {
                 window.on_window_should_close(cx, move |_window, cx| {
+                    if hook_services.close_allowed.load(Ordering::SeqCst) {
+                        return true;
+                    }
                     let last_window = cx.windows().len() <= 1;
-                    let connected = hook_services.runtime.snapshot().connected;
-                    match close_decision(os, last_window, connected) {
+                    let capture_active = capture_active(&hook_services.runtime);
+                    match close_decision(os, last_window, capture_active) {
                         CloseDecision::Allow => true,
                         CloseDecision::Warn => {
                             let _ = hook_services.commands.send(ShellCommand::CloseRequested);
@@ -389,8 +409,14 @@ impl Shell {
             if let Ok(handle) = task.await {
                 let _ = handle.update(cx, |app, window, cx| {
                     window.activate_window();
+                    let has_updates = pending_notice.is_some() || pending_warning.is_some();
                     if let Some((text, kind)) = pending_notice {
                         app.set_notice(text, kind);
+                    }
+                    if let Some(kind) = pending_warning {
+                        app.open_quit_warning(kind, window, cx);
+                    }
+                    if has_updates {
                         cx.notify();
                     }
                 });
@@ -436,12 +462,62 @@ impl Shell {
             ShellCommand::OpenWindow => self.open_window(cx),
             ShellCommand::FocusWindow => self.focus_or_open(cx),
             ShellCommand::OpenFiles(_paths) => self.focus_or_open(cx),
-            ShellCommand::Quit => cx.quit(),
-            ShellCommand::CloseRequested => self.focus_or_open(cx),
+            ShellCommand::QuitRequested => self.request_quit(cx),
+            ShellCommand::CloseRequested => self.request_close(cx),
             ShellCommand::Connect => self.connect(cx),
             ShellCommand::Disconnect => self.disconnect(cx),
             ShellCommand::CaptureLap => self.capture_lap(cx),
             ShellCommand::CancelCapture => self.cancel_capture(cx),
+        }
+    }
+
+    fn request_quit(&mut self, cx: &mut App) {
+        if capture_active(&self.services.runtime) {
+            self.show_warning(QuitWarningKind::Quit, cx);
+            return;
+        }
+        self.services.runtime.stop();
+        cx.quit();
+    }
+
+    fn request_close(&mut self, cx: &mut App) {
+        if self.services.close_allowed.load(Ordering::SeqCst)
+            || !capture_active(&self.services.runtime)
+        {
+            self.close_last_window(cx);
+            return;
+        }
+        self.show_warning(QuitWarningKind::CloseWindow, cx);
+    }
+
+    fn show_warning(&self, kind: QuitWarningKind, cx: &mut App) {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |app, window, cx| {
+                app.open_quit_warning(kind, window, cx);
+            });
+            cx.activate(true);
+            return;
+        }
+        *self
+            .pending_warning
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(kind);
+        self.open_window(cx);
+    }
+
+    fn close_last_window(&self, cx: &mut App) {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
 
@@ -537,7 +613,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::app::bind_keys;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
     use lapcraft_app::secrets::MemorySecretStore;
     use lapcraft_app::{CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState};
     use lapcraft_formats::LapRecord;
@@ -644,6 +720,25 @@ mod tests {
             .unwrap();
         runtime.poll_events();
         assert!(runtime.snapshot().connected);
+    }
+
+    fn quit_warning_for(app: &TestAppContext, handle: AnyWindowHandle) -> Option<QuitWarningKind> {
+        handle
+            .read::<AppState, _, _>(app, |state, app| state.read(app).quit_warning())
+            .unwrap()
+    }
+
+    fn open_shell_window(
+        services: Arc<AppServices>,
+        os: ShellOs,
+    ) -> (TestAppContext, Shell, AnyWindowHandle) {
+        let shell = Shell::new(services, None, os, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| shell.open_window(cx));
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        (app, shell, handle)
     }
 
     fn services_with(
@@ -833,6 +928,260 @@ mod tests {
     }
 
     #[test]
+    fn quit_warning_cancel_and_confirm_with_pending_capture() {
+        let paths = temp_paths("quit-warning-pending");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-quit-cancel".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::MacOs);
+
+        services.commands.send(ShellCommand::QuitRequested).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), Some(QuitWarningKind::Quit));
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Capturing
+        );
+
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            cx.simulate_keystrokes("escape");
+        }
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Capturing
+        );
+        let events = runtime.poll_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                if lap_id == "lap-quit-cancel" && *lap_time_ms == 90_000
+        )));
+
+        services.commands.send(ShellCommand::QuitRequested).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), Some(QuitWarningKind::Quit));
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            cx.simulate_keystrokes("enter");
+        }
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(!runtime.is_running());
+        assert!(!runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Idle
+        );
+    }
+
+    #[test]
+    fn quit_request_disconnected_skips_warning() {
+        let paths = temp_paths("quit-disconnected");
+        let (runtime, _sender) = start_detached_runtime(&paths);
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::MacOs);
+        services.commands.send(ShellCommand::QuitRequested).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(!runtime.is_running());
+    }
+
+    #[test]
+    fn quit_request_pending_capture_warns_without_connection() {
+        let paths = temp_paths("quit-pending-only");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: false,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        assert!(capture_active(&runtime));
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::MacOs);
+        services.commands.send(ShellCommand::QuitRequested).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), Some(QuitWarningKind::Quit));
+        assert!(runtime.is_running());
+    }
+
+    #[test]
+    fn close_warning_cancel_preserves_capture_and_confirm_closes() {
+        let paths = temp_paths("close-warning-linux");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-close-cancel".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::Linux);
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(!cx.simulate_close());
+        }
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(
+            quit_warning_for(&app, handle),
+            Some(QuitWarningKind::CloseWindow)
+        );
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            cx.simulate_keystrokes("escape");
+        }
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(!services.close_allowed.load(Ordering::SeqCst));
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Capturing
+        );
+        let events = runtime.poll_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                if lap_id == "lap-close-cancel" && *lap_time_ms == 90_000
+        )));
+
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(!cx.simulate_close());
+        }
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(
+            quit_warning_for(&app, handle),
+            Some(QuitWarningKind::CloseWindow)
+        );
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            cx.simulate_keystrokes("enter");
+        }
+        assert!(!services.close_allowed.load(Ordering::SeqCst));
+        assert!(!runtime.is_running());
+        assert!(!runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Idle
+        );
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+    }
+
+    #[test]
+    fn close_warning_pending_capture_warns_on_linux() {
+        let paths = temp_paths("close-pending-linux");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: false,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::Linux);
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(!cx.simulate_close());
+        }
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(
+            quit_warning_for(&app, handle),
+            Some(QuitWarningKind::CloseWindow)
+        );
+        assert!(runtime.is_running());
+    }
+
+    #[test]
+    fn linux_close_disconnected_skips_warning() {
+        let paths = temp_paths("close-disconnected-warning");
+        let (runtime, _sender) = start_detached_runtime(&paths);
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::Linux);
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(cx.simulate_close());
+        }
+        assert_eq!(services.try_recv_command(), None);
+        assert_eq!(quit_warning_for(&app, handle), None);
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(runtime.is_running());
+    }
+
+    #[test]
+    fn macos_close_never_warns_or_quits_during_capture() {
+        let paths = temp_paths("close-macos-connected");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        mark_runtime_connected(&runtime, &sender);
+        let status = Arc::new(RecordingStatus::default());
+        let weak_status = Arc::downgrade(&status);
+        let services = services_with(paths, runtime.clone(), status);
+        let (app, shell, handle) = open_shell_window(services.clone(), ShellOs::MacOs);
+        let _shell = shell;
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(cx.simulate_close());
+        }
+        assert_eq!(services.try_recv_command(), None);
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        assert!(weak_status.upgrade().is_some());
+    }
+
+    #[test]
     fn status_item_receives_runtime_state_updates_and_routes_open_window() {
         let paths = temp_paths("status-update");
         let runtime = Arc::new(CaptureRuntime::new());
@@ -845,7 +1194,10 @@ mod tests {
         status.trigger(MenuAction::OpenWindow);
         assert_eq!(services.try_recv_command(), Some(ShellCommand::OpenWindow));
         status.trigger(MenuAction::Quit);
-        assert_eq!(services.try_recv_command(), Some(ShellCommand::Quit));
+        assert_eq!(
+            services.try_recv_command(),
+            Some(ShellCommand::QuitRequested)
+        );
     }
 
     #[test]
@@ -924,7 +1276,10 @@ mod tests {
             menu_command(MenuAction::OpenWindow, true),
             ShellCommand::OpenWindow
         );
-        assert_eq!(menu_command(MenuAction::Quit, true), ShellCommand::Quit);
+        assert_eq!(
+            menu_command(MenuAction::Quit, true),
+            ShellCommand::QuitRequested
+        );
     }
 
     #[test]
