@@ -147,6 +147,16 @@ impl CaptureHandle {
             .map_err(|_| "Capture is not running".to_owned())
     }
 
+    pub fn detached(events: Receiver<CaptureEvent>) -> Self {
+        let (commands, _commands) = channel();
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            join: None,
+            commands,
+            events,
+        }
+    }
+
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(join) = self.join.take() {

@@ -1,4 +1,5 @@
 mod capture;
+mod capture_runtime;
 mod catalog;
 pub mod events;
 mod library;
@@ -12,6 +13,7 @@ pub mod secrets;
 pub use capture::{
     CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState, capture_save_lap, start_capture,
 };
+pub use capture_runtime::CaptureRuntime;
 pub use catalog::Catalog;
 pub use events::{
     RefreshResult, auto_tag_lap, event_suggestions, refresh_events, repair_championship_tags,

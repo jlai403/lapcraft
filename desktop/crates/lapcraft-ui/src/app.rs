@@ -18,9 +18,9 @@ use gpui::{
 use lapcraft_app::secrets::MemorySecretStore;
 use lapcraft_app::secrets::{GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
-    CaptureConfig, CaptureEvent, CaptureHandle, Catalog, GridStatsClient, HttpTransport, LapEvent,
-    LapEventType, LapStats, LibrarySort, PlaybackClock, ProfileError, ReencodeEvent,
-    ReencodeHandle, RefreshResult, ReplayHandle, TelemetryUiState, UreqTransport, auto_tag_lap,
+    CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, GridStatsClient,
+    HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort, PlaybackClock, ProfileError,
+    ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle, UreqTransport, auto_tag_lap,
     event_suggestions, fastest_per_track, format_lap_time, interpolate_sample, lap_events,
     lap_stats_line, merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags,
     sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode,
@@ -1160,6 +1160,12 @@ impl ActivationConfig {
     }
 }
 
+struct AppSetup {
+    device_country_code: Option<String>,
+    activation: ActivationConfig,
+    runtime: Arc<CaptureRuntime>,
+}
+
 struct AppState {
     paths: AppPaths,
     store: LapStore,
@@ -1200,8 +1206,7 @@ struct AppState {
     compare: Option<CompareState>,
     compare_mode: bool,
     compare_primary_id: Option<String>,
-    capture: Option<CaptureHandle>,
-    capture_state: TelemetryUiState,
+    capture: Arc<CaptureRuntime>,
     notice: Option<Notice>,
     overlay: Option<Overlay>,
     overlay_focus: Vec<Option<FocusHandle>>,
@@ -1307,6 +1312,33 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_setup(
+            paths,
+            secrets,
+            transport,
+            AppSetup {
+                device_country_code,
+                activation,
+                runtime: Arc::new(CaptureRuntime::new()),
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn new_with_setup(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        transport: Arc<dyn HttpTransport>,
+        setup: AppSetup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let AppSetup {
+            device_country_code,
+            activation,
+            runtime,
+        } = setup;
         let ActivationConfig {
             policy: activation_policy,
             hide_from_dock_supported,
@@ -1406,8 +1438,7 @@ impl AppState {
             compare: None,
             compare_mode: false,
             compare_primary_id: None,
-            capture: None,
-            capture_state: TelemetryUiState::default(),
+            capture: runtime,
             notice: None,
             overlay: None,
             overlay_focus: Vec::new(),
@@ -1472,13 +1503,7 @@ impl AppState {
         if let Some(compare) = self.compare.as_mut() {
             changed |= compare.tick();
         }
-        let mut capture_events = Vec::new();
-        if let Some(handle) = self.capture.as_ref() {
-            while let Ok(event) = handle.events.try_recv() {
-                capture_events.push(event);
-            }
-        }
-        for event in capture_events {
+        for event in self.capture.poll_events() {
             changed = true;
             self.handle_capture_event(event, window, cx);
         }
@@ -1650,7 +1675,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         match event {
-            CaptureEvent::State(state) => self.capture_state = state,
+            CaptureEvent::State(_) => {}
             CaptureEvent::LapSaved {
                 lap_id,
                 lap_time_ms,
@@ -1672,9 +1697,7 @@ impl AppState {
                     kind: NoticeKind::Error,
                 });
             }
-            CaptureEvent::Stopped => {
-                self.capture_state = TelemetryUiState::default();
-            }
+            CaptureEvent::Stopped => {}
         }
     }
 
@@ -2770,11 +2793,8 @@ impl AppState {
         start: impl FnOnce(CaptureConfig) -> Result<CaptureHandle, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.capture.is_some() {
-            if let Some(handle) = self.capture.take() {
-                handle.stop();
-            }
-            self.capture_state = TelemetryUiState::default();
+        if self.capture.is_running() {
+            self.capture.stop();
             self.set_notice("Disconnected from PS5", NoticeKind::Info);
             cx.notify();
             return;
@@ -2784,10 +2804,8 @@ impl AppState {
             cx.notify();
             return;
         };
-        match start(config) {
-            Ok(handle) => {
-                self.capture = Some(handle);
-                self.capture_state = TelemetryUiState::default();
+        match self.capture.start_with(config, start) {
+            Ok(()) => {
                 self.set_notice(
                     format!("Listening for GT7 telemetry from {}", self.settings.ps5_ip),
                     NoticeKind::Info,
@@ -2801,18 +2819,18 @@ impl AppState {
     }
 
     fn request_capture(&mut self, cx: &mut Context<Self>) {
-        let Some(handle) = self.capture.as_ref() else {
+        if !self.capture.is_running() {
             self.set_notice("Connect to the PS5 first", NoticeKind::Error);
             cx.notify();
             return;
-        };
-        if self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing {
-            if let Err(error) = handle.cancel_capture() {
+        }
+        if self.capture.snapshot().capture_state == lapcraft_domain::CaptureState::Capturing {
+            if let Err(error) = self.capture.cancel_capture() {
                 self.set_notice(error, NoticeKind::Error);
             } else {
                 self.set_notice("Capture cancelled", NoticeKind::Info);
             }
-        } else if let Err(error) = handle.request_capture() {
+        } else if let Err(error) = self.capture.request_capture() {
             self.set_notice(error, NoticeKind::Error);
         }
         cx.notify();
@@ -3806,14 +3824,14 @@ impl AppState {
             PaletteCommand::GoSettings => self.set_section(Section::Settings, window, cx),
             PaletteCommand::ImportBackup => self.open_overlay(Overlay::ImportArchive, window, cx),
             PaletteCommand::Connect => {
-                if self.capture.is_none() {
+                if !self.capture.is_running() {
                     self.toggle_connection(cx);
                 } else {
                     self.set_notice("Already connected", NoticeKind::Info);
                 }
             }
             PaletteCommand::Disconnect => {
-                if self.capture.is_some() {
+                if self.capture.is_running() {
                     self.toggle_connection(cx);
                 } else {
                     self.set_notice("Not connected", NoticeKind::Info);
@@ -3821,8 +3839,8 @@ impl AppState {
             }
             PaletteCommand::CaptureLap => self.request_capture(cx),
             PaletteCommand::CancelCapture => {
-                if let Some(handle) = self.capture.as_ref() {
-                    let _ = handle.cancel_capture();
+                if self.capture.is_running() {
+                    let _ = self.capture.cancel_capture();
                     self.set_notice("Capture cancelled", NoticeKind::Info);
                 }
             }
@@ -4227,10 +4245,10 @@ impl AppState {
             cx.notify();
             return;
         }
-        if self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing
-            && let Some(handle) = self.capture.as_ref()
+        if self.capture.snapshot().capture_state == lapcraft_domain::CaptureState::Capturing
+            && self.capture.is_running()
         {
-            let _ = handle.cancel_capture();
+            let _ = self.capture.cancel_capture();
             self.set_notice("Capture cancelled", NoticeKind::Info);
             cx.notify();
             return;
@@ -4295,7 +4313,7 @@ impl AppState {
         match self.section {
             Section::Library => self.open_selected_lap(cx),
             Section::Record => {
-                if self.capture.is_none() {
+                if !self.capture.is_running() {
                     self.toggle_connection(cx);
                 } else {
                     self.request_capture(cx);
@@ -5044,8 +5062,8 @@ impl AppState {
 
 impl AppState {
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let connected = self.capture.is_some() && self.capture_state.connected;
-        let listening = self.capture.is_some();
+        let listening = self.capture.is_running();
+        let connected = listening && self.capture.snapshot().connected;
         let capture_label = if connected {
             "Telemetry connected"
         } else if listening {
@@ -5795,15 +5813,12 @@ impl AppState {
 
     fn render_record(&self, cx: &mut Context<Self>) -> Div {
         let has_address = !self.settings.ps5_ip.is_empty();
-        let connected = self.capture_state.connected;
-        let listening = self.capture.is_some();
-        let capturing =
-            self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing;
+        let listening = self.capture.is_running();
+        let state_snapshot = self.capture.snapshot();
+        let connected = state_snapshot.connected;
+        let capturing = state_snapshot.capture_state == lapcraft_domain::CaptureState::Capturing;
         let state_title = if connected {
-            format!(
-                "Connected · {:.0} pps",
-                self.capture_state.packets_per_second
-            )
+            format!("Connected · {:.0} pps", state_snapshot.packets_per_second)
         } else if listening {
             "Listening for packets".to_owned()
         } else {
@@ -5817,11 +5832,11 @@ impl AppState {
             theme::MUTED_DIM
         };
         let sample = Sample {
-            speed_mps: self.capture_state.speed_mps,
-            gear: self.capture_state.gear,
-            throttle: self.capture_state.throttle,
-            brake: self.capture_state.brake,
-            rpm: self.capture_state.rpm,
+            speed_mps: state_snapshot.speed_mps,
+            gear: state_snapshot.gear,
+            throttle: state_snapshot.throttle,
+            brake: state_snapshot.brake,
+            rpm: state_snapshot.rpm,
             ..Sample::test_sample(0, 0, 0)
         };
         let speed_label = format!(
@@ -5829,7 +5844,7 @@ impl AppState {
             speed_value(sample.speed_mps, self.settings.imperial_units)
         );
         let unit = speed_unit(self.settings.imperial_units);
-        let capture_line = match &self.capture_state.capture_state {
+        let capture_line = match &state_snapshot.capture_state {
             lapcraft_domain::CaptureState::Idle => None,
             lapcraft_domain::CaptureState::Capturing => Some((
                 "Capture armed. Cross the line to finish the lap.".to_owned(),
@@ -5841,7 +5856,7 @@ impl AppState {
             )),
             lapcraft_domain::CaptureState::Rejected(reason) => Some((reason.clone(), theme::RED)),
         };
-        let can_capture = connected && self.capture_state.lap_start_observed;
+        let can_capture = connected && state_snapshot.lap_start_observed;
         let recent = self.library.iter().take(4).cloned().collect::<Vec<_>>();
 
         let address_callout = if has_address {
@@ -5987,22 +6002,22 @@ impl AppState {
             .gap(px(10.))
             .child(stat_tile(
                 "PACKETS / S",
-                format!("{:.0}", self.capture_state.packets_per_second),
+                format!("{:.0}", state_snapshot.packets_per_second),
             ))
             .child(stat_tile(
                 "ACCEPTED",
-                self.capture_state.accepted_packets.to_string(),
+                state_snapshot.accepted_packets.to_string(),
             ))
-            .child(stat_tile("RAW", self.capture_state.raw_packets.to_string()))
+            .child(stat_tile("RAW", state_snapshot.raw_packets.to_string()))
             .child(stat_tile(
                 "FOREIGN",
-                self.capture_state.foreign_packets.to_string(),
+                state_snapshot.foreign_packets.to_string(),
             ))
             .child(stat_tile(
                 "DECODE ERRORS",
-                self.capture_state.decode_errors.to_string(),
+                state_snapshot.decode_errors.to_string(),
             ));
-        if !self.capture_state.last_decode_failure.is_empty() {
+        if !state_snapshot.last_decode_failure.is_empty() {
             stats = stats.child(
                 div()
                     .flex()
@@ -6015,7 +6030,7 @@ impl AppState {
                     .text_color(rgb(theme::RED))
                     .child(format!(
                         "last failure: {}",
-                        self.capture_state.last_decode_failure
+                        state_snapshot.last_decode_failure
                     )),
             );
         }
@@ -6133,7 +6148,7 @@ impl AppState {
                                                     .text_size(px(12.))
                                                     .text_color(rgb(theme::MUTED))
                                                     .child(if connected {
-                                                        format!("Last packet {} ms ago · lap {} · {} flag", self.capture_state.last_packet_age_ms, self.capture_state.lap_count, if self.capture_state.flags & 1 != 0 { "on track" } else { "off track" })
+                                                        format!("Last packet {} ms ago · lap {} · {} flag", state_snapshot.last_packet_age_ms, state_snapshot.lap_count, if state_snapshot.flags & 1 != 0 { "on track" } else { "off track" })
                                                     } else if listening {
                                                         "Waiting for GT7 telemetry. The PS5 must be on the same network and a session must be active.".to_owned()
                                                     } else {
@@ -6191,9 +6206,9 @@ impl AppState {
                                     .flex()
                                     .items_center()
                                     .gap(px(14.))
-                                    .child(meta_item("LAP COUNT", self.capture_state.lap_count.to_string()))
-                                    .child(meta_item("LAST LAP", if self.capture_state.last_lap_time_ms > 0 { format_lap_time(self.capture_state.last_lap_time_ms) } else { "-".to_owned() }))
-                                    .child(meta_item("CAR CODE", self.capture_state.car_code.to_string())),
+                                    .child(meta_item("LAP COUNT", state_snapshot.lap_count.to_string()))
+                                    .child(meta_item("LAST LAP", if state_snapshot.last_lap_time_ms > 0 { format_lap_time(state_snapshot.last_lap_time_ms) } else { "-".to_owned() }))
+                                    .child(meta_item("CAR CODE", state_snapshot.car_code.to_string())),
                             ),
                     )
                     .child(live_values),
@@ -11002,6 +11017,30 @@ mod tests {
         test(entity, cx);
     }
 
+    fn with_app_runtime(
+        paths: AppPaths,
+        runtime: Arc<CaptureRuntime>,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_setup(
+                paths,
+                Arc::new(MemorySecretStore::new()),
+                Arc::new(UreqTransport::new()),
+                AppSetup {
+                    device_country_code: None,
+                    activation: ActivationConfig::noop(),
+                    runtime,
+                },
+                window,
+                cx,
+            )
+        });
+        test(entity, cx);
+    }
+
     fn with_app_services(
         paths: AppPaths,
         secrets: Arc<dyn SecretStore>,
@@ -13948,6 +13987,57 @@ mod tests {
                 );
                 assert_eq!(app.profile_book.owner().unwrap().psn_id, "other_test");
             });
+        });
+    }
+
+    #[test]
+    fn capture_runtime_drains_queued_lap_saved_event_after_new_window_attaches() {
+        let paths = temp_paths("queued-capture-event");
+        save_lap(
+            &paths,
+            "lap-queued",
+            "2026-11-22T10:00:00Z",
+            90_000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(90_000, 20.0)],
+        );
+        Settings {
+            ps5_ip: "127.0.0.1".to_owned(),
+            open_edit_after_capture: false,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let runtime = Arc::new(CaptureRuntime::new());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let config = CaptureConfig::new(
+            "127.0.0.1".parse().unwrap(),
+            &paths.data_dir,
+            Arc::new(Catalog::new()),
+        );
+        runtime
+            .start_with(config, |_| Ok(CaptureHandle::detached(receiver)))
+            .unwrap();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-queued".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        drop(sender);
+        with_app_runtime(paths, runtime.clone(), |entity, cx| {
+            assert!(runtime.is_running());
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.capture.poll_events().is_empty());
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.text.contains("Lap saved"))
+                );
+                assert_eq!(app.overlay, None);
+            });
+            drive_app(&entity, cx);
         });
     }
 
