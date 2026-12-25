@@ -196,7 +196,11 @@ fun CommunityScreen(
                 is CommunityOutcome.Ok -> {
                     local?.let { store.markPublished(it.lapId, null) }
                     reloadKey++
-                    status = "Unpublished. The lap stays on this device."
+                    status = if (local == null) {
+                        "Unpublished."
+                    } else {
+                        "Unpublished. The lap stays on this device."
+                    }
                 }
                 else -> status = result.displayMessage.ifBlank { "The community did not answer." }
             }
