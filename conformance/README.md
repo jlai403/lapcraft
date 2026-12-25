@@ -16,15 +16,15 @@ not copies of Android source.
 Fixtures are generated from the Android implementation or the repository
 reference tools, not written by hand. The opt-in Android
 `ConformanceWriteTest`, `SessionConformanceWriteTest`,
-`ReplayConformanceWriteTest`, `CompareConformanceWriteTest` and
-`EventTagsConformanceWriteTest` write
+`ReplayConformanceWriteTest`, `CompareConformanceWriteTest`,
+`EventTagsConformanceWriteTest` and `EventMatchingConformanceWriteTest` write
 `protocol/packet-a-basic.json`, `records/lap-record-v3.json`,
 `telemetry/lap-telemetry-v2.json`, `archive/library-format2.zip`,
 `replay/clip-rules.json`, `replay/hud-sync.json`,
-`compare/alignment.json` and `events/tags.json` when
-`LAPCRAFT_WRITE_CONFORMANCE` points at this directory. The archive fixture
-uses a fixed export timestamp and fixed zip entry times so the bytes stay
-deterministic.
+`compare/alignment.json`, `events/tags.json`, `events/matching.json` and
+`events/groups.json` when `LAPCRAFT_WRITE_CONFORMANCE` points at this
+directory. The archive fixture uses a fixed export timestamp and fixed zip
+entry times so the bytes stay deterministic.
 
 The HUD corpus under `conformance/hud` and `conformance/hud1080` holds the
 timer frames and atlas used by both clients. Android keeps its runtime atlas

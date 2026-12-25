@@ -303,6 +303,338 @@ impl CachedEvent {
     }
 }
 
+const EVENT_MATCH_MARGIN_MS: i64 = 12 * 60 * 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LapEventFacts {
+    pub created_at_ms: i64,
+    pub track_label: Option<String>,
+    pub car_name: Option<String>,
+    pub car_class: Option<String>,
+    pub tyre_family: Option<String>,
+    pub tyre_tier: Option<String>,
+    pub lap_number: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EventReason {
+    Track,
+    CarClass,
+    Car,
+    Tyre,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventSuggestion {
+    pub event: CachedEvent,
+    pub score: i32,
+    pub reasons: Vec<EventReason>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventMatchResult {
+    pub tag: Option<EventTag>,
+    pub suggestions: Vec<EventSuggestion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventGroupLap {
+    pub lap_id: String,
+    #[serde(default)]
+    pub event: Option<EventTag>,
+    pub lap_time_ms: i32,
+    pub captured_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LapEventGroup {
+    pub key: String,
+    pub tag: Option<EventTag>,
+    pub status: EventStatus,
+    pub laps: Vec<EventGroupLap>,
+    pub best_lap_ms: i32,
+}
+
+fn equals_ignore_case(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
+}
+
+fn class_compatible(event_class: &str, car_class: &str) -> bool {
+    let a = event_class.trim().to_lowercase();
+    let b = car_class.trim().to_lowercase();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    a == "road" && (b == "gr.n" || b == "grn")
+}
+
+fn auto_tag(top: &EventSuggestion, second: Option<&EventSuggestion>, count: usize) -> bool {
+    let signals = top.reasons.len();
+    let only_track = signals == 1 && top.reasons.contains(&EventReason::Track) && count == 1;
+    if signals < 2 && !only_track {
+        return false;
+    }
+    let lead = match second {
+        Some(second) => top.score - second.score,
+        None => i32::MAX,
+    };
+    lead >= 2 || second.is_none()
+}
+
+pub fn match_event(facts: &LapEventFacts, events: &[CachedEvent]) -> EventMatchResult {
+    let track_n = facts
+        .track_label
+        .as_deref()
+        .map(normalize_label)
+        .unwrap_or_default();
+    let car_n = facts
+        .car_name
+        .as_deref()
+        .map(normalize_label)
+        .unwrap_or_default();
+    let class_n = facts
+        .car_class
+        .as_deref()
+        .map(normalize_label)
+        .unwrap_or_default();
+    let lap_number = facts.lap_number;
+
+    let mut scored = Vec::new();
+    for event in events {
+        if facts.created_at_ms < event.start_ms - EVENT_MATCH_MARGIN_MS
+            || facts.created_at_ms > event.end_ms + EVENT_MATCH_MARGIN_MS
+        {
+            continue;
+        }
+
+        let mut reasons = Vec::new();
+        let mut score = 0;
+
+        let event_track_n = event
+            .track_name
+            .as_deref()
+            .map(normalize_label)
+            .unwrap_or_default();
+        if !event_track_n.is_empty() && !track_n.is_empty() {
+            if event_track_n == track_n {
+                score += 3;
+                reasons.push(EventReason::Track);
+            } else {
+                continue;
+            }
+        }
+
+        let event_class_n = event
+            .car_class
+            .as_deref()
+            .map(normalize_label)
+            .unwrap_or_default();
+        if !event_class_n.is_empty() && !class_n.is_empty() {
+            let compatible = match (event.car_class.as_deref(), facts.car_class.as_deref()) {
+                (Some(event_class), Some(car_class)) => class_compatible(event_class, car_class),
+                _ => false,
+            };
+            if compatible {
+                score += 2;
+                reasons.push(EventReason::CarClass);
+            } else {
+                continue;
+            }
+        }
+
+        if let Some(laps) = event.laps
+            && lap_number > 0
+            && laps < lap_number
+        {
+            continue;
+        }
+
+        if !event.cars.is_empty()
+            && !car_n.is_empty()
+            && event.cars.iter().any(|car| normalize_label(car) == car_n)
+        {
+            score += 3;
+            reasons.push(EventReason::Car);
+        }
+        if let Some(owner_car_name) = event.owner_car_name.as_deref()
+            && !car_n.is_empty()
+            && normalize_label(owner_car_name) == car_n
+            && !reasons.contains(&EventReason::Car)
+        {
+            score += 3;
+            reasons.push(EventReason::Car);
+        }
+
+        if let (Some(tyre_family), Some(event_family)) =
+            (facts.tyre_family.as_deref(), event.tyre_family.as_deref())
+            && equals_ignore_case(tyre_family, event_family)
+        {
+            let compound_matches = event.tyre_compounds.is_empty()
+                || facts.tyre_tier.as_deref().is_some_and(|tier| {
+                    event
+                        .tyre_compounds
+                        .iter()
+                        .any(|allowed| equals_ignore_case(allowed, tier))
+                });
+            if compound_matches {
+                score += 2;
+                reasons.push(EventReason::Tyre);
+            }
+        }
+
+        scored.push(EventSuggestion {
+            event: event.clone(),
+            score,
+            reasons,
+        });
+    }
+
+    scored.sort_by(|left, right| {
+        let left_active =
+            left.event.start_ms <= facts.created_at_ms && facts.created_at_ms <= left.event.end_ms;
+        let right_active = right.event.start_ms <= facts.created_at_ms
+            && facts.created_at_ms <= right.event.end_ms;
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| right_active.cmp(&left_active))
+            .then_with(|| right.event.start_ms.cmp(&left.event.start_ms))
+    });
+
+    let top = scored.first();
+    let second = scored.get(1);
+    let tag = top
+        .filter(|top| auto_tag(top, second, scored.len()))
+        .map(|top| top.event.to_tag(true));
+    let suggestions = scored.into_iter().take(5).collect();
+    EventMatchResult { tag, suggestions }
+}
+
+fn group_event_start(laps: &[EventGroupLap]) -> i64 {
+    if let Some(start) = laps.iter().find_map(|lap| {
+        lap.event
+            .as_ref()
+            .and_then(|tag| tag.normalized_daily().start_ms)
+    }) {
+        return start;
+    }
+    laps.iter().map(|lap| lap.captured_at_ms).max().unwrap_or(0)
+}
+
+fn group_event_end(laps: &[EventGroupLap]) -> i64 {
+    laps.iter()
+        .find_map(|lap| {
+            lap.event
+                .as_ref()
+                .and_then(|tag| tag.normalized_daily().end_ms)
+        })
+        .unwrap_or_else(|| group_event_start(laps))
+}
+
+pub fn event_groups(
+    laps: &[EventGroupLap],
+    cache: &[CachedEvent],
+    now_ms: i64,
+) -> Vec<LapEventGroup> {
+    let cache_ids = cache
+        .iter()
+        .map(|event| event.id.clone())
+        .collect::<BTreeSet<_>>();
+    let week_start = start_of_iso_week(now_ms);
+    let mut untagged = Vec::new();
+    let mut by_key: Vec<(String, Vec<&EventGroupLap>)> = Vec::new();
+    for lap in laps {
+        let Some(tag) = lap.event.as_ref() else {
+            untagged.push(lap);
+            continue;
+        };
+        let key = tag.match_key();
+        if let Some((_, group_laps)) = by_key
+            .iter_mut()
+            .find(|(existing_key, _)| *existing_key == key)
+        {
+            group_laps.push(lap);
+        } else {
+            by_key.push((key, vec![lap]));
+        }
+    }
+
+    let mut current = Vec::new();
+    let mut lapsed = Vec::new();
+    for (key, group_laps) in by_key {
+        let first_tag = group_laps
+            .first()
+            .and_then(|lap| lap.event.as_ref())
+            .expect("tagged group has a tag")
+            .normalized_daily();
+        let windowed = group_laps
+            .iter()
+            .find_map(|lap| {
+                lap.event
+                    .as_ref()
+                    .map(EventTag::normalized_daily)
+                    .filter(|tag| tag.start_ms.is_some() || tag.end_ms.is_some())
+            })
+            .unwrap_or_else(|| first_tag.clone());
+        let status = windowed.status(now_ms, &cache_ids);
+        let resolved = if status == EventStatus::Unknown {
+            let newest = group_laps
+                .iter()
+                .map(|lap| lap.captured_at_ms)
+                .max()
+                .unwrap_or(0);
+            if newest < week_start {
+                EventStatus::Lapsed
+            } else {
+                EventStatus::Unknown
+            }
+        } else {
+            status
+        };
+        let best_lap_ms = group_laps
+            .iter()
+            .map(|lap| lap.lap_time_ms)
+            .min()
+            .unwrap_or(0);
+        let group = LapEventGroup {
+            key,
+            tag: Some(first_tag),
+            status: resolved,
+            laps: group_laps.into_iter().cloned().collect(),
+            best_lap_ms,
+        };
+        if resolved == EventStatus::Lapsed {
+            lapsed.push(group);
+        } else {
+            current.push(group);
+        }
+    }
+    current.sort_by_key(|group| std::cmp::Reverse(group_event_start(&group.laps)));
+    if !untagged.is_empty() {
+        let best_lap_ms = untagged
+            .iter()
+            .map(|lap| lap.lap_time_ms)
+            .min()
+            .unwrap_or(0);
+        current.push(LapEventGroup {
+            key: "untagged".to_owned(),
+            tag: None,
+            status: EventStatus::Unknown,
+            laps: untagged.into_iter().cloned().collect(),
+            best_lap_ms,
+        });
+    }
+    lapsed.sort_by_key(|group| std::cmp::Reverse(group_event_end(&group.laps)));
+    current.extend(lapsed);
+    current
+}
+
 pub fn sport_mode_week_start(date: Date) -> i64 {
     start_of_day_ms(date) + SPORT_MODE_RESET_HOUR_UTC_MS
 }

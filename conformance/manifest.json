@@ -72,6 +72,18 @@
       "area": "events",
       "path": "events/tags.json",
       "sha256": "e1d82e0ed73d5183b41e40334becf6a058686a0ff5cda9892b5cf84c6eab64fe"
+    },
+    {
+      "id": "events/matching",
+      "area": "events",
+      "path": "events/matching.json",
+      "sha256": "37bd75dd67978c9c0a7375e6a0d1d566072ad5a232b4c0af9732481eede8dddc"
+    },
+    {
+      "id": "events/groups",
+      "area": "events",
+      "path": "events/groups.json",
+      "sha256": "b5f88c2a6782d287a09991f126f50d7fb679da5875b250200afa901e4ad12d9a"
     }
   ]
 }
