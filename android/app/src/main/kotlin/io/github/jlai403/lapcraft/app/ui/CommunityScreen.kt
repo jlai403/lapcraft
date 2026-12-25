@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.account.ensureAccountId
 import io.github.jlai403.lapcraft.app.catalog.lapStore
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
@@ -47,6 +48,8 @@ import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.community.api.displayMessage
 import io.github.jlai403.lapcraft.community.fetch.FetchLap
+import io.github.jlai403.lapcraft.community.own.ReconcilePublishedRefs
+import io.github.jlai403.lapcraft.community.own.RestoreOwnLap
 import io.github.jlai403.lapcraft.community.publish.UploadClip
 import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.session.LapId
@@ -87,13 +90,20 @@ fun CommunityScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var fetching by remember { mutableStateOf<String?>(null) }
-    var published by remember { mutableStateOf<List<LapSummary>>(emptyList()) }
+    var ownLaps by remember { mutableStateOf<List<BoardLap>>(emptyList()) }
+    var localLaps by remember { mutableStateOf<List<LapSummary>>(emptyList()) }
+    var accountId by remember { mutableStateOf<String?>(null) }
     var uploadingId by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
 
     val local = remember(laps) {
         laps.filter { store.hasLap(LapId(it.id)) }.map { it.id }.toSet()
     }
+    val localByPublishedId = localLaps.mapNotNull { lap ->
+        val ref = lap.published ?: return@mapNotNull null
+        if (!lap.publishedHere) return@mapNotNull null
+        ref.id to lap
+    }.toMap()
 
     suspend fun load(reset: Boolean) {
         if (reset) {
@@ -128,8 +138,37 @@ fun CommunityScreen(
         load(reset = true)
     }
 
-    LaunchedEffect(authenticated, segment, reloadKey) {
-        if (authenticated) published = store.summaries().filter { it.published != null }
+    LaunchedEffect(authenticated, api) {
+        accountId = if (authenticated) ensureAccountId(api, tokens) else null
+        if (!authenticated) {
+            ownLaps = emptyList()
+            localLaps = emptyList()
+        }
+    }
+
+    LaunchedEffect(authenticated, segment, accountId, reloadKey) {
+        if (!authenticated || segment != 1) return@LaunchedEffect
+        val id = accountId ?: return@LaunchedEffect
+        localLaps = store.summaries(id)
+        val all = mutableListOf<BoardLap>()
+        var cursor: String? = null
+        while (true) {
+            when (val result = api.ownLaps(cursor)) {
+                is CommunityOutcome.Ok -> {
+                    all += result.value.laps
+                    val next = result.value.next
+                    if (next == null) break
+                    cursor = next
+                }
+                else -> {
+                    status = result.displayMessage.ifBlank { "The community did not answer." }
+                    return@LaunchedEffect
+                }
+            }
+        }
+        ReconcilePublishedRefs(store).reconcile(id, all)
+        localLaps = store.summaries(id)
+        ownLaps = all
     }
 
     fun open(lap: BoardLap) {
@@ -151,16 +190,28 @@ fun CommunityScreen(
         }
     }
 
-    fun unpublish(lap: LapSummary) {
-        val publishedRef = lap.published ?: return
+    fun unpublish(row: BoardLap, local: LapSummary?) {
         scope.launch {
-            when (val result = api.unpublish(publishedRef.id)) {
+            when (val result = api.unpublish(row.id)) {
                 is CommunityOutcome.Ok -> {
-                    store.markPublished(lap.lapId, null)
+                    local?.let { store.markPublished(it.lapId, null) }
                     reloadKey++
                     status = "Unpublished. The lap stays on this device."
                 }
-                else -> status = result.displayMessage
+                else -> status = result.displayMessage.ifBlank { "The community did not answer." }
+            }
+        }
+    }
+
+    fun download(row: BoardLap) {
+        val id = accountId ?: return
+        scope.launch {
+            when (val result = RestoreOwnLap(store, api).restore(row.id, id)) {
+                is CommunityOutcome.Ok -> {
+                    onOpenLap(result.value)
+                    reloadKey++
+                }
+                else -> status = result.displayMessage.ifBlank { "The community did not answer." }
             }
         }
     }
@@ -176,6 +227,7 @@ fun CommunityScreen(
                 else -> status = result.displayMessage
             }
             uploadingId = null
+            reloadKey++
         }
     }
 
@@ -224,11 +276,13 @@ fun CommunityScreen(
             )
         } else {
             YoursContent(
-                laps = published,
+                rows = ownLaps,
+                localFor = { localByPublishedId[it] },
                 profiles = profiles,
                 uploadingId = uploadingId,
                 onUploadReplay = ::uploadReplay,
                 onUnpublish = ::unpublish,
+                onDownload = ::download,
             )
         }
     }
@@ -466,13 +520,15 @@ private fun CommunityRow(
 
 @Composable
 private fun YoursContent(
-    laps: List<LapSummary>,
+    rows: List<BoardLap>,
+    localFor: (String) -> LapSummary?,
     profiles: DriverProfileStore,
     uploadingId: String?,
     onUploadReplay: (LapSummary) -> Unit,
-    onUnpublish: (LapSummary) -> Unit,
+    onUnpublish: (BoardLap, LapSummary?) -> Unit,
+    onDownload: (BoardLap) -> Unit,
 ) {
-    if (laps.isEmpty()) {
+    if (rows.isEmpty()) {
         Text(
             "No published laps yet. Publish one from its edit sheet or the lap row menu.",
             style = MaterialTheme.typography.bodyMedium,
@@ -483,38 +539,47 @@ private fun YoursContent(
     }
 
     LazyColumn(modifier = Modifier.fillMaxSize().padding(top = 4.dp)) {
-        items(laps, key = { it.lapId.value }) { lap ->
+        items(rows, key = { it.id }) { row ->
+            val local = localFor(row.id)
             Column {
-                val profile = lap.driverPsnId?.let { profiles.profile(it) }
+                val profile = row.driverPsnId?.let { profiles.profile(it) }
                 LapRowContent(
-                    driverName = profile?.nickname ?: lap.driverPsnId ?: "Driver not set",
-                    driverCountry = profile?.countryCode ?: lap.driverCountry,
-                    trackLabel = lap.trackLabel,
-                    carName = lap.carName,
-                    timeText = lapTimeLabel(lap.lapTimeMs),
-                    dateLabel = shortDateLabel(lap.published?.publishedAt ?: lap.createdAt),
+                    driverName = profile?.nickname ?: row.driverPsnId ?: "Driver not set",
+                    driverCountry = profile?.countryCode ?: row.driverCountry,
+                    trackLabel = row.trackLabel,
+                    eventLabel = row.event?.label,
+                    carName = row.carName,
+                    timeText = lapTimeLabel(row.lapTimeMs),
+                    dateLabel = shortDateLabel(row.publishedAt ?: row.capturedAt),
                     published = true,
-                    hasReplay = lap.hasReplay,
-                    replayPending = lap.replayPending,
+                    hasReplay = local?.hasReplay == true,
+                    replayPending = local?.replayPending == true,
                     modifier = Modifier.padding(top = 12.dp),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    if (lap.hasReplay) {
+                    if (local == null) {
                         TextButton(
-                            enabled = uploadingId == null,
-                            onClick = { onUploadReplay(lap) },
-                            modifier = Modifier.testTag("yours-upload-${lap.lapId.value}"),
-                        ) {
-                            Text(if (uploadingId == lap.published?.id) "Uploading…" else "Upload replay")
+                            onClick = { onDownload(row) },
+                            modifier = Modifier.testTag("yours-download-${row.id}"),
+                        ) { Text("Download") }
+                    } else {
+                        if (local.hasReplay) {
+                            TextButton(
+                                enabled = uploadingId == null,
+                                onClick = { onUploadReplay(local) },
+                                modifier = Modifier.testTag("yours-upload-${local.lapId.value}"),
+                            ) {
+                                Text(if (uploadingId == local.published?.id) "Uploading…" else "Upload replay")
+                            }
                         }
+                        TextButton(
+                            onClick = { onUnpublish(row, local) },
+                            modifier = Modifier.testTag("yours-unpublish-${local.lapId.value}"),
+                        ) { Text("Unpublish") }
                     }
-                    TextButton(
-                        onClick = { onUnpublish(lap) },
-                        modifier = Modifier.testTag("yours-unpublish-${lap.lapId.value}"),
-                    ) { Text("Unpublish") }
                 }
             }
             HorizontalDivider(color = Hairline)
