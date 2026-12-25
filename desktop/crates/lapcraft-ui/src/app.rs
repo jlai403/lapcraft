@@ -4,15 +4,14 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     Action, App, AppContext as _, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle,
     FontWeight, ImageSource, KeyBinding, KeyBindingContextPredicate, ObjectFit, PathBuilder,
-    QuitMode, Render, RenderImage, SharedString, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, fill, img, point, prelude::*, px, relative,
-    rgb, rgba, size,
+    QuitMode, Render, RenderImage, SharedString, Subscription, Task, Window, actions, canvas, div,
+    fill, img, point, prelude::*, px, relative, rgb, rgba, size,
 };
 #[cfg(test)]
 use lapcraft_app::secrets::MemorySecretStore;
@@ -38,7 +37,7 @@ use lapcraft_formats::{
     EventKind, EventTag, LapOrigin, LapRecord, TyreCompound, export_csv,
     polyphony_region_folder_for_country, setup_label,
 };
-use lapcraft_platform::{ActivationPolicy, SystemActivationPolicy};
+use lapcraft_platform::{ActivationPolicy, InstanceBridge, InstanceError, SingleInstance};
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
     AppPaths, DriverProfileStore, EventCacheFile, EventCacheStore, ImportReport, LapStore,
@@ -51,6 +50,12 @@ use crate::input::{
     SelectRight, TextField,
 };
 use crate::replay_state::{ReplayImages, ReplayScreenState};
+#[cfg(test)]
+use crate::shell::NoopStatusItem;
+use crate::shell::{
+    ActivationConfig, AppServices, InstanceSource, Shell, ShellCommand, ShellOs,
+    instance_bridge_path, launch_command, register_app_quit,
+};
 use crate::theme;
 
 mod replay_ui;
@@ -144,6 +149,7 @@ actions!(
         ToggleAnalyticsInternal,
         OpenGridStats,
         OpenGranTurismo,
+        NewWindow,
         Quit,
     ]
 );
@@ -1138,35 +1144,7 @@ fn compare_reference_cursor(
         .unwrap_or(0)
 }
 
-struct ActivationConfig {
-    policy: Arc<dyn ActivationPolicy>,
-    hide_from_dock_supported: bool,
-}
-
-impl ActivationConfig {
-    fn system() -> Self {
-        Self {
-            policy: Arc::new(SystemActivationPolicy::new()),
-            hide_from_dock_supported: cfg!(target_os = "macos"),
-        }
-    }
-
-    #[cfg(test)]
-    fn noop() -> Self {
-        Self {
-            policy: Arc::new(SystemActivationPolicy::noop()),
-            hide_from_dock_supported: cfg!(target_os = "macos"),
-        }
-    }
-}
-
-struct AppSetup {
-    device_country_code: Option<String>,
-    activation: ActivationConfig,
-    runtime: Arc<CaptureRuntime>,
-}
-
-struct AppState {
+pub(crate) struct AppState {
     paths: AppPaths,
     store: LapStore,
     catalog: Arc<Catalog>,
@@ -1207,6 +1185,7 @@ struct AppState {
     compare_mode: bool,
     compare_primary_id: Option<String>,
     capture: Arc<CaptureRuntime>,
+    commands: Sender<ShellCommand>,
     notice: Option<Notice>,
     overlay: Option<Overlay>,
     overlay_focus: Vec<Option<FocusHandle>>,
@@ -1255,10 +1234,21 @@ struct AppState {
 
 impl AppState {
     #[cfg(test)]
+    fn new(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_paths(paths, window, cx)
+    }
+
+    #[cfg(test)]
     fn new_with_paths(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_services_and_country(
+        let services = Arc::new(AppServices::new(
             paths,
             Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        Self::new_with_services_and_transport(
+            services,
             Arc::new(UreqTransport::new()),
             None,
             window,
@@ -1266,18 +1256,15 @@ impl AppState {
         )
     }
 
-    fn new_with_services(
-        paths: AppPaths,
-        secrets: Arc<dyn SecretStore>,
+    pub(crate) fn new_with_services(
+        services: Arc<AppServices>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_platform(
-            paths,
-            secrets,
+        Self::new_with_services_and_transport(
+            services,
             Arc::new(UreqTransport::new()),
             lapcraft_platform::device_country_code(),
-            ActivationConfig::system(),
             window,
             cx,
         )
@@ -1292,17 +1279,17 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_platform(
+        let services = Arc::new(AppServices::new(
             paths,
             secrets,
-            transport,
-            device_country_code,
+            Arc::new(CaptureRuntime::new()),
             ActivationConfig::noop(),
-            window,
-            cx,
-        )
+            Arc::new(NoopStatusItem),
+        ));
+        Self::new_with_services_and_transport(services, transport, device_country_code, window, cx)
     }
 
+    #[cfg(test)]
     fn new_with_platform(
         paths: AppPaths,
         secrets: Arc<dyn SecretStore>,
@@ -1312,41 +1299,45 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_setup(
+        let services = Arc::new(AppServices::new(
             paths,
             secrets,
-            transport,
-            AppSetup {
-                device_country_code,
-                activation,
-                runtime: Arc::new(CaptureRuntime::new()),
-            },
-            window,
-            cx,
-        )
+            Arc::new(CaptureRuntime::new()),
+            activation,
+            Arc::new(NoopStatusItem),
+        ));
+        Self::new_with_services_and_transport(services, transport, device_country_code, window, cx)
     }
 
-    fn new_with_setup(
-        paths: AppPaths,
-        secrets: Arc<dyn SecretStore>,
+    fn new_with_services_and_transport(
+        services: Arc<AppServices>,
         transport: Arc<dyn HttpTransport>,
-        setup: AppSetup,
+        device_country_code: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let AppSetup {
-            device_country_code,
-            activation,
+        let AppServices {
+            paths,
+            catalog,
             runtime,
-        } = setup;
+            secrets,
+            activation,
+            status: _,
+            commands,
+            command_rx: _,
+        } = services.as_ref();
+        let paths = paths.clone();
+        let catalog = catalog.clone();
+        let runtime = runtime.clone();
+        let secrets = secrets.clone();
+        let commands = commands.clone();
         let ActivationConfig {
             policy: activation_policy,
             hide_from_dock_supported,
-        } = activation;
+        } = activation.clone();
         let store = LapStore::new(paths.data_dir.clone());
         let settings_path = paths.config_dir.join("settings.json");
         let settings = Settings::load(&settings_path);
-        let catalog = Arc::new(Catalog::new());
         let profile_store = DriverProfileStore::new(&paths.config_dir);
         let profile_book = profile_store.load();
         let event_cache_store = EventCacheStore::new(&paths.cache_dir);
@@ -1439,6 +1430,7 @@ impl AppState {
             compare_mode: false,
             compare_primary_id: None,
             capture: runtime,
+            commands,
             notice: None,
             overlay: None,
             overlay_focus: Vec::new(),
@@ -1493,6 +1485,16 @@ impl AppState {
         app.maybe_start_stale_event_refresh(cx);
         app.refresh_diagnostics();
         app
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_runtime(&self) -> Arc<CaptureRuntime> {
+        self.capture.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn library_ids(&self) -> Vec<String> {
+        self.library.iter().map(|lap| lap.lap_id.clone()).collect()
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4016,7 +4018,7 @@ impl AppState {
             PaletteCommand::ToggleAnalyticsInternal => self.toggle_analytics_internal(cx),
             PaletteCommand::OpenGridStats => self.open_data_source(GRIDSTATS_URL, cx),
             PaletteCommand::OpenGranTurismo => self.open_data_source(GRAN_TURISMO_URL, cx),
-            PaletteCommand::Quit => cx.quit(),
+            PaletteCommand::Quit => self.send_shell_command(ShellCommand::Quit),
         }
     }
 
@@ -5055,8 +5057,17 @@ impl AppState {
         }
     }
 
+    fn send_shell_command(&self, command: ShellCommand) {
+        let _ = self.commands.send(command);
+    }
+
+    fn on_new_window(&mut self, _: &NewWindow, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_shell_command(ShellCommand::OpenWindow);
+    }
+
     fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.quit();
+        self.send_shell_command(ShellCommand::Quit);
+        cx.notify();
     }
 }
 
@@ -9568,6 +9579,7 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_toggle_analytics_internal))
             .on_action(cx.listener(Self::on_open_gridstats))
             .on_action(cx.listener(Self::on_open_gran_turismo))
+            .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_quit))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.handle_dropped_paths(paths, window, cx)
@@ -10566,7 +10578,7 @@ fn load_binding(
     KeyBinding::load(keystroke, action, predicate, false, None, cx).expect("valid key binding")
 }
 
-fn bind_keys(cx: &mut App) {
+pub(crate) fn bind_keys(cx: &mut App) {
     let bindings = [
         load_binding(cx, "secondary-1", Box::new(SelectLibrary), Some("Shell")),
         load_binding(cx, "secondary-3", Box::new(SelectRecord), Some("Shell")),
@@ -10773,6 +10785,7 @@ fn bind_keys(cx: &mut App) {
             Some("Shell && !TextInput"),
         ),
         load_binding(cx, "secondary-s", Box::new(ReplaySave), Some("Shell")),
+        load_binding(cx, "secondary-n", Box::new(NewWindow), Some("Shell")),
         load_binding(cx, "secondary-q", Box::new(Quit), Some("Shell")),
         load_binding(cx, "u", Box::new(ToggleUnits), Some("Shell && !TextInput")),
         load_binding(
@@ -10929,9 +10942,26 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-pub fn run_app(secrets: Arc<dyn SecretStore>) -> gpui::Result<()> {
+pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui::Result<()> {
+    let paths = default_paths();
+    let lock = match SingleInstance::acquire(&paths.cache_dir, crate::shell::INSTANCE_ID) {
+        Ok(lock) => lock,
+        Err(InstanceError::AlreadyRunning) => {
+            let _ =
+                InstanceBridge::send(instance_bridge_path(&paths), &launch_command(launch_args));
+            return Ok(());
+        }
+        Err(InstanceError::Io(error)) => {
+            return Err(std::io::Error::other(format!(
+                "could not acquire the LapCraft instance lock: {error}"
+            ))
+            .into());
+        }
+    };
+    let bridge = InstanceBridge::bind(instance_bridge_path(&paths)).ok();
+    let services = Arc::new(AppServices::system(paths, secrets));
     gpui_platform::application()
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_quit_mode(QuitMode::Default)
         .run(move |cx: &mut App| {
             let fonts: Vec<Cow<'static, [u8]>> = vec![
                 Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
@@ -10946,32 +10976,15 @@ pub fn run_app(secrets: Arc<dyn SecretStore>) -> gpui::Result<()> {
                 eprintln!("font load failed: {error}");
             }
             bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("LapCraft Preview".into()),
-                        ..Default::default()
-                    }),
-                    app_id: Some("io.github.jlai403.lapcraft.preview".to_owned()),
-                    ..Default::default()
-                },
-                {
-                    let secrets = secrets.clone();
-                    move |window, cx| {
-                        cx.new(|cx| {
-                            AppState::new_with_services(
-                                default_paths(),
-                                secrets.clone(),
-                                window,
-                                cx,
-                            )
-                        })
-                    }
-                },
-            )
-            .detach_and_log_err(cx);
+            register_app_quit(cx, &services);
+            let shell = Shell::new(
+                services.clone(),
+                bridge.map(|bridge| Box::new(bridge) as Box<dyn InstanceSource>),
+                ShellOs::current(),
+                Some(lock),
+            );
+            shell.open_window(cx);
+            shell.spawn_command_loop(cx).detach();
             cx.activate(true);
         });
     Ok(())
@@ -11012,8 +11025,7 @@ mod tests {
     fn with_app(paths: AppPaths, test: impl FnOnce(Entity<AppState>, &mut VisualTestContext)) {
         let mut app = TestAppContext::single();
         app.update(bind_keys);
-        let (entity, cx) =
-            app.add_window_view(|window, cx| AppState::new_with_paths(paths, window, cx));
+        let (entity, cx) = app.add_window_view(|window, cx| AppState::new(paths, window, cx));
         test(entity, cx);
     }
 
@@ -11024,16 +11036,18 @@ mod tests {
     ) {
         let mut app = TestAppContext::single();
         app.update(bind_keys);
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            runtime,
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
         let (entity, cx) = app.add_window_view(|window, cx| {
-            AppState::new_with_setup(
-                paths,
-                Arc::new(MemorySecretStore::new()),
+            AppState::new_with_services_and_transport(
+                services,
                 Arc::new(UreqTransport::new()),
-                AppSetup {
-                    device_country_code: None,
-                    activation: ActivationConfig::noop(),
-                    runtime,
-                },
+                None,
                 window,
                 cx,
             )
@@ -13156,10 +13170,17 @@ mod tests {
             value: "stored_key".to_owned(),
             deleted: Arc::new(Mutex::new(false)),
         });
+        let services = Arc::new(AppServices::new(
+            paths,
+            secrets,
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
         let mut app = TestAppContext::single();
         app.update(bind_keys);
-        let (entity, cx) = app
-            .add_window_view(|window, cx| AppState::new_with_services(paths, secrets, window, cx));
+        let (entity, cx) =
+            app.add_window_view(|window, cx| AppState::new_with_services(services, window, cx));
         started_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("secret load starts");
@@ -13191,10 +13212,17 @@ mod tests {
             value: "stored_key".to_owned(),
             deleted: deleted.clone(),
         });
+        let services = Arc::new(AppServices::new(
+            paths,
+            secrets,
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
         let mut app = TestAppContext::single();
         app.update(bind_keys);
-        let (entity, cx) = app
-            .add_window_view(|window, cx| AppState::new_with_services(paths, secrets, window, cx));
+        let (entity, cx) =
+            app.add_window_view(|window, cx| AppState::new_with_services(services, window, cx));
         started_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("secret load starts");
@@ -13988,6 +14016,28 @@ mod tests {
                 assert_eq!(app.profile_book.owner().unwrap().psn_id, "other_test");
             });
         });
+    }
+
+    #[test]
+    fn new_window_shortcut_uses_shared_services_and_enqueues_open_window() {
+        let paths = temp_paths("new-window-shortcut");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            runtime.clone(),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) = app.add_window_view(|window, cx| {
+            AppState::new_with_services(services.clone(), window, cx)
+        });
+        let window_runtime = entity.read_with(cx, |app, _| app.capture_runtime());
+        assert!(Arc::ptr_eq(&window_runtime, &runtime));
+        cx.simulate_keystrokes("secondary-n");
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::OpenWindow));
     }
 
     #[test]
