@@ -2337,27 +2337,33 @@ impl AppState {
                 FileRoute::Unsupported(_) | FileRoute::Missing(_) => {}
             }
         }
-        if supported_count > 1 {
-            let multiple = match &opened_path {
-                Some(path) => format!(
+        if let Some(path) = &opened_path {
+            if supported_count > 1 {
+                let multiple = format!(
                     "Multiple files were provided. Opened only {}; open other files one at a time.",
                     path.display()
-                ),
-                None => "Multiple files were provided. Open one file at a time.".to_owned(),
-            };
-            match problem_notice {
-                Some((problem, _)) => {
-                    self.set_notice(format!("{problem} {multiple}"), NoticeKind::Error);
+                );
+                match problem_notice {
+                    Some((problem, _)) => {
+                        self.set_notice(format!("{problem} {multiple}"), NoticeKind::Error);
+                    }
+                    None => self.set_notice(multiple, NoticeKind::Info),
                 }
-                None => self.set_notice(multiple, NoticeKind::Info),
+            } else if let Some((text, kind)) = problem_notice {
+                self.set_notice(text, kind);
             }
-        } else if let Some((text, kind)) = problem_notice {
-            self.set_notice(text, kind);
         } else if missing_lap {
             self.set_notice(
                 "Select a lap before importing a replay clip",
                 NoticeKind::Error,
             );
+        } else if supported_count > 1 {
+            self.set_notice(
+                "Multiple files were provided. Open one file at a time.",
+                NoticeKind::Info,
+            );
+        } else if let Some((text, kind)) = problem_notice {
+            self.set_notice(text, kind);
         }
         if changed {
             cx.notify();
@@ -15309,6 +15315,34 @@ mod tests {
                 }));
             });
             entity.update(cx, |app, _| app.close_replay_screen());
+        });
+    }
+
+    #[test]
+    fn file_route_multiple_videos_without_selected_lap_prompt_for_lap() {
+        let paths = temp_paths("drop-multiple-videos-no-lap");
+        let first = paths.cache_dir.join("first.mp4");
+        let second = paths.cache_dir.join("second.mp4");
+        fs::write(&first, b"fixture").unwrap();
+        fs::write(&second, b"fixture").unwrap();
+        with_app(paths, |entity, cx| {
+            let dropped = ExternalPaths([first.clone(), second.clone()].into_iter().collect());
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.handle_dropped_paths(&dropped, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert!(app.replay_screen.is_none());
+                assert!(app.overlay.is_none());
+                assert!(!app.capture.is_running());
+                assert!(app.notice.as_ref().is_some_and(|notice| {
+                    notice
+                        .text
+                        .contains("Select a lap before importing a replay clip")
+                        && !notice.text.contains("Multiple files were provided")
+                }));
+            });
         });
     }
 
