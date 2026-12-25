@@ -306,6 +306,42 @@ fn settings_round_trip_with_safe_defaults() {
 }
 
 #[test]
+fn settings_load_old_json_with_new_field_defaults() {
+    let root = temp_root("settings-legacy");
+    let path = root.join("settings.json");
+    fs::write(&path, br#"{"ps5_ip":"192.168.1.50"}"#).unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.ps5_ip, "192.168.1.50");
+    assert!(!loaded.event_tags);
+    assert!(loaded.open_edit_after_capture);
+    assert_eq!(loaded.analytics_internal, None);
+}
+
+#[test]
+fn settings_round_trip_new_fields_and_reset_on_corrupt_json() {
+    let root = temp_root("settings-new");
+    let path = root.join("settings.json");
+    let settings = Settings {
+        event_tags: true,
+        open_edit_after_capture: false,
+        analytics_internal: Some(true),
+        ..Settings::default()
+    };
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path);
+    assert!(loaded.event_tags);
+    assert!(!loaded.open_edit_after_capture);
+    assert_eq!(loaded.analytics_internal, Some(true));
+
+    fs::write(&path, b"corrupt").unwrap();
+    let corrupt = Settings::load(&path);
+    assert_eq!(corrupt, Settings::default());
+    assert!(!corrupt.event_tags);
+    assert!(corrupt.open_edit_after_capture);
+    assert_eq!(corrupt.analytics_internal, None);
+}
+
+#[test]
 fn android_library_archive_fixture_imports_with_metadata_and_clip() {
     let root = temp_root("android-archive-fixture");
     let bytes =
@@ -664,4 +700,96 @@ fn update_metadata_rejects_fetched_laps_and_saves_edits() {
         .unwrap()
         .unwrap();
     assert_eq!(event.event.unwrap().label, "Daily B");
+}
+
+#[test]
+fn archive_export_includes_profiles_and_import_reports_valid_entries() {
+    let source = temp_root("profiles-export");
+    let store = LapStore::new(&source);
+    save_empty(&store, "lap-a");
+    let dir = source.join("laps/lap-a");
+    fs::write(
+        dir.join("lap.gt7lap"),
+        encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+    )
+    .unwrap();
+    let profiles_json = r#"[{"psnId":"driver_test","nickname":"Driver One","countryCode":"JP","dr":"B","sr":"S","fetchedAtMs":1798113600000,"notFound":false}]"#;
+    let (bytes, report) = export_archive(
+        &source,
+        &["lap-a".to_owned()],
+        "2026-11-22T10:00:00Z",
+        Some(profiles_json),
+    )
+    .unwrap();
+    assert_eq!(report.laps, 1);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    assert!(archive.by_name("profiles.json").is_ok());
+
+    let target = temp_root("profiles-import");
+    let report = import_archive(&target, &bytes).unwrap();
+    assert_eq!(report.laps, 1);
+    assert_eq!(report.profiles.len(), 1);
+    assert_eq!(report.profiles[0].psn_id, "driver_test");
+    assert_eq!(report.profiles[0].dr.as_deref(), Some("B"));
+    assert_eq!(report.profiles[0].fetched_at_ms, Some(1798113600000));
+}
+
+#[test]
+fn archive_import_skips_invalid_profiles_and_still_imports_laps() {
+    let root = temp_root("profiles-invalid");
+    let manifest = r#"{"format":2,"exportedAt":"2026-11-22T10:00:00Z","laps":1,"bytes":0}"#;
+    let good_lap = valid_lap_entries("library/fresh");
+    let profiles = r#"[
+        {"psnId":"driver_test","nickname":"Driver One","countryCode":null,"dr":null,"sr":null,"fetchedAtMs":null,"notFound":false},
+        {"psnId":"   ","nickname":"Blank","countryCode":null,"dr":null,"sr":null,"fetchedAtMs":null,"notFound":false},
+        {"psnId":"lower_country","nickname":"Lower","countryCode":"jp","dr":null,"sr":null,"fetchedAtMs":null,"notFound":false},
+        {"psnId":"long_rating","nickname":"Long","countryCode":null,"dr":"ABCD","sr":null,"fetchedAtMs":null,"notFound":false}
+    ]"#;
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("library.json", manifest.as_bytes()),
+        ("profiles.json", profiles.as_bytes()),
+    ];
+    for (name, data) in &good_lap {
+        entries.push((name.as_str(), data.as_slice()));
+    }
+    let report = import_archive(&root, &archive_bytes(&entries)).unwrap();
+    assert_eq!(report.laps, 1);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.profiles.len(), 1);
+    assert_eq!(report.profiles[0].psn_id, "driver_test");
+    assert!(LapStore::new(&root).has_lap("fresh"));
+}
+
+#[test]
+fn archive_import_rejects_profiles_over_one_megabyte() {
+    let root = temp_root("profiles-too-big");
+    let manifest = r#"{"format":2,"exportedAt":"2026-11-22T10:00:00Z","laps":0,"bytes":0}"#;
+    let mut profiles = String::with_capacity(1024 * 1024 + 16);
+    profiles.push('[');
+    while profiles.len() < 1024 * 1024 {
+        profiles.push(' ');
+    }
+    profiles.push(']');
+    let bytes = archive_bytes(&[
+        ("library.json", manifest.as_bytes()),
+        ("profiles.json", profiles.as_bytes()),
+    ]);
+    assert!(import_archive(&root, &bytes).is_err());
+}
+
+#[test]
+fn archive_import_ignores_malformed_profiles_json() {
+    let root = temp_root("profiles-malformed");
+    let manifest = r#"{"format":2,"exportedAt":"2026-11-22T10:00:00Z","laps":1,"bytes":0}"#;
+    let good_lap = valid_lap_entries("library/fresh");
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("library.json", manifest.as_bytes()),
+        ("profiles.json", b"{broken"),
+    ];
+    for (name, data) in &good_lap {
+        entries.push((name.as_str(), data.as_slice()));
+    }
+    let report = import_archive(&root, &archive_bytes(&entries)).unwrap();
+    assert_eq!(report.laps, 1);
+    assert!(report.profiles.is_empty());
 }
