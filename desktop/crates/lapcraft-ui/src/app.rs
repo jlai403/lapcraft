@@ -193,7 +193,7 @@ enum Overlay {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NoticeKind {
+pub(crate) enum NoticeKind {
     Info,
     Success,
     Error,
@@ -1811,11 +1811,16 @@ impl AppState {
         cx.notify();
     }
 
-    fn set_notice(&mut self, text: impl Into<String>, kind: NoticeKind) {
+    pub(crate) fn set_notice(&mut self, text: impl Into<String>, kind: NoticeKind) {
         self.notice = Some(Notice {
             text: text.into(),
             kind,
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn notice_text(&self) -> Option<&str> {
+        self.notice.as_ref().map(|notice| notice.text.as_str())
     }
 
     fn save_settings(&mut self, cx: &mut Context<Self>) {
@@ -10959,10 +10964,10 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
         }
     };
     let bridge = InstanceBridge::bind(instance_bridge_path(&paths)).ok();
-    let services = Arc::new(AppServices::system(paths, secrets));
     gpui_platform::application()
         .with_quit_mode(QuitMode::Default)
         .run(move |cx: &mut App| {
+            let services = Arc::new(AppServices::system(paths, secrets));
             let fonts: Vec<Cow<'static, [u8]>> = vec![
                 Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
                 Cow::Borrowed(include_bytes!("../assets/fonts/geist_medium.ttf")),

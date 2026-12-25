@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -6,16 +7,18 @@ use gpui::{
     App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use lapcraft_app::secrets::SecretStore;
-use lapcraft_app::{CaptureRuntime, Catalog};
+use lapcraft_app::{CaptureConfig, CaptureRuntime, Catalog, TelemetryUiState};
 use lapcraft_platform::{
-    ActivationPolicy, InstanceBridge, InstanceCommand, SingleInstance, SystemActivationPolicy,
+    ActivationPolicy, ConnectionMenuState, InstanceBridge, InstanceCommand, MenuAction, MenuState,
+    SingleInstance, StatusItem, SystemActivationPolicy, system_status_item,
 };
-use lapcraft_storage::AppPaths;
+use lapcraft_storage::{AppPaths, DriverProfileStore, Settings};
 
-use crate::app::AppState;
+use crate::app::{AppState, NoticeKind};
 
 pub(crate) const INSTANCE_ID: &str = "io.github.jlai403.lapcraft.preview";
 pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+const SET_PS5_ADDRESS_NOTICE: &str = "Set the PS5 address in Settings first";
 
 #[derive(Clone)]
 pub(crate) struct ActivationConfig {
@@ -40,34 +43,10 @@ impl ActivationConfig {
     }
 }
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum MenuAction {
-    OpenWindow,
-    Quit,
-}
+#[cfg(test)]
+pub(crate) use lapcraft_platform::UnavailableStatusItem as NoopStatusItem;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MenuState {
-    pub(crate) running: bool,
-    pub(crate) connected: bool,
-}
-
-pub(crate) type StatusHandler = Arc<dyn Fn(MenuAction) + Send + Sync>;
-
-pub(crate) trait StatusItem: Send + Sync {
-    fn update(&self, state: &MenuState);
-    fn set_handler(&self, handler: StatusHandler);
-}
-
-#[derive(Default)]
-pub(crate) struct NoopStatusItem;
-
-impl StatusItem for NoopStatusItem {
-    fn update(&self, _state: &MenuState) {}
-
-    fn set_handler(&self, _handler: StatusHandler) {}
-}
+type PendingNotice = (String, NoticeKind);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShellCommand {
@@ -76,6 +55,10 @@ pub(crate) enum ShellCommand {
     OpenFiles(Vec<PathBuf>),
     Quit,
     CloseRequested,
+    Connect,
+    Disconnect,
+    CaptureLap,
+    CancelCapture,
 }
 
 pub(crate) struct AppServices {
@@ -116,7 +99,7 @@ impl AppServices {
             secrets,
             Arc::new(CaptureRuntime::new()),
             ActivationConfig::system(),
-            Arc::new(NoopStatusItem),
+            system_status_item(),
         )
     }
 
@@ -195,11 +178,91 @@ pub(crate) fn register_app_quit(cx: &App, services: &Arc<AppServices>) {
     .detach();
 }
 
+pub(crate) fn ps5_configured(settings: &Settings) -> bool {
+    lapcraft_domain::normalize_ipv4(&settings.ps5_ip).is_some()
+}
+
+pub(crate) fn menu_state(
+    ps5_configured: bool,
+    running: bool,
+    snapshot: &TelemetryUiState,
+) -> MenuState {
+    let pending_capture =
+        running && snapshot.capture_state == lapcraft_domain::CaptureState::Capturing;
+    let connection = if pending_capture {
+        ConnectionMenuState::Capturing
+    } else if !running {
+        ConnectionMenuState::Disconnected
+    } else if snapshot.connected {
+        ConnectionMenuState::Connected
+    } else {
+        ConnectionMenuState::Connecting
+    };
+    MenuState {
+        ps5_configured,
+        connection,
+        capture_eligible: running && snapshot.connected && snapshot.lap_start_observed,
+        pending_capture,
+    }
+}
+
+pub(crate) fn menu_command(action: MenuAction, ps5_configured: bool) -> ShellCommand {
+    match action {
+        MenuAction::Connect if !ps5_configured => ShellCommand::OpenWindow,
+        MenuAction::Connect => ShellCommand::Connect,
+        MenuAction::Disconnect => ShellCommand::Disconnect,
+        MenuAction::CaptureLap => ShellCommand::CaptureLap,
+        MenuAction::CancelCapture => ShellCommand::CancelCapture,
+        MenuAction::OpenWindow => ShellCommand::OpenWindow,
+        MenuAction::Quit => ShellCommand::Quit,
+    }
+}
+
+fn settings_path(paths: &AppPaths) -> PathBuf {
+    paths.config_dir.join("settings.json")
+}
+
+fn load_settings(paths: &AppPaths) -> Settings {
+    Settings::load(&settings_path(paths))
+}
+
+fn load_settings_at(path: &Path) -> Settings {
+    Settings::load(path)
+}
+
+fn capture_config(services: &AppServices, settings: &Settings) -> Option<CaptureConfig> {
+    let host = settings.ps5_ip.trim().parse::<Ipv4Addr>().ok()?;
+    let mut config = CaptureConfig::new(
+        host,
+        services.paths.data_dir.clone(),
+        services.catalog.clone(),
+    );
+    config.tcs = settings.current_tcs;
+    config.brake_balance = settings.current_brake_balance;
+    config.driver_psn_id = DriverProfileStore::new(&services.paths.config_dir)
+        .load()
+        .owner()
+        .map(|profile| profile.psn_id);
+    Some(config)
+}
+
+fn take_pending_notice(slot: &Mutex<Option<PendingNotice>>) -> Option<PendingNotice> {
+    slot.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
+
+fn store_pending_notice(slot: &Mutex<Option<PendingNotice>>, notice: PendingNotice) {
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(notice);
+}
+
 pub(crate) struct Shell {
     services: Arc<AppServices>,
     instance: Option<Box<dyn InstanceSource>>,
     os: ShellOs,
     _lock: Option<SingleInstance>,
+    last_status: Option<MenuState>,
+    pending_notice: Arc<Mutex<Option<PendingNotice>>>,
 }
 
 impl Shell {
@@ -209,19 +272,27 @@ impl Shell {
         os: ShellOs,
         lock: Option<SingleInstance>,
     ) -> Self {
+        let pending_notice = Arc::new(Mutex::new(None));
+        let handler_pending_notice = pending_notice.clone();
         let sender = services.commands.clone();
+        let settings_path = settings_path(&services.paths);
         services.status.set_handler(Arc::new(move |action| {
-            let command = match action {
-                MenuAction::OpenWindow => ShellCommand::OpenWindow,
-                MenuAction::Quit => ShellCommand::Quit,
-            };
-            let _ = sender.send(command);
+            let configured = ps5_configured(&load_settings_at(&settings_path));
+            if action == MenuAction::Connect && !configured {
+                store_pending_notice(
+                    &handler_pending_notice,
+                    (SET_PS5_ADDRESS_NOTICE.to_owned(), NoticeKind::Error),
+                );
+            }
+            let _ = sender.send(menu_command(action, configured));
         }));
         Self {
             services,
             instance,
             os,
             _lock: lock,
+            last_status: None,
+            pending_notice,
         }
     }
 
@@ -229,6 +300,7 @@ impl Shell {
         let services = self.services.clone();
         let hook_services = self.services.clone();
         let os = self.os;
+        let pending_notice = take_pending_notice(&self.pending_notice);
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         let task = cx.open_window(
             WindowOptions {
@@ -257,7 +329,13 @@ impl Shell {
         );
         cx.spawn(async move |cx| {
             if let Ok(handle) = task.await {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                let _ = handle.update(cx, |app, window, cx| {
+                    window.activate_window();
+                    if let Some((text, kind)) = pending_notice {
+                        app.set_notice(text, kind);
+                        cx.notify();
+                    }
+                });
                 cx.update(|cx| cx.activate(true));
             }
         })
@@ -292,25 +370,103 @@ impl Shell {
         while let Some(command) = self.services.try_recv_command() {
             self.handle_command(command, cx);
         }
-        self.update_status();
+        self.update_status(cx);
     }
 
-    fn handle_command(&self, command: ShellCommand, cx: &mut App) {
+    fn handle_command(&mut self, command: ShellCommand, cx: &mut App) {
         match command {
             ShellCommand::OpenWindow => self.open_window(cx),
             ShellCommand::FocusWindow => self.focus_or_open(cx),
             ShellCommand::OpenFiles(_paths) => self.focus_or_open(cx),
             ShellCommand::Quit => cx.quit(),
             ShellCommand::CloseRequested => self.focus_or_open(cx),
+            ShellCommand::Connect => self.connect(cx),
+            ShellCommand::Disconnect => self.disconnect(cx),
+            ShellCommand::CaptureLap => self.capture_lap(cx),
+            ShellCommand::CancelCapture => self.cancel_capture(cx),
         }
     }
 
-    fn update_status(&self) {
-        let running = self.services.runtime.is_running();
-        let connected = running && self.services.runtime.snapshot().connected;
-        self.services
-            .status
-            .update(&MenuState { running, connected });
+    fn queue_notice(&self, text: impl Into<String>, kind: NoticeKind) {
+        store_pending_notice(&self.pending_notice, (text.into(), kind));
+    }
+
+    fn flush_pending_notice(&self, cx: &mut App) {
+        let Some((text, kind)) = take_pending_notice(&self.pending_notice) else {
+            return;
+        };
+        let mut shown = false;
+        for window in cx.windows() {
+            let Ok(entity) = window.read::<AppState, _, _>(&*cx, |entity, _| entity) else {
+                continue;
+            };
+            entity.update(cx, |app, cx| {
+                app.set_notice(text.clone(), kind);
+                cx.notify();
+            });
+            shown = true;
+        }
+        if !shown {
+            store_pending_notice(&self.pending_notice, (text, kind));
+        }
+    }
+
+    fn connect(&mut self, cx: &mut App) {
+        let settings = load_settings(&self.services.paths);
+        if !ps5_configured(&settings) {
+            self.queue_notice(SET_PS5_ADDRESS_NOTICE, NoticeKind::Error);
+            self.open_window(cx);
+            return;
+        }
+        let Some(config) = capture_config(&self.services, &settings) else {
+            self.queue_notice(SET_PS5_ADDRESS_NOTICE, NoticeKind::Error);
+            self.open_window(cx);
+            return;
+        };
+        match self.services.runtime.start(config) {
+            Ok(()) => self.queue_notice(
+                format!("Listening for GT7 telemetry from {}", settings.ps5_ip),
+                NoticeKind::Info,
+            ),
+            Err(error) => self.queue_notice(error, NoticeKind::Error),
+        }
+        self.flush_pending_notice(cx);
+    }
+
+    fn disconnect(&mut self, cx: &mut App) {
+        self.services.runtime.stop();
+        self.queue_notice("Disconnected from PS5", NoticeKind::Info);
+        self.flush_pending_notice(cx);
+    }
+
+    fn capture_lap(&mut self, cx: &mut App) {
+        if let Err(error) = self.services.runtime.request_capture() {
+            self.queue_notice(error, NoticeKind::Error);
+            self.flush_pending_notice(cx);
+        }
+    }
+
+    fn cancel_capture(&mut self, cx: &mut App) {
+        match self.services.runtime.cancel_capture() {
+            Ok(()) => self.queue_notice("Capture cancelled", NoticeKind::Info),
+            Err(error) => self.queue_notice(error, NoticeKind::Error),
+        }
+        self.flush_pending_notice(cx);
+    }
+
+    fn update_status(&mut self, cx: &mut App) {
+        self.services.runtime.refresh_state();
+        let settings = load_settings(&self.services.paths);
+        let state = menu_state(
+            ps5_configured(&settings),
+            self.services.runtime.is_running(),
+            &self.services.runtime.snapshot(),
+        );
+        if self.last_status.as_ref() != Some(&state) {
+            self.services.status.update(&state);
+            self.last_status = Some(state);
+        }
+        self.flush_pending_notice(cx);
     }
 
     pub(crate) fn spawn_command_loop(mut self, cx: &mut App) -> Task<()> {
@@ -332,6 +488,7 @@ mod tests {
     use lapcraft_app::secrets::MemorySecretStore;
     use lapcraft_app::{CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState};
     use lapcraft_formats::LapRecord;
+    use lapcraft_platform::StatusHandler;
     use lapcraft_storage::LapStore;
     use std::collections::VecDeque;
     use std::fs;
@@ -357,12 +514,17 @@ mod tests {
     #[derive(Default)]
     struct RecordingStatus {
         updates: AtomicUsize,
+        states: Mutex<Vec<MenuState>>,
         handler: Mutex<Option<StatusHandler>>,
     }
 
     impl RecordingStatus {
         fn updates(&self) -> usize {
             self.updates.load(Ordering::SeqCst)
+        }
+
+        fn states(&self) -> Vec<MenuState> {
+            self.states.lock().unwrap().clone()
         }
 
         fn trigger(&self, action: MenuAction) {
@@ -377,7 +539,8 @@ mod tests {
     }
 
     impl StatusItem for RecordingStatus {
-        fn update(&self, _state: &MenuState) {
+        fn update(&self, state: &MenuState) {
+            self.states.lock().unwrap().push(*state);
             self.updates.fetch_add(1, Ordering::SeqCst);
         }
 
@@ -630,6 +793,217 @@ mod tests {
         assert_eq!(services.try_recv_command(), Some(ShellCommand::OpenWindow));
         status.trigger(MenuAction::Quit);
         assert_eq!(services.try_recv_command(), Some(ShellCommand::Quit));
+    }
+
+    #[test]
+    fn menu_state_maps_connection_states_and_capture_flags() {
+        let disconnected = menu_state(true, false, &TelemetryUiState::default());
+        assert_eq!(disconnected.connection, ConnectionMenuState::Disconnected);
+        assert!(disconnected.ps5_configured);
+        assert!(!disconnected.capture_eligible);
+        assert!(!disconnected.pending_capture);
+
+        let connecting = menu_state(false, true, &TelemetryUiState::default());
+        assert_eq!(connecting.connection, ConnectionMenuState::Connecting);
+        assert!(!connecting.ps5_configured);
+
+        let connected = menu_state(
+            true,
+            true,
+            &TelemetryUiState {
+                connected: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(connected.connection, ConnectionMenuState::Connected);
+        assert!(!connected.capture_eligible);
+
+        let eligible = menu_state(
+            true,
+            true,
+            &TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(eligible.connection, ConnectionMenuState::Connected);
+        assert!(eligible.capture_eligible);
+        assert!(!eligible.pending_capture);
+
+        let capturing = menu_state(
+            true,
+            true,
+            &TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            },
+        );
+        assert_eq!(capturing.connection, ConnectionMenuState::Capturing);
+        assert!(capturing.pending_capture);
+    }
+
+    #[test]
+    fn menu_actions_map_to_commands_with_missing_address_fallback() {
+        assert_eq!(
+            menu_command(MenuAction::Connect, true),
+            ShellCommand::Connect
+        );
+        assert_eq!(
+            menu_command(MenuAction::Connect, false),
+            ShellCommand::OpenWindow
+        );
+        assert_eq!(
+            menu_command(MenuAction::Disconnect, true),
+            ShellCommand::Disconnect
+        );
+        assert_eq!(
+            menu_command(MenuAction::CaptureLap, true),
+            ShellCommand::CaptureLap
+        );
+        assert_eq!(
+            menu_command(MenuAction::CancelCapture, true),
+            ShellCommand::CancelCapture
+        );
+        assert_eq!(
+            menu_command(MenuAction::OpenWindow, true),
+            ShellCommand::OpenWindow
+        );
+        assert_eq!(menu_command(MenuAction::Quit, true), ShellCommand::Quit);
+    }
+
+    #[test]
+    fn fake_status_records_state_changes_and_enqueues_menu_commands() {
+        let paths = temp_paths("status-menu");
+        Settings {
+            ps5_ip: "192.168.1.50".to_owned(),
+            ..Default::default()
+        }
+        .save(&settings_path(&paths))
+        .unwrap();
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.poll_events();
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths.clone(), runtime.clone(), status.clone());
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 1);
+        let states = status.states();
+        assert_eq!(states[0].connection, ConnectionMenuState::Connected);
+        assert!(states[0].ps5_configured);
+        assert!(states[0].capture_eligible);
+        status.trigger(MenuAction::Connect);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::Connect));
+        status.trigger(MenuAction::Disconnect);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::Disconnect));
+        status.trigger(MenuAction::CaptureLap);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::CaptureLap));
+
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 1);
+
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.poll_events();
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 2);
+        let states = status.states();
+        assert_eq!(states[1].connection, ConnectionMenuState::Capturing);
+        assert!(states[1].pending_capture);
+        status.trigger(MenuAction::CancelCapture);
+        assert_eq!(
+            services.try_recv_command(),
+            Some(ShellCommand::CancelCapture)
+        );
+
+        Settings::default().save(&settings_path(&paths)).unwrap();
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 3);
+        assert!(!status.states()[2].ps5_configured);
+        status.trigger(MenuAction::Connect);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::OpenWindow));
+    }
+
+    #[test]
+    fn status_updates_from_runtime_without_window_and_preserves_lap_events() {
+        let paths = temp_paths("status-closed-runtime");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime.clone(), status.clone());
+        let mut shell = Shell::new(services, None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-queued".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        app.update(|cx| shell.poll(cx));
+
+        assert_eq!(status.updates(), 1);
+        let states = status.states();
+        assert_eq!(states[0].connection, ConnectionMenuState::Connected);
+        assert!(states[0].capture_eligible);
+        let events = runtime.poll_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                if lap_id == "lap-queued" && *lap_time_ms == 90_000
+        )));
+    }
+
+    #[test]
+    fn missing_ps5_address_connect_opens_window_with_notice_without_starting_capture() {
+        let paths = temp_paths("missing-ps5-connect");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime.clone(), status.clone());
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+
+        status.trigger(MenuAction::Connect);
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+
+        assert!(!runtime.is_running());
+        let handles = app.update(|cx| cx.windows());
+        assert_eq!(handles.len(), 1);
+        let notice = handles[0]
+            .read::<AppState, _, _>(&app, |state, app| {
+                state.read(app).notice_text().map(str::to_owned)
+            })
+            .unwrap();
+        assert_eq!(notice.as_deref(), Some(SET_PS5_ADDRESS_NOTICE));
+
+        services.commands.send(ShellCommand::Connect).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert!(!runtime.is_running());
     }
 
     #[test]

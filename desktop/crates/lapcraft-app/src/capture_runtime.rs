@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -7,6 +8,7 @@ use crate::capture::{CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiStat
 struct RuntimeInner {
     handle: Option<CaptureHandle>,
     state: TelemetryUiState,
+    pending_events: VecDeque<CaptureEvent>,
     stop_pending: bool,
 }
 
@@ -57,6 +59,7 @@ impl CaptureRuntime {
                 inner: Mutex::new(RuntimeInner {
                     handle: None,
                     state: TelemetryUiState::default(),
+                    pending_events: VecDeque::new(),
                     stop_pending: false,
                 }),
             }),
@@ -129,19 +132,50 @@ impl CaptureRuntime {
         handle.cancel_capture()
     }
 
-    pub fn poll_events(&self) -> Vec<CaptureEvent> {
+    pub fn refresh_state(&self) {
         let mut inner = self.shared.lock();
-        let mut events = Vec::new();
-        if let Some(handle) = inner.handle.as_ref() {
-            while let Ok(event) = handle.events.try_recv() {
-                events.push(event);
+        let RuntimeInner {
+            handle,
+            state,
+            pending_events,
+            ..
+        } = &mut *inner;
+        let Some(handle) = handle.as_ref() else {
+            return;
+        };
+        while let Ok(event) = handle.events.try_recv() {
+            match event {
+                CaptureEvent::State(next) => {
+                    *state = next.clone();
+                    pending_events.retain(|event| !matches!(event, CaptureEvent::State(_)));
+                    pending_events.push_back(CaptureEvent::State(next));
+                }
+                CaptureEvent::Stopped => {
+                    *state = TelemetryUiState::default();
+                    pending_events.push_back(CaptureEvent::Stopped);
+                }
+                other => pending_events.push_back(other),
             }
         }
-        for event in &events {
-            match event {
-                CaptureEvent::State(state) => inner.state = state.clone(),
-                CaptureEvent::Stopped => inner.state = TelemetryUiState::default(),
-                CaptureEvent::LapSaved { .. } | CaptureEvent::Error(_) => {}
+    }
+
+    pub fn poll_events(&self) -> Vec<CaptureEvent> {
+        let mut inner = self.shared.lock();
+        let RuntimeInner {
+            handle,
+            state,
+            pending_events,
+            ..
+        } = &mut *inner;
+        let mut events: Vec<CaptureEvent> = pending_events.drain(..).collect();
+        if let Some(handle) = handle.as_ref() {
+            while let Ok(event) = handle.events.try_recv() {
+                match &event {
+                    CaptureEvent::State(next) => *state = next.clone(),
+                    CaptureEvent::Stopped => *state = TelemetryUiState::default(),
+                    CaptureEvent::LapSaved { .. } | CaptureEvent::Error(_) => {}
+                }
+                events.push(event);
             }
         }
         events
