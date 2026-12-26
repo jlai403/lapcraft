@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lapcraft_domain::Sample;
 use lapcraft_formats::{
@@ -722,6 +723,8 @@ fn replace_file(temp: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -730,11 +733,18 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file");
-    let temp = path.with_file_name(format!("{file_name}.tmp"));
-    fs::write(&temp, bytes)?;
+    let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!("{file_name}.{}.{}.tmp", std::process::id(), unique));
+    if let Err(error) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
     if fs::rename(&temp, path).is_err() {
         let _ = fs::remove_file(path);
-        fs::rename(&temp, path)?;
+        if let Err(error) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -769,4 +779,47 @@ fn delete_replay_artifacts(dir: &Path) {
         let _ = fs::remove_file(dir.join(name));
     }
     delete_scrub_artifacts(dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    static PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn write_atomic_uses_unique_sibling_temp_files_under_concurrency() {
+        let root = std::env::temp_dir().join(format!(
+            "lapcraft-storage-atomic-{}-{}",
+            std::process::id(),
+            PATH_COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("settings.json");
+        let payloads = (0..8u8)
+            .map(|index| vec![b'a' + index; 16_384])
+            .collect::<Vec<_>>();
+        let handles = payloads
+            .iter()
+            .cloned()
+            .map(|payload| {
+                let target = target.clone();
+                thread::spawn(move || write_atomic(&target, &payload).unwrap())
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let final_bytes = fs::read(&target).unwrap();
+        assert_eq!(final_bytes.len(), 16_384);
+        assert!(payloads.contains(&final_bytes));
+        let entries = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0], "settings.json");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -27,4 +27,4 @@ Add durable publish job store and runtime in app/platform-compatible storage, se
 
 ### Task 3: Docs, fixtures, acceptance checklist and gates
 
-Update implementation notes, parity plan, conformance fixtures/README, acceptance checklist for Android #125/#127 on M5 Pro/T2. Run full gates.
+Update implementation notes, parity plan, conformance fixtures/README and the unchecked Android #125/#127 reference-machine checklist in `desktop/acceptance/own-laps-publish.md` for M5 Pro and Linux T2. Run full gates.

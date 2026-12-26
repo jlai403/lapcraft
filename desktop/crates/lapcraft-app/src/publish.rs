@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use lapcraft_community::{
     AccountProfile, BoardPage, BrowseQuery, ClipDownload, ClipPart, ClipSink, ClipTicket,
     ClipUploadState, CommunityApi, CommunityError, FetchedLap, LapMetadata, PublishKey,
-    PublishedLap, UploadFailure, upload_clip_file,
+    PublishedLap, UploadFailure, upload_clip_file_with_state,
 };
 use lapcraft_formats::{LapOrigin, LapRecord, PublishedRef};
 use lapcraft_storage::{AppPaths, DriverProfileStore, LapStore, Settings};
@@ -23,6 +23,7 @@ use crate::secrets::CommunitySession;
 const JOBS_FILE: &str = "publish-jobs.json";
 const MAX_RETRIES: usize = 2;
 const DEFAULT_RETRY_DELAY_MS: u64 = 50;
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PublishOrigin {
@@ -78,6 +79,8 @@ pub struct PublishJob {
     pub replay_uploaded: bool,
     #[serde(default)]
     pub upload_failed: bool,
+    #[serde(default)]
+    pub lap_published: bool,
 }
 
 impl PublishJob {
@@ -123,12 +126,11 @@ pub struct PublishRuntime {
 struct RuntimeInner {
     data_dir: PathBuf,
     config_dir: PathBuf,
-    settings_path: PathBuf,
     api: Arc<dyn CommunityApi>,
     session: Arc<CommunitySession>,
     retry_delay_ms: u64,
     state: Mutex<RuntimeState>,
-    prompt_requested: AtomicBool,
+    prompt_pending: AtomicBool,
 }
 
 struct RuntimeState {
@@ -160,7 +162,6 @@ impl PublishRuntime {
         session: Arc<CommunitySession>,
         retry_delay_ms: u64,
     ) -> Self {
-        let settings_path = paths.config_dir.join("settings.json");
         let jobs_path = paths.data_dir.join(JOBS_FILE);
         let jobs_existed = jobs_path.is_file();
         let restored = read_jobs(&jobs_path)
@@ -174,13 +175,12 @@ impl PublishRuntime {
                 }
                 job
             })
-            .filter(PublishJob::active)
+            .filter(|job| job.active() || job.upload_state.is_some())
             .collect::<Vec<_>>();
         let runtime = Self {
             inner: Arc::new(RuntimeInner {
                 data_dir: paths.data_dir,
                 config_dir: paths.config_dir,
-                settings_path,
                 api,
                 session,
                 retry_delay_ms,
@@ -189,7 +189,7 @@ impl PublishRuntime {
                     worker_running: false,
                     cancel_flags: HashMap::new(),
                 }),
-                prompt_requested: AtomicBool::new(false),
+                prompt_pending: AtomicBool::new(false),
             }),
         };
         if jobs_existed {
@@ -238,8 +238,12 @@ impl PublishRuntime {
         start_worker_if_needed(&self.inner);
     }
 
+    pub fn auto_publish_prompt_pending(&self) -> bool {
+        self.inner.prompt_pending.load(Ordering::SeqCst)
+    }
+
     pub fn take_auto_publish_prompt(&self) -> bool {
-        self.inner.prompt_requested.swap(false, Ordering::SeqCst)
+        self.inner.prompt_pending.swap(false, Ordering::SeqCst)
     }
 
     pub fn enqueue(
@@ -249,6 +253,12 @@ impl PublishRuntime {
         kind: PublishKind,
     ) -> PublishJob {
         let lap_id = lap_id.into();
+        let account_id = self.inner.session.account_id();
+        let published_server_id = (kind == PublishKind::Replay)
+            .then(|| LapStore::new(self.inner.data_dir.clone()).load(&lap_id))
+            .flatten()
+            .and_then(|record| record.published)
+            .map(|published| published.id);
         let created = {
             let mut state = self.inner.lock();
             if let Some(same) = state
@@ -265,23 +275,30 @@ impl PublishRuntime {
             {
                 return publishing.clone();
             }
-            let reserved = if kind == PublishKind::Lap {
-                state
-                    .jobs
-                    .iter()
-                    .filter(|job| {
-                        job.lap_id == lap_id
-                            && job.kind == PublishKind::Lap
-                            && job.server_id.is_some()
-                            && matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled)
-                    })
-                    .max_by_key(|job| job.created_at)
-                    .and_then(|job| job.server_id.clone())
-                    .unwrap_or_else(|| format!("lap-{}", Uuid::new_v4()))
+            let server_id = if kind == PublishKind::Lap {
+                Some(
+                    state
+                        .jobs
+                        .iter()
+                        .filter(|job| {
+                            job.lap_id == lap_id
+                                && job.kind == PublishKind::Lap
+                                && job.account_id == account_id
+                                && job.server_id.is_some()
+                                && matches!(
+                                    job.status,
+                                    PublishStatus::Failed | PublishStatus::Canceled
+                                )
+                        })
+                        .max_by_key(|job| job.created_at)
+                        .and_then(|job| job.server_id.clone())
+                        .unwrap_or_else(|| format!("lap-{}", Uuid::new_v4())),
+                )
             } else {
-                String::new()
+                published_server_id.clone()
             };
             let upload_state = if kind == PublishKind::Replay {
+                let target_server_id = published_server_id.as_deref();
                 state
                     .jobs
                     .iter()
@@ -290,6 +307,9 @@ impl PublishRuntime {
                             && !job.active()
                             && (job.upload_failed || job.status == PublishStatus::Canceled)
                             && job.upload_state.is_some()
+                            && job.account_id == account_id
+                            && job.server_id.is_some()
+                            && job.server_id.as_deref() == target_server_id
                     })
                     .max_by_key(|job| job.created_at)
                     .and_then(|job| job.upload_state.clone())
@@ -305,12 +325,13 @@ impl PublishRuntime {
                 stage: None,
                 progress: None,
                 message: None,
-                server_id: (kind == PublishKind::Lap).then_some(reserved),
-                account_id: self.inner.session.account_id(),
+                server_id,
+                account_id,
                 created_at: now_ms(),
                 upload_state,
                 replay_uploaded: false,
                 upload_failed: false,
+                lap_published: false,
             };
             state.jobs.push(job.clone());
             if let Err(_error) = persist_locked(&self.inner, &state.jobs) {
@@ -389,6 +410,7 @@ impl PublishRuntime {
             job.upload_state = None;
             job.replay_uploaded = false;
             job.upload_failed = false;
+            job.lap_published = false;
             job.message = None;
             kept.push(job);
         }
@@ -424,6 +446,7 @@ impl PublishRuntime {
             job.created_at = now_ms();
             job.replay_uploaded = false;
             job.upload_failed = false;
+            job.lap_published = false;
             if job.account_id.is_none() {
                 job.account_id = current_account;
             }
@@ -587,6 +610,7 @@ fn worker_loop(inner: Arc<RuntimeInner>) {
             job.message = None;
             job.replay_uploaded = false;
             job.upload_failed = false;
+            job.lap_published = false;
             let job = job.clone();
             let _ = persist_locked(&inner, &state.jobs);
             let flag = Arc::new(AtomicBool::new(false));
@@ -856,6 +880,7 @@ fn flow_publish(
                 format!("Published, but the local lap could not be updated: {error}"),
             );
         }
+        mark_lap_published(inner, &job.id);
         record.published = store.load(&job.lap_id).and_then(|record| record.published);
         if is_cancelled(inner, job, cancel) {
             return FlowResult::Cancelled;
@@ -928,9 +953,10 @@ fn upload_replay_result(
     if is_cancelled(inner, job, cancel) {
         return FlowResult::Cancelled;
     }
-    let resume_state = current_upload_state(inner, &job.id);
     let published_id = published.id.clone();
-    let uploaded = upload_clip_file(
+    let scope_server_id = job.server_id.as_deref().unwrap_or(&published_id);
+    let resume_state = current_upload_state(inner, &job.id, scope_server_id, account_id);
+    let uploaded = upload_clip_file_with_state(
         api,
         &published_id,
         &replay_path,
@@ -943,6 +969,15 @@ fn upload_replay_result(
                 .min(100) as u32;
             update_progress(inner, &job.id, PublishStage::UploadingReplay, Some(percent));
         },
+        &mut |state| {
+            set_upload_state(
+                inner,
+                &job.id,
+                scope_server_id,
+                account_id,
+                Some(state.clone()),
+            );
+        },
     );
     match uploaded {
         Ok(_) => FlowResult::Done {
@@ -953,7 +988,13 @@ fn upload_replay_result(
         },
         Err(failure) => {
             let UploadFailure { error, state } = failure;
-            set_upload_state(inner, &job.id, state.map(|state| *state));
+            set_upload_state(
+                inner,
+                &job.id,
+                scope_server_id,
+                account_id,
+                state.map(|state| *state),
+            );
             if is_cancelled(inner, job, cancel) {
                 return FlowResult::Cancelled;
             }
@@ -1021,21 +1062,55 @@ fn update_progress(
     }
 }
 
-fn current_upload_state(inner: &Arc<RuntimeInner>, id: &str) -> Option<ClipUploadState> {
+fn mark_lap_published(inner: &Arc<RuntimeInner>, id: &str) {
+    let mut state = inner.lock();
+    if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id)
+        && job.status == PublishStatus::Running
+    {
+        job.lap_published = true;
+    }
+}
+
+fn current_upload_state(
+    inner: &Arc<RuntimeInner>,
+    id: &str,
+    server_id: &str,
+    account_id: &str,
+) -> Option<ClipUploadState> {
     inner
         .lock()
         .jobs
         .iter()
-        .find(|job| job.id == id)
+        .find(|job| {
+            job.id == id
+                && job.status == PublishStatus::Running
+                && job.server_id.as_deref() == Some(server_id)
+                && job.account_id.as_deref() == Some(account_id)
+        })
         .and_then(|job| job.upload_state.clone())
 }
 
-fn set_upload_state(inner: &Arc<RuntimeInner>, id: &str, upload_state: Option<ClipUploadState>) {
+fn set_upload_state(
+    inner: &Arc<RuntimeInner>,
+    id: &str,
+    server_id: &str,
+    account_id: &str,
+    upload_state: Option<ClipUploadState>,
+) {
     let mut state = inner.lock();
-    if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
+    let updated = if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id)
+        && job.status == PublishStatus::Running
+        && job.server_id.as_deref() == Some(server_id)
+        && job.account_id.as_deref() == Some(account_id)
+    {
         job.upload_state = upload_state;
+        true
+    } else {
+        false
+    };
+    if updated {
+        let _ = persist_locked(inner, &state.jobs);
     }
-    let _ = persist_locked(inner, &state.jobs);
 }
 
 fn finish_job(
@@ -1069,27 +1144,18 @@ fn finish_job(
         let _ = persist_locked(inner, &state.jobs);
         prompt
     };
-    if prompt && mark_prompt_pending(&inner.settings_path) {
-        inner.prompt_requested.store(true, Ordering::SeqCst);
+    if prompt {
+        inner.prompt_pending.store(true, Ordering::SeqCst);
     }
-}
-
-fn mark_prompt_pending(settings_path: &Path) -> bool {
-    let mut settings = Settings::load(settings_path);
-    if settings.auto_publish || settings.auto_publish_prompt_shown {
-        return false;
-    }
-    settings.auto_publish_prompt_pending = true;
-    settings.save(settings_path).is_ok()
 }
 
 fn persist_locked(inner: &RuntimeInner, jobs: &[PublishJob]) -> io::Result<()> {
-    let active = jobs
+    let persisted = jobs
         .iter()
-        .filter(|job| job.active())
+        .filter(|job| job.active() || job.upload_state.is_some())
         .cloned()
         .collect::<Vec<_>>();
-    let text = serde_json::to_string_pretty(&active).map_err(io::Error::other)?;
+    let text = serde_json::to_string_pretty(&persisted).map_err(io::Error::other)?;
     write_atomic(&inner.data_dir.join(JOBS_FILE), text.as_bytes())
 }
 
@@ -1108,11 +1174,18 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file");
-    let temp = path.with_file_name(format!("{file_name}.tmp"));
-    fs::write(&temp, bytes)?;
+    let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!("{file_name}.{}.{}.tmp", std::process::id(), unique));
+    if let Err(error) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
     if fs::rename(&temp, path).is_err() {
         let _ = fs::remove_file(path);
-        fs::rename(&temp, path)?;
+        if let Err(error) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -1249,8 +1322,11 @@ impl CommunityApi for CancellableApi<'_> {
         bytes: &[u8],
     ) -> Result<ClipPart, CommunityError> {
         self.check()?;
-        self.inner
-            .put_clip_part(server_id, upload_id, part_number, offset, bytes)
+        let part = self
+            .inner
+            .put_clip_part(server_id, upload_id, part_number, offset, bytes)?;
+        self.check()?;
+        Ok(part)
     }
 
     fn complete_clip(

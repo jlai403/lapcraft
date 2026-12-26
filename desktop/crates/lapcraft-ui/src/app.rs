@@ -1400,6 +1400,15 @@ pub(crate) struct AppState {
     _tick_task: Task<()>,
 }
 
+fn publish_outcome_key(job: &PublishJob) -> (PublishStatus, bool, bool, i64) {
+    (
+        job.status,
+        job.replay_uploaded,
+        job.upload_failed,
+        job.created_at,
+    )
+}
+
 impl AppState {
     #[cfg(test)]
     fn new(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1571,6 +1580,11 @@ impl AppState {
             ))
         });
         let publish_runtime = services.publish_runtime(community_api.clone());
+        let initial_publish_jobs = publish_runtime.jobs();
+        let initial_publish_statuses = initial_publish_jobs
+            .iter()
+            .map(|job| (job.id.clone(), publish_outcome_key(job)))
+            .collect::<HashMap<_, _>>();
         let analytics_sender = analytics_sender.or(service_analytics).unwrap_or_else(|| {
             Arc::new(PostHogSender::from_build_env(
                 transport.clone(),
@@ -1678,8 +1692,8 @@ impl AppState {
             community_api,
             community_session,
             publish_runtime,
-            last_publish_jobs: Vec::new(),
-            publish_statuses: HashMap::new(),
+            last_publish_jobs: initial_publish_jobs,
+            publish_statuses: initial_publish_statuses,
             community: community_ui::CommunityUi::default(),
             settings_sync,
             analytics,
@@ -8683,23 +8697,20 @@ fn settings_panel(title: &'static str) -> Div {
 }
 
 fn delete_confirmation_text(detail: &str, published: bool) -> String {
-    if published {
-        delete_confirmation_text_for(detail, true, false)
-    } else {
-        delete_confirmation_text_for(detail, false, false)
-    }
+    delete_confirmation_text_for(detail, published, false, published)
 }
 
 fn delete_confirmation_text_for(
     detail: &str,
     published_here: bool,
     published_elsewhere: bool,
+    published: bool,
 ) -> String {
     if published_here {
         format!(
             "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. It stays in the community until you unpublish it."
         )
-    } else if published_elsewhere {
+    } else if published_elsewhere || published {
         format!(
             "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. It stays in the community under the account that published it."
         )
@@ -10388,13 +10399,13 @@ impl AppState {
             })
             .unwrap_or_else(|| "this lap".to_owned());
         let message = match summary {
-            Some(summary) if summary.published_here => {
-                delete_confirmation_text_for(&detail, true, false)
-            }
-            Some(summary) if summary.published_elsewhere => {
-                delete_confirmation_text_for(&detail, false, true)
-            }
-            _ => delete_confirmation_text(&detail, false),
+            Some(summary) => delete_confirmation_text_for(
+                &detail,
+                summary.published_here,
+                summary.published_elsewhere,
+                summary.published.is_some(),
+            ),
+            None => delete_confirmation_text(&detail, false),
         };
         overlay_shell("confirm-overlay")
             .track_focus(&self.overlay_handle)

@@ -584,6 +584,7 @@ fn queued_job_fails_when_active_account_changed() {
         upload_state: None,
         replay_uploaded: false,
         upload_failed: false,
+        lap_published: false,
     }];
     fs::write(
         paths.data_dir.join("publish-jobs.json"),
@@ -687,7 +688,7 @@ fn upload_progress_cancel_and_retry_resume_from_recorded_part() {
     assert_eq!(canceled.status, PublishStatus::Canceled);
     assert_eq!(
         canceled.upload_state.as_ref().map(|state| state.offset),
-        Some(8)
+        Some(4)
     );
     api.set_part_gate(None);
     let retried = runtime.retry("lap-up", Some(PublishKind::Replay)).unwrap();
@@ -697,7 +698,10 @@ fn upload_progress_cancel_and_retry_resume_from_recorded_part() {
             .job(&job.id)
             .is_some_and(|job| job.status == PublishStatus::Succeeded)
     });
-    assert_eq!(api.part_calls(), vec![(1, 0, 4), (2, 4, 4), (3, 8, 4)]);
+    assert_eq!(
+        api.part_calls(),
+        vec![(1, 0, 4), (2, 4, 4), (2, 4, 4), (3, 8, 4)]
+    );
     assert_eq!(api.complete_calls(), vec![12]);
 }
 
@@ -844,7 +848,7 @@ fn auto_publish_policy_queues_new_laps_and_published_replays_only() {
 }
 
 #[test]
-fn successful_manual_publish_requests_prompt_once() {
+fn successful_manual_publish_exposes_prompt_without_writing_settings() {
     let paths = temp_paths("prompt-once");
     save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
     let secrets = Arc::new(MemorySecretStore::new());
@@ -858,16 +862,14 @@ fn successful_manual_publish_requests_prompt_once() {
             .is_some_and(|job| job.status == PublishStatus::Succeeded)
     });
     let settings_path = paths.config_dir.join("settings.json");
+    assert!(!settings_path.exists());
     let saved = Settings::load(&settings_path);
-    assert!(saved.auto_publish_prompt_pending);
-    assert!(!saved.auto_publish_prompt_shown);
+    assert!(!saved.auto_publish_prompt_pending);
+    assert!(runtime.auto_publish_prompt_pending());
     assert!(runtime.take_auto_publish_prompt());
+    assert!(!runtime.auto_publish_prompt_pending());
     assert!(!runtime.take_auto_publish_prompt());
 
-    let mut dismissed = Settings::load(&settings_path);
-    dismissed.auto_publish_prompt_shown = true;
-    dismissed.auto_publish_prompt_pending = false;
-    dismissed.save(&settings_path).unwrap();
     save_lap(&paths, "lap-2", "suzuka", Some("owner_psn"));
     let api = Arc::new(FakeApi::new("acct-a"));
     let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api, session, 0);
@@ -877,9 +879,9 @@ fn successful_manual_publish_requests_prompt_once() {
             .job(&job.id)
             .is_some_and(|job| job.status == PublishStatus::Succeeded)
     });
-    let saved = Settings::load(&settings_path);
-    assert!(!saved.auto_publish_prompt_pending);
-    assert!(!runtime.take_auto_publish_prompt());
+    assert!(runtime.auto_publish_prompt_pending());
+    assert!(!settings_path.exists());
+    assert!(runtime.take_auto_publish_prompt());
 }
 
 #[test]
@@ -1170,7 +1172,7 @@ fn canceled_lap_replay_upload_retry_resumes_next_part() {
     assert_eq!(canceled.status, PublishStatus::Canceled);
     assert_eq!(
         canceled.upload_state.as_ref().map(|state| state.offset),
-        Some(8)
+        Some(4)
     );
     assert_eq!(
         store
@@ -1193,7 +1195,10 @@ fn canceled_lap_replay_upload_retry_resumes_next_part() {
     let finished = runtime.job(&job.id).unwrap();
     assert!(finished.replay_uploaded);
     assert!(!finished.upload_failed);
-    assert_eq!(api.part_calls(), vec![(1, 0, 4), (2, 4, 4), (3, 8, 4)]);
+    assert_eq!(
+        api.part_calls(),
+        vec![(1, 0, 4), (2, 4, 4), (2, 4, 4), (3, 8, 4)]
+    );
     assert_eq!(api.complete_calls(), vec![12]);
 }
 
@@ -1223,7 +1228,7 @@ fn canceled_lap_replay_upload_state_seeds_new_replay_job() {
     assert_eq!(canceled.status, PublishStatus::Canceled);
     assert_eq!(
         canceled.upload_state.as_ref().map(|state| state.offset),
-        Some(8)
+        Some(4)
     );
     assert_eq!(
         store
@@ -1241,7 +1246,7 @@ fn canceled_lap_replay_upload_state_seeds_new_replay_job() {
     assert_ne!(replay_job.id, lap_job.id);
     assert_eq!(
         replay_job.upload_state.as_ref().map(|state| state.offset),
-        Some(8)
+        Some(4)
     );
     wait_until("replay upload resumes", || {
         runtime
@@ -1251,6 +1256,302 @@ fn canceled_lap_replay_upload_state_seeds_new_replay_job() {
     let finished = runtime.job(&replay_job.id).unwrap();
     assert!(finished.replay_uploaded);
     assert!(!finished.upload_failed);
-    assert_eq!(api.part_calls(), vec![(1, 0, 4), (2, 4, 4), (3, 8, 4)]);
+    assert_eq!(
+        api.part_calls(),
+        vec![(1, 0, 4), (2, 4, 4), (2, 4, 4), (3, 8, 4)]
+    );
     assert_eq!(api.complete_calls(), vec![12]);
+}
+
+#[test]
+fn canceled_forgotten_upload_state_is_not_written_back() {
+    let paths = temp_paths("forgotten-stale-state");
+    save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let part_gate = gate();
+    api.set_part_gate(Some((2, (part_gate.0.clone(), part_gate.1.clone()))));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    let job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    wait_until("upload blocks on part 2", || api.part_calls().len() == 2);
+    assert_eq!(
+        runtime
+            .job(&job.id)
+            .unwrap()
+            .upload_state
+            .as_ref()
+            .map(|state| state.offset),
+        Some(4)
+    );
+    runtime.cancel_for_lap("lap-1");
+    runtime.forget_server_id("lap-1");
+    let forgotten = runtime.job(&job.id).unwrap();
+    assert_eq!(forgotten.status, PublishStatus::Canceled);
+    assert!(forgotten.server_id.is_none());
+    assert!(forgotten.upload_state.is_none());
+    release_gate(&part_gate);
+    wait_until("worker stops", || !runtime.is_busy());
+    let after = runtime.job(&job.id).unwrap();
+    assert_eq!(after.status, PublishStatus::Canceled);
+    assert!(after.server_id.is_none());
+    assert!(after.upload_state.is_none());
+    let stored = fs::read_to_string(paths.data_dir.join("publish-jobs.json")).unwrap();
+    let persisted: Vec<PublishJob> = serde_json::from_str(&stored).unwrap();
+    assert!(persisted.is_empty());
+
+    api.set_part_gate(None);
+    let replay_job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Replay);
+    assert!(replay_job.upload_state.is_none());
+    wait_until("fresh replay upload starts at part 1", || {
+        runtime
+            .job(&replay_job.id)
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    let calls = api.part_calls();
+    assert_eq!(calls[2], (1, 0, 4));
+    assert_eq!(calls[3], (2, 4, 4));
+    assert_eq!(calls[4], (3, 8, 4));
+}
+
+#[test]
+fn resume_state_is_scoped_by_server_id_and_account() {
+    let paths = temp_paths("resume-scope-server");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    store
+        .mark_published(
+            "lap-1",
+            Some(PublishedRef {
+                id: "server-a".to_owned(),
+                published_at: None,
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session_a = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let part_gate = gate();
+    api.set_part_gate(Some((2, (part_gate.0.clone(), part_gate.1.clone()))));
+    let runtime =
+        PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session_a.clone(), 0);
+    let first = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Replay);
+    wait_until("first upload blocks", || api.part_calls().len() == 2);
+    runtime.request_cancel(&first.id);
+    release_gate(&part_gate);
+    wait_until("first upload stops", || !runtime.is_busy());
+    assert_eq!(
+        runtime
+            .job(&first.id)
+            .unwrap()
+            .upload_state
+            .as_ref()
+            .map(|state| state.offset),
+        Some(4)
+    );
+
+    store
+        .mark_published(
+            "lap-1",
+            Some(PublishedRef {
+                id: "server-b".to_owned(),
+                published_at: None,
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    let part_gate_b = gate();
+    api.set_part_gate(Some((1, (part_gate_b.0.clone(), part_gate_b.1.clone()))));
+    let second = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Replay);
+    assert!(second.upload_state.is_none());
+    assert_eq!(second.server_id.as_deref(), Some("server-b"));
+    wait_until("second upload begins fresh", || api.part_calls().len() == 3);
+    assert_eq!(api.part_calls()[2], (1, 0, 4));
+    runtime.request_cancel(&second.id);
+    release_gate(&part_gate_b);
+    wait_until("second upload stops", || !runtime.is_busy());
+
+    let accounts_paths = temp_paths("resume-scope-account");
+    let (accounts_store, _) = save_lap(&accounts_paths, "lap-2", "suzuka", Some("owner_psn"));
+    accounts_store
+        .mark_published(
+            "lap-2",
+            Some(PublishedRef {
+                id: "server-shared".to_owned(),
+                published_at: None,
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    fs::write(
+        accounts_paths.data_dir.join("laps/lap-2/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let account_api = Arc::new(FakeApi::new("acct-a"));
+    let account_gate = gate();
+    account_api.set_part_gate(Some((2, (account_gate.0.clone(), account_gate.1.clone()))));
+    let account_runtime = PublishRuntime::with_retry_delay_ms(
+        accounts_paths.clone(),
+        account_api.clone(),
+        session_a,
+        0,
+    );
+    let first = account_runtime.enqueue("lap-2", PublishOrigin::Manual, PublishKind::Replay);
+    wait_until("account upload blocks", || {
+        account_api.part_calls().len() == 2
+    });
+    account_runtime.request_cancel(&first.id);
+    release_gate(&account_gate);
+    wait_until("account upload stops", || !account_runtime.is_busy());
+    accounts_store
+        .mark_published(
+            "lap-2",
+            Some(PublishedRef {
+                id: "server-shared".to_owned(),
+                published_at: None,
+                account_id: Some("acct-b".to_owned()),
+            }),
+        )
+        .unwrap();
+    let other_session = session(&secrets, "token", Some("acct-b"));
+    let other_runtime = PublishRuntime::with_retry_delay_ms(
+        accounts_paths,
+        Arc::new(FakeApi::new("acct-b")),
+        other_session,
+        0,
+    );
+    let scoped = other_runtime.enqueue("lap-2", PublishOrigin::Manual, PublishKind::Replay);
+    assert!(scoped.upload_state.is_none());
+    assert_eq!(scoped.account_id.as_deref(), Some("acct-b"));
+}
+
+#[test]
+fn resumable_canceled_and_failed_upload_state_persists_across_restart() {
+    let paths = temp_paths("persist-canceled");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    store
+        .mark_published(
+            "lap-1",
+            Some(PublishedRef {
+                id: "server-persist".to_owned(),
+                published_at: None,
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let part_gate = gate();
+    api.set_part_gate(Some((2, (part_gate.0.clone(), part_gate.1.clone()))));
+    let runtime =
+        PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session.clone(), 0);
+    let job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Replay);
+    wait_until("canceled upload blocks", || api.part_calls().len() == 2);
+    runtime.request_cancel(&job.id);
+    release_gate(&part_gate);
+    wait_until("canceled upload stops", || !runtime.is_busy());
+    let stored = fs::read_to_string(paths.data_dir.join("publish-jobs.json")).unwrap();
+    let persisted: Vec<PublishJob> = serde_json::from_str(&stored).unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].status, PublishStatus::Canceled);
+    assert_eq!(
+        persisted[0].upload_state.as_ref().map(|state| state.offset),
+        Some(4)
+    );
+
+    let restarted_api = Arc::new(FakeApi::new("acct-a"));
+    let restarted = PublishRuntime::with_retry_delay_ms(
+        paths.clone(),
+        restarted_api.clone(),
+        session.clone(),
+        0,
+    );
+    let restored = restarted.job(&job.id).unwrap();
+    assert_eq!(restored.status, PublishStatus::Canceled);
+    assert_eq!(
+        restored.upload_state.as_ref().map(|state| state.offset),
+        Some(4)
+    );
+    assert!(!restarted.is_busy());
+    restarted.retry("lap-1", Some(PublishKind::Replay)).unwrap();
+    wait_until("restarted replay retry succeeds", || {
+        restarted
+            .job(&job.id)
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    assert_eq!(restarted_api.part_calls(), vec![(2, 4, 4), (3, 8, 4)]);
+    assert_eq!(restarted_api.complete_calls(), vec![12]);
+
+    let failed_paths = temp_paths("persist-failed");
+    let (failed_store, _) = save_lap(&failed_paths, "lap-2", "suzuka", Some("owner_psn"));
+    failed_store
+        .mark_published(
+            "lap-2",
+            Some(PublishedRef {
+                id: "server-failed".to_owned(),
+                published_at: None,
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    fs::write(
+        failed_paths.data_dir.join("laps/lap-2/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let failed_api = Arc::new(FakeApi::new("acct-a"));
+    failed_api.set_fail_part_always(Some(2));
+    let failed_runtime =
+        PublishRuntime::with_retry_delay_ms(failed_paths.clone(), failed_api, session.clone(), 0);
+    let failed_job = failed_runtime.enqueue("lap-2", PublishOrigin::Manual, PublishKind::Replay);
+    wait_until("failed upload finishes", || {
+        failed_runtime
+            .job(&failed_job.id)
+            .is_some_and(|job| !job.active())
+    });
+    let stored = fs::read_to_string(failed_paths.data_dir.join("publish-jobs.json")).unwrap();
+    let persisted: Vec<PublishJob> = serde_json::from_str(&stored).unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].status, PublishStatus::Failed);
+    assert!(persisted[0].upload_failed);
+    assert_eq!(
+        persisted[0].upload_state.as_ref().map(|state| state.offset),
+        Some(4)
+    );
+    let failed_restarted_api = Arc::new(FakeApi::new("acct-a"));
+    let failed_restarted =
+        PublishRuntime::with_retry_delay_ms(failed_paths, failed_restarted_api.clone(), session, 0);
+    let restored = failed_restarted.job(&failed_job.id).unwrap();
+    assert_eq!(restored.status, PublishStatus::Failed);
+    assert!(!failed_restarted.is_busy());
+    failed_restarted
+        .retry("lap-2", Some(PublishKind::Replay))
+        .unwrap();
+    wait_until("restarted failed retry succeeds", || {
+        failed_restarted
+            .job(&failed_job.id)
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    assert_eq!(
+        failed_restarted_api.part_calls(),
+        vec![(2, 4, 4), (3, 8, 4)]
+    );
+    assert_eq!(failed_restarted_api.complete_calls(), vec![12]);
 }

@@ -23,8 +23,8 @@ use lapcraft_storage::{LapStore, LapSummary, LibraryGrouping};
 
 use super::{
     AppState, NoticeKind, Overlay, PaletteCommand, Section, action_button, format_bytes,
-    format_date, format_lap_time, overlay_shell, panel, pill, segment_button, settings_panel,
-    settings_row,
+    format_date, format_lap_time, overlay_shell, panel, pill, publish_outcome_key, segment_button,
+    settings_panel, settings_row,
 };
 use crate::theme;
 
@@ -4371,12 +4371,7 @@ impl AppState {
         let jobs = self.publish_runtime.jobs();
         let mut changed = jobs != self.last_publish_jobs;
         for job in &jobs {
-            let outcome_key = (
-                job.status,
-                job.replay_uploaded,
-                job.upload_failed,
-                job.created_at,
-            );
+            let outcome_key = publish_outcome_key(job);
             let previous = self.publish_statuses.insert(job.id.clone(), outcome_key);
             if previous == Some(outcome_key) {
                 continue;
@@ -4400,8 +4395,10 @@ impl AppState {
                                 self.community.without_clip.insert(job.lap_id.clone());
                             }
                             if job.origin == PublishOrigin::Manual {
-                                self.analytics
-                                    .capture("lap_published", Vec::<(String, String)>::new());
+                                if job.lap_published {
+                                    self.analytics
+                                        .capture("lap_published", Vec::<(String, String)>::new());
+                                }
                                 if job.replay_uploaded {
                                     self.analytics
                                         .capture("replay_uploaded", Vec::<(String, String)>::new());
@@ -4497,6 +4494,7 @@ impl AppState {
         if self.publish_runtime.take_auto_publish_prompt()
             && !self.settings.auto_publish
             && !self.settings.auto_publish_prompt_shown
+            && !self.settings.auto_publish_prompt_pending
         {
             self.settings.auto_publish_prompt_pending = true;
             let _ = self.settings.save(&self.settings_path);
@@ -4504,6 +4502,7 @@ impl AppState {
         }
         if self.settings.auto_publish_prompt_pending
             && !self.settings.auto_publish_prompt_shown
+            && !self.settings.auto_publish
             && self.overlay.is_none()
         {
             self.open_overlay(Overlay::AutoPublishPrompt, window, cx);

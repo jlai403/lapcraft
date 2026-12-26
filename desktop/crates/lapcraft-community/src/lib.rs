@@ -27,4 +27,6 @@ pub use sync::{
     MAX_SETTING_BYTES, MAX_SETTING_KEY_LENGTH, MAX_SETTING_KEYS, MAX_SETTING_VALUE_LENGTH,
     SettingsMap, pull_settings, push_settings, settings_issues, validate_settings,
 };
-pub use upload::{ClipUploadState, ClipUploader, UploadFailure, upload_clip_file};
+pub use upload::{
+    ClipUploadState, ClipUploader, UploadFailure, upload_clip_file, upload_clip_file_with_state,
+};

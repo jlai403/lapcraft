@@ -2033,11 +2033,11 @@ fn upload_cancel_resumes_from_recorded_part_via_shortcut() {
             assert!(!app.community.without_clip.contains("lap-up"));
         });
         let parts = api.upload_part_calls();
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[0].0, 1);
-        assert_eq!(parts[1].0, 2);
-        assert_eq!(parts[1].1, 4);
-        assert_eq!(parts[2].0, 3);
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0], (1, 0, 4));
+        assert_eq!(parts[1], (1, 0, 4));
+        assert_eq!(parts[2], (2, 4, 4));
+        assert_eq!(parts[3], (3, 8, 4));
     });
 }
 
@@ -3096,8 +3096,11 @@ fn delete_confirmation_copy_mentions_published_server_copy() {
     assert_eq!(published.matches("unpublish").count(), 1);
     assert!(!published.contains("The published copy stays on the community server"));
     let elsewhere =
-        delete_confirmation_text_for("1:30.000 · Suzuka Circuit · Test Car", false, true);
+        delete_confirmation_text_for("1:30.000 · Suzuka Circuit · Test Car", false, true, true);
     assert!(elsewhere.contains("It stays in the community under the account that published it."));
+    let signed_out =
+        delete_confirmation_text_for("1:30.000 · Suzuka Circuit · Test Car", false, false, true);
+    assert!(signed_out.contains("It stays in the community under the account that published it."));
     let local = delete_confirmation_text("1:30.000 · Suzuka Circuit · Test Car", false);
     assert!(!local.contains("community server"));
 }
@@ -4307,6 +4310,14 @@ fn yours_retry_upload_accepts_succeeded_lap_with_failed_replay_upload() {
                 .count(),
             1
         );
+        assert_eq!(
+            analytics_check
+                .events()
+                .iter()
+                .filter(|event| event.name == "lap_published")
+                .count(),
+            1
+        );
     });
 }
 
@@ -4548,7 +4559,7 @@ fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
                 .latest_job_for_lap("lap-cancel-up", Some(PublishKind::Lap))
                 .unwrap();
             assert_eq!(job.status, PublishStatus::Canceled);
-            assert_eq!(job.upload_state.as_ref().map(|state| state.offset), Some(8));
+            assert_eq!(job.upload_state.as_ref().map(|state| state.offset), Some(4));
             let replay_job = app.yours_replay_job("lap-cancel-up").unwrap();
             assert_eq!(replay_job.kind, PublishKind::Lap);
             assert_eq!(replay_job.id, job.id);
@@ -4575,8 +4586,153 @@ fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
         });
         assert_eq!(
             api.upload_part_calls(),
-            vec![(1, 0, 4), (2, 4, 4), (3, 8, 4)]
+            vec![(1, 0, 4), (2, 4, 4), (2, 4, 4), (3, 8, 4)]
         );
         assert_eq!(api.complete_calls(), vec![12]);
+    });
+}
+
+#[test]
+fn reopening_window_seeds_terminal_publish_jobs_without_duplicate_events() {
+    let paths = temp_paths("reopen-publish");
+    save_lap(
+        &paths,
+        "lap-1",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let settings = Settings {
+        analytics_enabled: true,
+        auto_publish_prompt_shown: true,
+        ..Default::default()
+    };
+    settings
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let services = Arc::new(AppServices::new(
+        paths.clone(),
+        secrets,
+        Arc::new(CaptureRuntime::new()),
+        ActivationConfig::noop(),
+        Arc::new(NoopStatusItem),
+    ));
+    let transport: Arc<dyn HttpTransport> = Arc::new(UreqTransport::new());
+    let mut app = TestAppContext::single();
+    app.update(bind_keys);
+    let (entity, cx) = app.add_window_view(|window, cx| {
+        AppState::new_with_services_and_transport_inner(
+            services.clone(),
+            transport.clone(),
+            None,
+            Some(api.clone() as Arc<dyn CommunityApi>),
+            Some(analytics.clone() as Arc<dyn AnalyticsSender>),
+            window,
+            cx,
+        )
+    });
+    let job = entity.update(cx, |app, _| {
+        app.publish_runtime
+            .enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap)
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let finished = entity.read_with(cx, |app, _| {
+            app.publish_runtime
+                .job(&job.id)
+                .is_some_and(|job| job.status == PublishStatus::Succeeded)
+        });
+        if finished {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    drive(&entity, cx);
+    entity.read_with(cx, |app, _| {
+        assert_eq!(app.notice_text(), Some("Published."));
+        assert_eq!(
+            app.publish_runtime.job(&job.id).unwrap().status,
+            PublishStatus::Succeeded
+        );
+    });
+    let published_events = || {
+        analytics
+            .events()
+            .iter()
+            .filter(|event| event.name == "lap_published")
+            .count()
+    };
+    assert_eq!(published_events(), 1);
+    cx.update(|window, _| window.remove_window());
+    drop(entity);
+    app.run_until_parked();
+    assert_eq!(app.update(|cx| cx.windows().len()), 0);
+
+    let (reopened, cx) = app.add_window_view(|window, cx| {
+        AppState::new_with_services_and_transport_inner(
+            services,
+            transport,
+            None,
+            Some(api as Arc<dyn CommunityApi>),
+            Some(analytics.clone() as Arc<dyn AnalyticsSender>),
+            window,
+            cx,
+        )
+    });
+    drive(&reopened, cx);
+    reopened.read_with(cx, |app, _| {
+        assert_eq!(app.notice_text(), None);
+        assert_eq!(
+            app.publish_runtime.job(&job.id).unwrap().status,
+            PublishStatus::Succeeded
+        );
+    });
+    assert_eq!(published_events(), 1);
+}
+
+#[test]
+fn auto_publish_prompt_is_skipped_when_auto_publish_is_already_on() {
+    let paths = temp_paths("auto-prompt-off");
+    save_lap(
+        &paths,
+        "lap-1",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let settings = Settings {
+        auto_publish: true,
+        ..Default::default()
+    };
+    settings
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api, analytics, |entity, cx| {
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.request_publish_lap("lap-1", window, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert!(app.settings.auto_publish);
+            assert!(!app.settings.auto_publish_prompt_pending);
+            assert!(!app.settings.auto_publish_prompt_shown);
+        });
     });
 }
