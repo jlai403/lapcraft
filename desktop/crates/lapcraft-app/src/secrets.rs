@@ -200,8 +200,12 @@ impl CommunitySession {
             .account_id
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        let _ = self.secrets.delete(ACCOUNT_ID_KEY);
-        let persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, token).is_ok();
+        let token_persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, token).is_ok();
+        let id_removed = self.secrets.delete(ACCOUNT_ID_KEY).is_ok();
+        if !id_removed {
+            let _ = self.secrets.set(ACCOUNT_ID_KEY, "");
+        }
+        let persisted = token_persisted && id_removed;
         self.remembered.store(persisted, Ordering::SeqCst);
         self.persistence_failed.store(!persisted, Ordering::SeqCst);
         self.status()

@@ -3078,9 +3078,9 @@ fn retry_persistence_palette_saves_session_after_storage_recovers() {
 #[test]
 fn delete_confirmation_copy_mentions_published_server_copy() {
     let published = delete_confirmation_text("1:30.000 · Suzuka Circuit · Test Car", true);
-    assert!(published.contains("stays on the community server"));
-    assert!(published.contains("unpublish"));
     assert!(published.contains("It stays in the community until you unpublish it."));
+    assert_eq!(published.matches("unpublish").count(), 1);
+    assert!(!published.contains("The published copy stays on the community server"));
     let elsewhere =
         delete_confirmation_text_for("1:30.000 · Suzuka Circuit · Test Car", false, true);
     assert!(elsewhere.contains("It stays in the community under the account that published it."));
@@ -3634,4 +3634,124 @@ fn own_published_lap_without_replay_downloads_but_unpublished_captured_does_not(
             assert!(paths.data_dir.join("laps/lap-own/replay.mp4").is_file());
         },
     );
+}
+
+#[test]
+fn upload_replay_checks_account_identity_before_owner_gate_and_retries() {
+    let paths = temp_paths("upload-identity");
+    save_lap(
+        &paths,
+        "lap-up",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    fs::write(
+        paths.data_dir.join("laps/lap-up/replay.mp4"),
+        b"clip-bytes!!",
+    )
+    .unwrap();
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-up",
+            Some(PublishedRef {
+                id: "lap-server-up".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_me_fail(Some(CommunityError::Unavailable("offline".to_owned())));
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets
+        .set(ACCOUNT_SESSION_TOKEN, "token_test_value")
+        .unwrap();
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        entity.update(cx, |app, cx| app.start_upload_replay("lap-up", None, cx));
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.notice_text(), Some("Checking your account. Try again."));
+            assert!(app.community.upload.is_none());
+            assert_eq!(app.community_session.account_id(), None);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(app.community.upload.is_none());
+            assert_eq!(app.community.identity_error.as_deref(), Some("offline"));
+            assert!(!app.library[0].published_here);
+        });
+        assert!(
+            !api.calls()
+                .iter()
+                .any(|call| call.starts_with("begin_clip"))
+        );
+        api.set_me_fail(None);
+        entity.update(cx, |app, cx| app.retry_identity(cx));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.community_session.account_id().as_deref(),
+                Some("account-1")
+            );
+            assert!(app.library[0].published_here);
+        });
+        entity.update(cx, |app, cx| app.start_upload_replay("lap-up", None, cx));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(
+                app.community
+                    .upload
+                    .as_ref()
+                    .is_some_and(|job| job.uploaded)
+            );
+        });
+        assert!(
+            api.calls()
+                .iter()
+                .any(|call| call.starts_with("begin_clip"))
+        );
+    });
+}
+
+#[test]
+fn yours_status_uses_server_row_replay_flag_for_missing_local_copy() {
+    let paths = temp_paths("yours-status");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let mut without_clip = board_lap("lap-2", "Monza", 96_000);
+    without_clip.has_clip = false;
+    api.set_own_pages([Ok(BoardPage {
+        laps: vec![board_lap("lap-1", "Suzuka Circuit", 95_842), without_clip],
+        next: None,
+    })]);
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api, analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.update(cx, |app, cx| {
+            app.select_community_tab(CommunityTab::Yours, cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let rows = &app.community.yours_rows;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(
+                app.yours_row_status(&rows[0], None),
+                "Replay available on the community."
+            );
+            assert_eq!(
+                app.yours_row_status(&rows[1], None),
+                "Published without a replay."
+            );
+        });
+    });
 }

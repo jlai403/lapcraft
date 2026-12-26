@@ -8663,7 +8663,7 @@ fn delete_confirmation_text_for(
 ) -> String {
     if published_here {
         format!(
-            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. The published copy stays on the community server; unpublish it first to remove it there. It stays in the community until you unpublish it."
+            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. It stays in the community until you unpublish it."
         )
     } else if published_elsewhere {
         format!(

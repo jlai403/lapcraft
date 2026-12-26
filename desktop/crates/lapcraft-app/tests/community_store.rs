@@ -1046,3 +1046,34 @@ impl<T> SingleOne<T> for Vec<T> {
         self.remove(0)
     }
 }
+
+#[test]
+fn remember_marks_failed_account_id_delete_and_invalidates_stale_key() {
+    let backend = Arc::new(FlakySecretStore::new());
+    let session = CommunitySession::new(backend.clone());
+    assert!(session.remember("old_token").remembered);
+    session.save_account_id("account-old");
+    assert_eq!(
+        backend.get(ACCOUNT_ID_KEY).unwrap().as_deref(),
+        Some("account-old")
+    );
+
+    backend.set_fail_delete(true);
+    let status = session.remember("new_token");
+    assert!(status.signed_in);
+    assert!(!status.remembered);
+    assert!(status.persistence_failed);
+    assert_eq!(status.notice(), Some(SESSION_NOT_REMEMBERED_NOTICE));
+    assert_eq!(session.token().as_deref(), Some("new_token"));
+    assert_eq!(session.account_id(), None);
+    let stored = backend.get(ACCOUNT_ID_KEY).unwrap();
+    assert!(stored.as_deref().is_none_or(str::is_empty));
+    let reopened = CommunitySession::new(backend.clone());
+    assert_eq!(reopened.account_id(), None);
+
+    backend.set_fail_delete(false);
+    let retried = session.retry_persistence();
+    assert!(retried.remembered);
+    assert!(!retried.persistence_failed);
+    assert_eq!(backend.get(ACCOUNT_ID_KEY).unwrap(), None);
+}

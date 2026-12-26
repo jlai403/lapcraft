@@ -1474,6 +1474,19 @@ impl AppState {
             cx.notify();
             return;
         }
+        if self.current_account_id().is_none() {
+            self.ensure_account_identity(cx);
+            let (message, kind) = match self.community.identity_error.clone() {
+                Some(error) => (error, NoticeKind::Error),
+                None => (
+                    "Checking your account. Try again.".to_owned(),
+                    NoticeKind::Info,
+                ),
+            };
+            self.set_notice(message, kind);
+            cx.notify();
+            return;
+        }
         let Some(summary) = self
             .library
             .iter()
@@ -3541,6 +3554,40 @@ impl AppState {
             .child(body)
     }
 
+    pub(crate) fn yours_row_status(&self, row: &BoardLap, local: Option<&LapSummary>) -> String {
+        let restoring = self.community.restore_running.as_deref() == Some(row.id.as_str());
+        if let Some(local) = local {
+            let upload = self
+                .community
+                .upload
+                .as_ref()
+                .filter(|job| job.lap_id == local.lap_id);
+            if let Some(job) = upload {
+                if let Some(error) = job.error.as_ref().filter(|_| !job.running) {
+                    format!("Published without a replay. {error}")
+                } else if job.running {
+                    "Uploading replay.".to_owned()
+                } else if job.uploaded {
+                    "Published with its replay.".to_owned()
+                } else {
+                    "Published.".to_owned()
+                }
+            } else if self.community.without_clip.contains(&local.lap_id) {
+                "Published without a replay.".to_owned()
+            } else if local.has_replay {
+                "Replay not uploaded yet.".to_owned()
+            } else {
+                "Published without a replay.".to_owned()
+            }
+        } else if restoring {
+            "Downloading lap…".to_owned()
+        } else if row.has_clip {
+            "Replay available on the community.".to_owned()
+        } else {
+            "Published without a replay.".to_owned()
+        }
+    }
+
     fn render_community_yours(&self, selected: usize, cx: &mut Context<Self>) -> Div {
         let error_block = self
             .community
@@ -3708,29 +3755,7 @@ impl AppState {
                     })),
                 );
             }
-            let status = if let Some(local) = local.as_ref() {
-                if let Some(job) = upload {
-                    if let Some(error) = job.error.as_ref().filter(|_| !job.running) {
-                        format!("Published without a replay. {error}")
-                    } else if job.running {
-                        "Uploading replay.".to_owned()
-                    } else if job.uploaded {
-                        "Published with its replay.".to_owned()
-                    } else {
-                        "Published.".to_owned()
-                    }
-                } else if self.community.without_clip.contains(&local.lap_id) {
-                    "Published without a replay.".to_owned()
-                } else if local.has_replay {
-                    "Replay not uploaded yet.".to_owned()
-                } else {
-                    "Published without a replay.".to_owned()
-                }
-            } else if restoring {
-                "Downloading lap…".to_owned()
-            } else {
-                "Published on the community. Download to restore it on this device.".to_owned()
-            };
+            let status = self.yours_row_status(row, local.as_ref());
             let track = if row.track_label.trim().is_empty() {
                 "Unknown track".to_owned()
             } else {

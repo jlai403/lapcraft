@@ -194,13 +194,23 @@ impl LapStore {
         telemetry: &[u8],
     ) -> Result<bool, LapError> {
         let dir = self.lap_dir(id)?;
+        if self.is_published_id_retired(id) {
+            return Err(LapError::PublishedIdRetired);
+        }
         if self.has_lap(id) {
             return Ok(false);
         }
         let mut stored = record.clone();
         stored.schema_version = 4;
         stored.origin = LapOrigin::Captured;
+        if let Some(published) = &stored.published
+            && self.is_published_id_retired(&published.id)
+        {
+            return Err(LapError::PublishedIdRetired);
+        }
         validate_record(&stored).map_err(LapError::InvalidRecord)?;
+        lapcraft_formats::validate_telemetry_header(telemetry)
+            .map_err(|error| LapError::InvalidTelemetry(error.to_string()))?;
         self.write_lap_files(&dir, &stored, telemetry)?;
         Ok(true)
     }
@@ -621,10 +631,6 @@ impl LapStore {
                 .then_with(|| left.lap_id.cmp(&right.lap_id))
         });
         summaries
-    }
-
-    pub fn summaries_for(&self, account_id: Option<&str>) -> Vec<LapSummary> {
-        self.summaries(account_id)
     }
 
     pub fn summary(&self, id: &str) -> Option<LapSummary> {

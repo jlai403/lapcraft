@@ -1018,3 +1018,23 @@ fn own_laps_maps_unauthorized_and_suspension() {
         CommunityError::AccountSuspended
     );
 }
+
+#[test]
+fn own_laps_limit_is_range_checked_before_the_request() {
+    let transport = FakeTransport::new();
+    let api = api_with(&transport);
+    for limit in [0, 51, u32::MAX] {
+        let error = api.own_laps_with_limit(None, Some(limit)).unwrap_err();
+        assert_eq!(
+            error,
+            CommunityError::Validation {
+                fields: vec![lapcraft_community::FieldIssue {
+                    field: "limit".to_owned(),
+                    code: "invalid".to_owned(),
+                }],
+                reason: None,
+            }
+        );
+    }
+    assert!(transport.requests().is_empty());
+}

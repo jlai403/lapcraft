@@ -1298,3 +1298,43 @@ fn v3_record_loads_and_upgrades_to_v4_on_write() {
     assert_eq!(raw["schemaVersion"], 4);
     assert_eq!(raw["published"]["accountId"], "acct-a");
 }
+
+#[test]
+fn write_restored_rejects_invalid_telemetry_and_retired_published_ids() {
+    let root = temp_root("write-restored-validation");
+    let store = LapStore::new(&root);
+    let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
+    let mut record = fetched_record("server-1");
+    record.origin = lapcraft_formats::LapOrigin::Fetched;
+    record.published = Some(lapcraft_formats::PublishedRef {
+        id: "server-1".to_owned(),
+        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        account_id: Some("acct-a".to_owned()),
+    });
+
+    let invalid = store
+        .write_restored("lap-bad-telemetry", &record, b"not-telemetry")
+        .unwrap_err();
+    assert!(matches!(invalid, LapError::InvalidTelemetry(_)));
+    assert!(!store.has_lap("lap-bad-telemetry"));
+
+    store.retire_published_id("server-retired").unwrap();
+    let mut retired_ref = record.clone();
+    retired_ref.published = Some(lapcraft_formats::PublishedRef {
+        id: "server-retired".to_owned(),
+        published_at: None,
+        account_id: Some("acct-a".to_owned()),
+    });
+    let retired = store
+        .write_restored("lap-retired-ref", &retired_ref, &telemetry)
+        .unwrap_err();
+    assert!(matches!(retired, LapError::PublishedIdRetired));
+    assert!(!store.has_lap("lap-retired-ref"));
+
+    store.retire_published_id("lap-retired-id").unwrap();
+    let retired = store
+        .write_restored("lap-retired-id", &record, &telemetry)
+        .unwrap_err();
+    assert!(matches!(retired, LapError::PublishedIdRetired));
+    assert!(!store.has_lap("lap-retired-id"));
+}

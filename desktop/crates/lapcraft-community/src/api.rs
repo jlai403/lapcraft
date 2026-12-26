@@ -11,8 +11,8 @@ use crate::auth::{OTP_PATH, SIGN_IN_PATH, SIGN_OUT_PATH, extract_auth_token};
 use crate::download::{ClipDownload, ClipSink};
 use crate::dto::{
     AccountBody, AccountProfile, BoardPage, BoardResponse, BoardSort, ClipCompleteBody, ClipPart,
-    ClipPartBody, ClipReceiptBody, ClipStartBody, ClipTicket, ClipTicketBody, LapBody, LapMetadata,
-    OtpBody, PsnBody, SettingsBody, SettingsResponse, SignInBody, draft_body,
+    ClipPartBody, ClipReceiptBody, ClipStartBody, ClipTicket, ClipTicketBody, FieldIssue, LapBody,
+    LapMetadata, OtpBody, PsnBody, SettingsBody, SettingsResponse, SignInBody, draft_body,
 };
 use crate::error::CommunityError;
 use crate::fetch::{FetchedLap, fetch_lap};
@@ -507,6 +507,17 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
         cursor: Option<&str>,
         limit: Option<u32>,
     ) -> Result<BoardPage, CommunityError> {
+        if let Some(limit) = limit
+            && !(1..=50).contains(&limit)
+        {
+            return Err(CommunityError::Validation {
+                fields: vec![FieldIssue {
+                    field: "limit".to_owned(),
+                    code: "invalid".to_owned(),
+                }],
+                reason: None,
+            });
+        }
         let path = self.own_laps_path(cursor, limit);
         let response = self.send_empty(HttpMethod::Get, &path, JSON)?;
         self.ensure_ok(&response)?;
