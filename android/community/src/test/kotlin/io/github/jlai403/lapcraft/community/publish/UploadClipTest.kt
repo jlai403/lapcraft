@@ -91,8 +91,9 @@ class UploadClipTest {
         override suspend fun downloadClip(serverId: String, target: File) = CommunityOutcome.Failed("not used")
         override suspend fun requestCode(email: String) = CommunityOutcome.Ok(Unit)
         override suspend fun signIn(email: String, code: String) = CommunityOutcome.Ok("token")
-        override suspend fun me() = CommunityOutcome.Ok(AccountProfile("driver@example.com", null))
-        override suspend fun setPsn(psn: String?) = CommunityOutcome.Ok(AccountProfile("driver@example.com", psn))
+        override suspend fun me() = CommunityOutcome.Ok(AccountProfile("account-1", "driver@example.com", null))
+        override suspend fun setPsn(psn: String?) =
+            CommunityOutcome.Ok(AccountProfile("account-1", "driver@example.com", psn))
         override suspend fun settings(): CommunityOutcome<Map<String, String>> = CommunityOutcome.Ok(emptyMap())
         override suspend fun putSettings(values: Map<String, String>) = CommunityOutcome.Ok(values)
         override suspend fun browse(
@@ -103,6 +104,7 @@ class UploadClipTest {
             sort: BoardSort,
             cursor: String?,
         ): CommunityOutcome<BoardPage> = CommunityOutcome.Ok(BoardPage(emptyList(), null))
+        override suspend fun ownLaps(cursor: String?) = CommunityOutcome.Ok(BoardPage(emptyList(), null))
         override suspend fun createDraft(record: LapRecord, serverId: String) = CommunityOutcome.Ok(Unit)
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) =
             CommunityOutcome.Ok(Unit)

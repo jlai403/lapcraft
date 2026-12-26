@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -71,8 +72,14 @@ import io.github.jlai403.lapcraft.app.profile.countryFlagEmoji
 import io.github.jlai403.lapcraft.app.share.Sharing
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
+import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
-import io.github.jlai403.lapcraft.app.community.PublishFlow
+import io.github.jlai403.lapcraft.app.account.resolveAccountId
+import io.github.jlai403.lapcraft.app.publish.PublishKind
+import io.github.jlai403.lapcraft.app.publish.PublishOrigin
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
+import io.github.jlai403.lapcraft.app.publish.PublishStatus
+import io.github.jlai403.lapcraft.app.publish.statusLabel
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
@@ -118,6 +125,10 @@ fun LapPlayerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { lapStore(context) }
+    val tokens = remember { AccountTokenStore(context) }
+    val communityApi = remember {
+        HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
+    }
     val settings = remember { SettingsStore(context) }
     val profileStore = remember { DriverProfileStore(context) }
     val namer = remember { TrackNamer(store, TrackCatalog(context)) }
@@ -133,12 +144,27 @@ fun LapPlayerScreen(
     }
 
     var sessionReload by remember { mutableIntStateOf(0) }
+    var accountId by remember { mutableStateOf(tokens.accountId()) }
+    var message by remember { mutableStateOf<String?>(null) }
     var cachedEvents by remember { mutableStateOf(EventCache(context).events()) }
     LaunchedEffect(Unit) {
         val cache = EventCache(context)
         if (cache.isPolyphonyStale() || cache.isGridstatsStale()) {
             runCatching { EventRefresh.refresh(context) }
             cachedEvents = EventCache(context).events()
+        }
+    }
+    LaunchedEffect(lapId) {
+        when (val identity = resolveAccountId(communityApi, tokens)) {
+            is AccountIdentity.Resolved -> {
+                accountId = identity.accountId
+                message = null
+            }
+            AccountIdentity.SignedOut -> {
+                accountId = null
+                message = null
+            }
+            is AccountIdentity.Unavailable -> message = identity.message
         }
     }
     val session by produceState<LapRecord?>(null, lapId, sessionReload) {
@@ -150,14 +176,14 @@ fun LapPlayerScreen(
             runCatching { store.readSamples(lapId) }.getOrDefault(emptyList())
         }
     }
-    val summary by produceState<LapSummary?>(null, lapId, sessionReload) {
+    val summary by produceState<LapSummary?>(null, lapId, accountId, sessionReload) {
         value = withContext(Dispatchers.IO) {
-            store.summaries().firstOrNull { it.lapId == lapId }
+            store.summaries(accountId).firstOrNull { it.lapId == lapId }
         }
     }
-    val ghost by produceState<LoadedLap?>(null, lapId, sessionReload) {
+    val ghost by produceState<LoadedLap?>(null, lapId, accountId, sessionReload) {
         value = withContext(Dispatchers.IO) {
-            val laps = store.summaries()
+            val laps = store.summaries(accountId)
             val current = laps.firstOrNull { it.lapId == lapId } ?: return@withContext null
             val best = laps
                 .filter {
@@ -175,10 +201,11 @@ fun LapPlayerScreen(
     val compareCandidates by produceState<List<LapSummary>>(
         emptyList(),
         lapId,
+        accountId,
         sessionReload,
     ) {
         value = withContext(Dispatchers.IO) {
-            val laps = store.summaries()
+            val laps = store.summaries(accountId)
             val current = laps.firstOrNull { it.lapId == lapId } ?: return@withContext emptyList()
             laps.compareCandidates(current).sortedBy { it.lapTimeMs }
         }
@@ -208,8 +235,10 @@ fun LapPlayerScreen(
     var frameDurationUs by remember { mutableLongStateOf(if (hasClip) 33_000L else 16_667L) }
     var frameTimeline by remember { mutableStateOf<FrameTimeline?>(null) }
     var scrubBaseUs by remember { mutableLongStateOf(0L) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var publishing by remember { mutableStateOf<String?>(null) }
+    val publishJobs by PublishRuntime.jobs.collectAsStateWithLifecycle()
+    val publishJob = publishJobs.lastOrNull { it.lapId == lapId.value && it.kind == PublishKind.Lap }
+    val activePublish = publishJob?.active == true
+    val publishing = publishJob?.takeIf { it.active || it.status == PublishStatus.Succeeded }?.statusLabel()
     var playing by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(settings.defaultPlaybackSpeed) }
     var scrubTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -290,26 +319,31 @@ fun LapPlayerScreen(
     }
 
     fun publish() {
-        val tokens = AccountTokenStore(context)
-        if (tokens.token() == null) {
-            message = "Sign in from Settings to publish."
-            return
-        }
+        message = null
         scope.launch {
-            publishing = "Publishing…"
-            message = null
-            val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
-            val profiles = io.github.jlai403.lapcraft.app.profile.DriverProfileStore(context)
-            val outcome = PublishFlow(store, api) { psn ->
-                psn?.let { profiles.profile(it)?.countryCode }
-            }.publish(lapId) { publishing = it }
-            if (outcome.published) {
-                publishing = outcome.message
-            } else {
-                publishing = null
-                message = outcome.message
+            val identity = resolveAccountId(communityApi, tokens)
+            val resolved = (identity as? AccountIdentity.Resolved)?.accountId
+            if (resolved == null) {
+                message = when (identity) {
+                    AccountIdentity.SignedOut -> "Sign in from Settings to publish."
+                    is AccountIdentity.Unavailable -> identity.message
+                    is AccountIdentity.Resolved -> "Sign in from Settings to publish."
+                }
+                return@launch
             }
-            sessionReload++
+            accountId = resolved
+            PublishRuntime.enqueue(context, lapId.value, PublishOrigin.Manual, PublishKind.Lap)
+        }
+    }
+
+    LaunchedEffect(publishJob?.id, publishJob?.status) {
+        when (publishJob?.status) {
+            PublishStatus.Succeeded -> {
+                message = null
+                sessionReload++
+            }
+            PublishStatus.Failed, PublishStatus.Canceled -> message = publishJob.statusLabel()
+            else -> Unit
         }
     }
 
@@ -534,7 +568,7 @@ fun LapPlayerScreen(
                         if (publishable) {
                             DropdownMenuItem(
                                 text = { Text("Publish to community") },
-                                enabled = publishing == null,
+                                enabled = !activePublish,
                                 onClick = {
                                     menuOpen = false
                                     publish()
@@ -658,7 +692,7 @@ fun LapPlayerScreen(
                 Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
 
-            if (!hasClip && summary?.origin == LapOrigin.Fetched) {
+            if (!hasClip && (summary?.origin == LapOrigin.Fetched || summary?.publishedHere == true)) {
                 SectionCard(title = "Replay") {
                     var downloading by remember { mutableStateOf(false) }
                     var downloadMessage by remember { mutableStateOf<String?>(null) }
@@ -676,10 +710,21 @@ fun LapPlayerScreen(
                             downloading = true
                             downloadMessage = null
                             scope.launch {
-                                val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) {
-                                    AccountTokenStore(context).token()
+                                val resolvedAccountId = accountId ?: when (
+                                    val identity = resolveAccountId(communityApi, tokens)
+                                ) {
+                                    is AccountIdentity.Resolved -> {
+                                        accountId = identity.accountId
+                                        identity.accountId
+                                    }
+                                    AccountIdentity.SignedOut -> null
+                                    is AccountIdentity.Unavailable -> {
+                                        downloadMessage = identity.message
+                                        downloading = false
+                                        return@launch
+                                    }
                                 }
-                                when (val result = FetchClip(store, api).fetch(lapId)) {
+                                when (val result = FetchClip(store, communityApi).fetch(lapId, resolvedAccountId)) {
                                     is CommunityOutcome.Ok -> {
                                         sessionReload++
                                         downloadMessage = "Replay downloaded."

@@ -51,7 +51,7 @@ Sending a lap to the community so other accounts can see it and compare against 
 _Avoid_: upload, share, sync
 
 **Published lap**:
-A lap stored on the community server and shown in the Community feed. It is listed as soon as it is published, and unpublishing deletes it from the server.
+A lap stored on the community server and owned by the account that published it. Only that account sees its Published state and Yours entry, and only it can upload the replay or unpublish it. It is listed as soon as it is published, and unpublishing deletes it from the server; deleting the local copy leaves the server lap published.
 _Avoid_: cloud lap, shared lap, unlisted lap
 
 **Unpublish**:
@@ -67,7 +67,7 @@ The set of published laps belonging to signed-in accounts. Only accounts can see
 _Avoid_: cloud, backend, network
 
 **Library**:
-The laps on this device, whether captured here or fetched.
+The laps on this device, whether captured here or fetched. The library is device-local and unchanged by account sign-in, sign-out or account switches.
 _Avoid_: my laps, local set
 
 **Admin**:

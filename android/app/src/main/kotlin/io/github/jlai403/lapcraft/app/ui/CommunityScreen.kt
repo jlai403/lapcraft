@@ -36,9 +36,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.account.resolveAccountId
 import io.github.jlai403.lapcraft.app.catalog.lapStore
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
+import io.github.jlai403.lapcraft.app.publish.PublishJob
+import io.github.jlai403.lapcraft.app.publish.PublishKind
+import io.github.jlai403.lapcraft.app.publish.PublishOrigin
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
+import io.github.jlai403.lapcraft.app.publish.PublishStatus
+import io.github.jlai403.lapcraft.app.publish.statusLabel
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.community.api.BoardLap
 import io.github.jlai403.lapcraft.community.api.BoardSort
@@ -47,13 +56,13 @@ import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.community.api.displayMessage
 import io.github.jlai403.lapcraft.community.fetch.FetchLap
-import io.github.jlai403.lapcraft.community.publish.UploadClip
+import io.github.jlai403.lapcraft.community.own.ReconcilePublishedRefs
+import io.github.jlai403.lapcraft.community.own.RestoreOwnLap
 import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapSummary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 
 @Composable
 fun CommunityScreen(
@@ -69,8 +78,8 @@ fun CommunityScreen(
     val scope = rememberCoroutineScope()
 
     var token by remember { mutableStateOf(tokens.token()) }
-    val defaultApi = remember(token) {
-        HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { token }
+    val defaultApi = remember {
+        HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
     }
     val api = accountApi ?: defaultApi
     val authenticated = signedIn ?: (token != null)
@@ -86,14 +95,34 @@ fun CommunityScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
+    var identityError by remember { mutableStateOf<String?>(null) }
     var fetching by remember { mutableStateOf<String?>(null) }
-    var published by remember { mutableStateOf<List<LapSummary>>(emptyList()) }
-    var uploadingId by remember { mutableStateOf<String?>(null) }
+    var ownLaps by remember { mutableStateOf<List<BoardLap>>(emptyList()) }
+    var localLaps by remember { mutableStateOf<List<LapSummary>>(emptyList()) }
+    var accountId by remember { mutableStateOf<String?>(null) }
+    var uploadJobId by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
+    val publishJobs by PublishRuntime.jobs.collectAsStateWithLifecycle()
+    val uploadingJobs = publishJobs
+        .filter { it.kind == PublishKind.Replay && it.active }
+        .associateBy { it.lapId }
+    val uploadJob = publishJobs.firstOrNull { it.id == uploadJobId }
+
+    LaunchedEffect(uploadJob?.status) {
+        val job = uploadJob ?: return@LaunchedEffect
+        if (job.active) return@LaunchedEffect
+        status = job.statusLabel()
+        if (job.status == PublishStatus.Succeeded) reloadKey++
+    }
 
     val local = remember(laps) {
         laps.filter { store.hasLap(LapId(it.id)) }.map { it.id }.toSet()
     }
+    val localByPublishedId = localLaps.mapNotNull { lap ->
+        val ref = lap.published ?: return@mapNotNull null
+        if (!lap.publishedHere) return@mapNotNull null
+        ref.id to lap
+    }.toMap()
 
     suspend fun load(reset: Boolean) {
         if (reset) {
@@ -128,8 +157,57 @@ fun CommunityScreen(
         load(reset = true)
     }
 
-    LaunchedEffect(authenticated, segment, reloadKey) {
-        if (authenticated) published = store.summaries().filter { it.published != null }
+    LaunchedEffect(authenticated) {
+        if (!authenticated) {
+            token = null
+            accountId = null
+            identityError = null
+            ownLaps = emptyList()
+            localLaps = emptyList()
+        }
+    }
+
+    LaunchedEffect(authenticated, segment, accountId, reloadKey) {
+        if (!authenticated || segment != 1) return@LaunchedEffect
+        val id = accountId
+        if (id == null) {
+            when (val identity = resolveAccountId(api, tokens)) {
+                is AccountIdentity.Resolved -> {
+                    accountId = identity.accountId
+                    token = tokens.token()
+                    identityError = null
+                }
+                AccountIdentity.SignedOut -> {
+                    token = tokens.token()
+                    identityError = null
+                }
+                is AccountIdentity.Unavailable -> {
+                    token = tokens.token()
+                    identityError = identity.message
+                }
+            }
+            return@LaunchedEffect
+        }
+        localLaps = store.summaries(id)
+        val all = mutableListOf<BoardLap>()
+        var cursor: String? = null
+        while (true) {
+            when (val result = api.ownLaps(cursor)) {
+                is CommunityOutcome.Ok -> {
+                    all += result.value.laps
+                    val next = result.value.next
+                    if (next == null) break
+                    cursor = next
+                }
+                else -> {
+                    status = result.displayMessage.ifBlank { "The community did not answer." }
+                    return@LaunchedEffect
+                }
+            }
+        }
+        ReconcilePublishedRefs(store).reconcile(id, all)
+        localLaps = store.summaries(id)
+        ownLaps = all
     }
 
     fun open(lap: BoardLap) {
@@ -151,32 +229,44 @@ fun CommunityScreen(
         }
     }
 
-    fun unpublish(lap: LapSummary) {
-        val publishedRef = lap.published ?: return
+    fun unpublish(row: BoardLap, local: LapSummary?) {
+        if (local != null) {
+            PublishRuntime.cancelForLap(context, local.lapId.value)
+            PublishRuntime.forgetServerId(context, local.lapId.value)
+        }
         scope.launch {
-            when (val result = api.unpublish(publishedRef.id)) {
+            when (val result = api.unpublish(row.id)) {
                 is CommunityOutcome.Ok -> {
-                    store.markPublished(lap.lapId, null)
+                    local?.let { store.markPublished(it.lapId, null) }
                     reloadKey++
-                    status = "Unpublished. The lap stays on this device."
+                    status = if (local == null) {
+                        "Unpublished."
+                    } else {
+                        "Unpublished. The lap stays on this device."
+                    }
                 }
-                else -> status = result.displayMessage
+                else -> status = result.displayMessage.ifBlank { "The community did not answer." }
+            }
+        }
+    }
+
+    fun download(row: BoardLap) {
+        val id = accountId ?: return
+        scope.launch {
+            when (val result = RestoreOwnLap(store, api).restore(row.id, id)) {
+                is CommunityOutcome.Ok -> {
+                    onOpenLap(result.value)
+                    reloadKey++
+                }
+                else -> status = result.displayMessage.ifBlank { "The community did not answer." }
             }
         }
     }
 
     fun uploadReplay(lap: LapSummary) {
-        val publishedRef = lap.published ?: return
-        val replay = File(store.lapDir(lap.lapId), "replay.mp4")
-        uploadingId = publishedRef.id
-        status = "Uploading replay…"
-        scope.launch {
-            when (val result = UploadClip(api).upload(publishedRef.id, replay)) {
-                is CommunityOutcome.Ok -> status = "Replay uploaded."
-                else -> status = result.displayMessage
-            }
-            uploadingId = null
-        }
+        if (lap.published == null) return
+        status = null
+        uploadJobId = PublishRuntime.enqueue(context, lap.lapId.value, PublishOrigin.Manual, PublishKind.Replay).id
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -193,6 +283,26 @@ fun CommunityScreen(
             onSelect = { segment = it },
             modifier = Modifier.padding(top = 8.dp),
         )
+
+        identityError?.let {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                GhostPill(
+                    text = "Retry",
+                    onClick = { reloadKey++ },
+                    modifier = Modifier.testTag("yours-retry"),
+                )
+            }
+        }
 
         status?.let {
             Text(
@@ -224,11 +334,13 @@ fun CommunityScreen(
             )
         } else {
             YoursContent(
-                laps = published,
+                rows = ownLaps,
+                localFor = { localByPublishedId[it] },
                 profiles = profiles,
-                uploadingId = uploadingId,
+                uploadingJobs = uploadingJobs,
                 onUploadReplay = ::uploadReplay,
                 onUnpublish = ::unpublish,
+                onDownload = ::download,
             )
         }
     }
@@ -466,13 +578,15 @@ private fun CommunityRow(
 
 @Composable
 private fun YoursContent(
-    laps: List<LapSummary>,
+    rows: List<BoardLap>,
+    localFor: (String) -> LapSummary?,
     profiles: DriverProfileStore,
-    uploadingId: String?,
+    uploadingJobs: Map<String, PublishJob>,
     onUploadReplay: (LapSummary) -> Unit,
-    onUnpublish: (LapSummary) -> Unit,
+    onUnpublish: (BoardLap, LapSummary?) -> Unit,
+    onDownload: (BoardLap) -> Unit,
 ) {
-    if (laps.isEmpty()) {
+    if (rows.isEmpty()) {
         Text(
             "No published laps yet. Publish one from its edit sheet or the lap row menu.",
             style = MaterialTheme.typography.bodyMedium,
@@ -483,38 +597,48 @@ private fun YoursContent(
     }
 
     LazyColumn(modifier = Modifier.fillMaxSize().padding(top = 4.dp)) {
-        items(laps, key = { it.lapId.value }) { lap ->
+        items(rows, key = { it.id }) { row ->
+            val local = localFor(row.id)
             Column {
-                val profile = lap.driverPsnId?.let { profiles.profile(it) }
+                val profile = row.driverPsnId?.let { profiles.profile(it) }
                 LapRowContent(
-                    driverName = profile?.nickname ?: lap.driverPsnId ?: "Driver not set",
-                    driverCountry = profile?.countryCode ?: lap.driverCountry,
-                    trackLabel = lap.trackLabel,
-                    carName = lap.carName,
-                    timeText = lapTimeLabel(lap.lapTimeMs),
-                    dateLabel = shortDateLabel(lap.published?.publishedAt ?: lap.createdAt),
+                    driverName = profile?.nickname ?: row.driverPsnId ?: "Driver not set",
+                    driverCountry = profile?.countryCode ?: row.driverCountry,
+                    trackLabel = row.trackLabel,
+                    eventLabel = row.event?.label,
+                    carName = row.carName,
+                    timeText = lapTimeLabel(row.lapTimeMs),
+                    dateLabel = shortDateLabel(row.publishedAt ?: row.capturedAt),
                     published = true,
-                    hasReplay = lap.hasReplay,
-                    replayPending = lap.replayPending,
+                    hasReplay = local?.hasReplay == true,
+                    replayPending = local?.replayPending == true,
                     modifier = Modifier.padding(top = 12.dp),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    if (lap.hasReplay) {
+                    if (local == null) {
                         TextButton(
-                            enabled = uploadingId == null,
-                            onClick = { onUploadReplay(lap) },
-                            modifier = Modifier.testTag("yours-upload-${lap.lapId.value}"),
-                        ) {
-                            Text(if (uploadingId == lap.published?.id) "Uploading…" else "Upload replay")
+                            onClick = { onDownload(row) },
+                            modifier = Modifier.testTag("yours-download-${row.id}"),
+                        ) { Text("Download") }
+                    } else {
+                        if (local.hasReplay) {
+                            val upload = uploadingJobs[local.lapId.value]
+                            TextButton(
+                                enabled = uploadingJobs.isEmpty(),
+                                onClick = { onUploadReplay(local) },
+                                modifier = Modifier.testTag("yours-upload-${local.lapId.value}"),
+                            ) {
+                                Text(upload?.statusLabel() ?: "Upload replay")
+                            }
                         }
+                        TextButton(
+                            onClick = { onUnpublish(row, local) },
+                            modifier = Modifier.testTag("yours-unpublish-${local.lapId.value}"),
+                        ) { Text("Unpublish") }
                     }
-                    TextButton(
-                        onClick = { onUnpublish(lap) },
-                        modifier = Modifier.testTag("yours-unpublish-${lap.lapId.value}"),
-                    ) { Text("Unpublish") }
                 }
             }
             HorizontalDivider(color = Hairline)

@@ -55,13 +55,21 @@ open class LapStore(
         if (hasLap(id)) return false
         val dir = lapDir(id).apply { mkdirs() }
         AtomicFiles.writeBytes(File(dir, "lap.gt7lap"), telemetry)
-        save(id, record.copy(schemaVersion = 3, origin = LapOrigin.Fetched))
+        save(id, record.copy(schemaVersion = 4, origin = LapOrigin.Fetched))
+        return true
+    }
+
+    fun writeRestored(id: LapId, record: LapRecord, telemetry: ByteArray): Boolean {
+        if (hasLap(id)) return false
+        val dir = lapDir(id).apply { mkdirs() }
+        AtomicFiles.writeBytes(File(dir, "lap.gt7lap"), telemetry)
+        save(id, record.copy(schemaVersion = 4, origin = LapOrigin.Captured))
         return true
     }
 
     fun markPublished(id: LapId, ref: PublishedRef?): LapRecord? {
         val record = load(id) ?: return null
-        val updated = record.copy(schemaVersion = 3, published = ref)
+        val updated = record.copy(schemaVersion = 4, published = ref)
         save(id, updated)
         return updated
     }
@@ -161,7 +169,7 @@ open class LapStore(
         return hadClip
     }
 
-    fun summaries(): List<LapSummary> {
+    fun summaries(accountId: String? = null): List<LapSummary> {
         LayoutMigration.migrate(rootDir, carName)
         return list().mapNotNull { id ->
             val record = load(id) ?: return@mapNotNull null
@@ -169,6 +177,11 @@ open class LapStore(
             val replayFile = File(dir, "replay.mp4").takeIf { it.isFile }
             val telemetryFile = File(dir, "lap.gt7lap").takeIf { it.isFile }
             val pendingFile = File(dir, "source.mp4").takeIf { it.isFile }
+            val publishedHere = record.origin == LapOrigin.Captured && record.published?.isActiveFor(accountId) == true
+            val publishedElsewhere = record.origin == LapOrigin.Captured &&
+                record.published != null &&
+                accountId != null &&
+                !publishedHere
             LapSummary(
                 lapId = id,
                 lapTimeMs = record.lapTimeMs,
@@ -191,7 +204,9 @@ open class LapStore(
                 lapCount = record.lapCount,
                 origin = record.origin,
                 published = record.published,
-                actions = lapActions(record.origin, record.published),
+                actions = lapActions(record.origin, record.published, accountId),
+                publishedHere = publishedHere,
+                publishedElsewhere = publishedElsewhere,
             )
         }.sortedByDescending { parseInstant(it.createdAt) }
     }

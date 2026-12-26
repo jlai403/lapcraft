@@ -14,12 +14,24 @@ class LapActionsTest {
     fun `a fetched lap offers no publish and no edit`() {
         assertEquals(emptySet<LapAction>(), lapActions(LapOrigin.Fetched, null))
         assertEquals(emptySet<LapAction>(), lapActions(LapOrigin.Fetched, PublishedRef("lap-1")))
+        assertEquals(emptySet<LapAction>(), lapActions(LapOrigin.Fetched, PublishedRef("lap-1", accountId = "acct-a"), "acct-a"))
     }
 
     @Test
     fun `an own lap publishes until it is published`() {
         assertEquals(setOf(LapAction.Publish, LapAction.Edit), lapActions(LapOrigin.Captured, null))
-        assertEquals(setOf(LapAction.Unpublish, LapAction.Edit), lapActions(LapOrigin.Captured, PublishedRef("lap-1")))
+        assertEquals(setOf(LapAction.Unpublish, LapAction.Edit), lapActions(LapOrigin.Captured, PublishedRef("lap-1", accountId = "acct-a"), "acct-a"))
+        assertEquals(setOf(LapAction.Edit), lapActions(LapOrigin.Captured, PublishedRef("lap-1", accountId = "acct-a"), "acct-b"))
+        assertEquals(setOf(LapAction.Edit), lapActions(LapOrigin.Captured, PublishedRef("lap-1", accountId = "acct-a"), null))
+    }
+
+    @Test
+    fun `a published ref is active only for its account`() {
+        val ref = PublishedRef("lap-1", accountId = "acct-a")
+        assertTrue(ref.isActiveFor("acct-a"))
+        assertFalse(ref.isActiveFor("acct-b"))
+        assertFalse(ref.isActiveFor(null))
+        assertFalse(PublishedRef("lap-1").isActiveFor("acct-a"))
     }
 
     @Test

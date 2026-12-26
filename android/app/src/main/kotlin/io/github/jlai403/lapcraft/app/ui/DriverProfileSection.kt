@@ -42,9 +42,11 @@ internal fun AccountSection(
     signedIn: Boolean,
     accountStatus: String?,
     syncSettings: Boolean,
+    autoPublish: Boolean = false,
     reconcileKey: Long,
     onAccountClick: () -> Unit,
     onSyncSettingsChange: (Boolean) -> Unit,
+    onAutoPublishChange: (Boolean) -> Unit = {},
     lookupProfile: (suspend (String) -> DriverProfile)? = null,
     onPsnChanged: (String?) -> Unit = {},
 ) {
@@ -254,6 +256,13 @@ internal fun AccountSection(
                 checked = syncSettings,
                 modifier = Modifier.testTag("settings-sync"),
                 onCheckedChange = onSyncSettingsChange,
+            )
+            SettingToggleRow(
+                label = "Auto publish laps and replays",
+                supporting = "Publishes new laps you drove and uploads replays for published laps while signed in. Fetched laps stay local.",
+                checked = autoPublish,
+                modifier = Modifier.testTag("settings-auto-publish"),
+                onCheckedChange = onAutoPublishChange,
             )
         }
 

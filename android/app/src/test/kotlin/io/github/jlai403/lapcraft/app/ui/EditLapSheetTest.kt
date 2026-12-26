@@ -17,8 +17,10 @@ import io.github.jlai403.lapcraft.core.events.CachedEvent
 import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.events.EventTag
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
+import io.github.jlai403.lapcraft.core.session.LapAction
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapSummary
+import io.github.jlai403.lapcraft.core.session.PublishedRef
 import io.github.jlai403.lapcraft.core.track.TrackCandidate
 import java.time.Instant
 import org.junit.Assert.assertEquals
@@ -618,5 +620,59 @@ class EditLapSheetTest {
 
         compose.onNodeWithText("Auto-tagged").assertExists()
         assertTrue(compose.onAllNodesWithText(daily.label).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
+    fun `a lap published by another account shows its owner and no publish action`() {
+        compose.setContent {
+            LapCraftTheme {
+                EditLapSheet(
+                    lap = lap.copy(
+                        published = PublishedRef("lap-1", "2026-12-12T00:00:00Z", "acct-a"),
+                        actions = setOf(LapAction.Edit),
+                        publishedElsewhere = true,
+                    ),
+                    driver = null,
+                    owner = null,
+                    profiles = emptyList(),
+                    candidates = null,
+                    onDismiss = {},
+                    onSaveTrack = {},
+                    onAssignDriver = {},
+                    onAddReplay = {},
+                    onOpenPlayStation = {},
+                    onResumeSync = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Published by another account.", substring = true)
+            .performScrollTo()
+            .assertExists()
+        assertEquals(0, compose.onAllNodesWithTag("edit-publish").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `a local lap with no published ref still offers publish`() {
+        compose.setContent {
+            LapCraftTheme {
+                EditLapSheet(
+                    lap = lap.copy(actions = setOf(LapAction.Publish, LapAction.Edit)),
+                    driver = null,
+                    owner = null,
+                    profiles = emptyList(),
+                    candidates = null,
+                    onDismiss = {},
+                    onSaveTrack = {},
+                    onAssignDriver = {},
+                    onAddReplay = {},
+                    onOpenPlayStation = {},
+                    onResumeSync = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Only on this device.").performScrollTo().assertExists()
+        compose.onNodeWithTag("edit-publish").performScrollTo().assertExists()
     }
 }
