@@ -1,4 +1,5 @@
 pub mod analytics;
+pub mod build_channel;
 mod capture;
 mod capture_runtime;
 mod catalog;
@@ -13,10 +14,15 @@ mod reencode;
 mod replay;
 pub mod secrets;
 pub mod settings_sync;
+pub mod update;
 
 pub use analytics::{
     AnalyticsEvent, AnalyticsGate, AnalyticsSender, POSTHOG_DEFAULT_HOST, POSTHOG_SURFACE,
     PostHogConfig, PostHogSender, install_crash_reporter, sanitize_properties,
+};
+pub use build_channel::{
+    BuildChannel, BuildInfo, PREVIEW_API_BASE, PREVIEW_UPDATE_FEED_URL, STABLE_API_BASE,
+    STABLE_UPDATE_FEED_URL,
 };
 pub use capture::{
     CaptureConfig, CaptureEvent, CaptureHandle, PS5_ADDRESS_NOTICE, TelemetryUiState,
@@ -57,4 +63,7 @@ pub use secrets::{
 pub use settings_sync::{
     SYNC_DEBOUNCE_MS, SettingsSync, SyncReport, SyncState, apply_syncable_fields, sync_allowlist,
     sync_defaults, sync_excluded_keys, sync_snapshot,
+};
+pub use update::{
+    UpdateError, UpdateManifest, VerifiedUpdate, parse_update_manifest, verify_update_manifest,
 };

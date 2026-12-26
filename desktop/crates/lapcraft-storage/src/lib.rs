@@ -10,7 +10,7 @@ pub use archive::{
     import_archive,
 };
 pub use event_cache::{EventCacheFile, EventCacheStore, GRIDSTATS_TTL_MS, POLYPHONY_TTL_MS};
-pub use paths::{AppPaths, default_paths};
+pub use paths::{AppPaths, BuildChannel, default_paths};
 pub use profiles::{DriverProfileStore, ProfileBook};
 pub use settings::{LibraryGrouping, Settings};
 pub use store::{LapError, LapStore, LapSummary};

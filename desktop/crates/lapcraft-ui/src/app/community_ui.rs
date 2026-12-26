@@ -26,7 +26,6 @@ use super::{
 };
 use crate::theme;
 
-pub(crate) const COMMUNITY_BASE_URL: &str = "https://preview.api.lapcraft.jlai.ca";
 const COMMUNITY_LINK_BASE: &str = "https://lapcraft.jlai.ca/l/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

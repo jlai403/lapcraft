@@ -3298,12 +3298,15 @@ dependencies = [
 name = "lapcraft-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "lapcraft-community",
  "lapcraft-conformance",
  "lapcraft-domain",
  "lapcraft-formats",
  "lapcraft-media",
  "lapcraft-storage",
+ "ring",
+ "semver",
  "serde",
  "serde_json",
  "time",

@@ -9,8 +9,8 @@ use gpui::{
 use lapcraft_app::analytics::{AnalyticsSender, PostHogSender, install_crash_reporter};
 use lapcraft_app::secrets::SecretStore;
 use lapcraft_app::{
-    CaptureConfig, CaptureRuntime, Catalog, HttpTransport, PS5_ADDRESS_NOTICE, TelemetryUiState,
-    UreqTransport, capture_config_from_settings, ps5_configured,
+    BuildInfo, CaptureConfig, CaptureRuntime, Catalog, HttpTransport, PS5_ADDRESS_NOTICE,
+    TelemetryUiState, UreqTransport, capture_config_from_settings, ps5_configured,
 };
 use lapcraft_platform::{
     ActivationPolicy, ConnectionMenuState, InstanceBridge, InstanceCommand, MenuAction, MenuState,
@@ -20,7 +20,6 @@ use lapcraft_storage::{AppPaths, DriverProfileStore, Settings};
 
 use crate::app::{AppState, NoticeKind, QuitWarningKind};
 
-pub(crate) const INSTANCE_ID: &str = "io.github.jlai403.lapcraft.preview";
 pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Clone)]
@@ -101,8 +100,11 @@ impl AppServices {
 
     pub(crate) fn system(paths: AppPaths, secrets: Arc<dyn SecretStore>) -> Self {
         let transport: Arc<dyn HttpTransport> = Arc::new(UreqTransport::new());
-        let analytics: Arc<dyn AnalyticsSender> =
-            Arc::new(PostHogSender::from_build_env(transport, "preview"));
+        let build = BuildInfo::current();
+        let analytics: Arc<dyn AnalyticsSender> = Arc::new(PostHogSender::from_build_env(
+            transport,
+            build.channel.as_str(),
+        ));
         install_crash_reporter(analytics.clone());
         let mut services = Self::new(
             paths,
@@ -405,14 +407,15 @@ impl Shell {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        let build = BuildInfo::current();
         let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("LapCraft Preview".into()),
+                    title: Some(build.app_name.into()),
                     ..Default::default()
                 }),
-                app_id: Some(INSTANCE_ID.to_owned()),
+                app_id: Some(build.app_id.to_owned()),
                 ..Default::default()
             },
             move |window, cx| {

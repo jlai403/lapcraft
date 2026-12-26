@@ -17,8 +17,8 @@ use lapcraft_app::analytics::AnalyticsSender;
 use lapcraft_app::secrets::MemorySecretStore;
 use lapcraft_app::secrets::{CommunitySession, GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
-    AnalyticsGate, CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, FileRoute,
-    GridStatsClient, HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort,
+    AnalyticsGate, BuildInfo, CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog,
+    FileRoute, GridStatsClient, HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort,
     PS5_ADDRESS_NOTICE, PlaybackClock, PostHogSender, ProfileError, ReencodeEvent, ReencodeHandle,
     RefreshResult, ReplayHandle, SettingsSync, UreqCommunityTransport, UreqTransport, auto_tag_lap,
     capture_config_from_settings, classify_path, classify_urls, event_suggestions,
@@ -1534,13 +1534,16 @@ impl AppState {
         let community_api = community_api.unwrap_or_else(|| {
             let session = community_session.clone();
             Arc::new(HttpCommunityApi::new(
-                community_ui::COMMUNITY_BASE_URL,
+                BuildInfo::current().api_base,
                 UreqCommunityTransport::new(),
                 move || session.token(),
             ))
         });
         let analytics_sender = analytics_sender.or(service_analytics).unwrap_or_else(|| {
-            Arc::new(PostHogSender::from_build_env(transport.clone(), "preview"))
+            Arc::new(PostHogSender::from_build_env(
+                transport.clone(),
+                BuildInfo::current().channel.as_str(),
+            ))
         });
         let analytics = AnalyticsGate::new(analytics_sender, &settings);
         let settings_sync = SettingsSync::load(paths.cache_dir.join("settings_sync.json"));
@@ -4157,8 +4160,11 @@ impl AppState {
         } else {
             "not signed in"
         };
+        let build = BuildInfo::current();
         self.diagnostics = format!(
-            "LapCraft diagnostics\nVersion: 0.1.0\nChannel: preview\nData folder: {}\nLaps: {}\nEvents cached: {}\nEvents last updated: {}\nSaved profiles: {}\nGridStats key: {key_state}\nCredential storage: {storage}\nEvent tags: {}\nAccount: {signed_in}\nSettings sync: {}\nUsage analytics: {}\nAnalytics internal: {}\n",
+            "LapCraft diagnostics\nVersion: {}\nChannel: {}\nData folder: {}\nLaps: {}\nEvents cached: {}\nEvents last updated: {}\nSaved profiles: {}\nGridStats key: {key_state}\nCredential storage: {storage}\nEvent tags: {}\nAccount: {signed_in}\nSettings sync: {}\nUsage analytics: {}\nAnalytics internal: {}\n",
+            build.version,
+            build.channel,
             self.paths.data_dir.display(),
             self.library.len(),
             self.event_cache.events.len(),
@@ -5589,6 +5595,7 @@ impl AppState {
 
 impl AppState {
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let build = BuildInfo::current();
         let listening = self.capture.is_running();
         let connected = listening && self.capture.snapshot().connected;
         let capture_label = if connected {
@@ -5651,14 +5658,17 @@ impl AppState {
                                             .font_weight(FontWeight::BLACK)
                                             .text_size(px(19.))
                                             .text_color(rgb(theme::TEXT))
-                                            .child("LapCraft"),
+                                            .child(build.app_name),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(10.))
                                             .font_family(theme::MONO)
                                             .text_color(rgb(theme::MUTED_DIM))
-                                            .child("DESKTOP PREVIEW"),
+                                            .child(format!(
+                                                "DESKTOP {}",
+                                                build.channel.as_str().to_ascii_uppercase()
+                                            )),
                                     ),
                             ),
                     )
@@ -5787,7 +5797,11 @@ impl AppState {
                                     .text_color(rgb(theme::CYAN))
                                     .text_size(px(10.))
                                     .font_family(theme::MONO)
-                                    .child("PREVIEW 0.1"),
+                                    .child(format!(
+                                        "{} {}",
+                                        build.channel.as_str().to_ascii_uppercase(),
+                                        build.version
+                                    )),
                             )
                             .child(
                                 div()
@@ -7487,37 +7501,58 @@ impl AppState {
             }))
             .child(
                 settings_panel("ABOUT")
-                    .child(
-                        settings_row("Version", "LapCraft Desktop preview, channel preview.")
-                            .id("version-row")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _window, cx| this.tap_version(cx)))
-                            .child(
-                                div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme::MUTED))
-                                    .child("0.1.0 · preview"),
+                    .child({
+                        let build = BuildInfo::current();
+                        settings_row(
+                            "Version",
+                            format!(
+                                "{} Desktop, channel {}.",
+                                build.app_name,
+                                build.channel.as_str()
                             ),
-                    )
-                    .child(
+                        )
+                        .id("version-row")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _window, cx| this.tap_version(cx)))
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(format!(
+                                    "{} · {}",
+                                    build.version,
+                                    build.channel.as_str()
+                                )),
+                        )
+                    })
+                    .child({
+                        let build = BuildInfo::current();
                         settings_row("Channel", "Update channel for this build.").child(
                             div()
                                 .font_family(theme::MONO)
                                 .text_size(px(12.))
                                 .text_color(rgb(theme::MUTED))
-                                .child("preview"),
-                        ),
-                    )
-                    .child(
-                        settings_row("Build identity", "Version for this build.").child(
+                                .child(build.channel.as_str()),
+                        )
+                    })
+                    .child({
+                        let build = BuildInfo::current();
+                        settings_row(
+                            "Build identity",
+                            "Version and build number for this build.",
+                        )
+                        .child(
                             div()
                                 .font_family(theme::MONO)
                                 .text_size(px(12.))
                                 .text_color(rgb(theme::MUTED))
-                                .child("0.1.0"),
-                        ),
-                    )
+                                .child(format!(
+                                    "{} (build {})",
+                                    build.version, build.build_number
+                                )),
+                        )
+                    })
                     .child(
                         settings_row(
                             "Data folder",
@@ -7559,7 +7594,10 @@ impl AppState {
                     .child(
                         settings_row(
                             "Check for updates",
-                            "Updates are not enabled in this preview build",
+                            format!(
+                                "Updates are not enabled in this {} build",
+                                BuildInfo::current().channel
+                            ),
                         )
                         .child(pill("Disabled", theme::MUTED, rgb(theme::PANEL_RAISED))),
                     )
@@ -7908,8 +7946,9 @@ fn delete_confirmation_text(detail: &str, published: bool) -> String {
     }
 }
 
-fn settings_row(title: impl Into<SharedString>, description: &'static str) -> Div {
+fn settings_row(title: impl Into<SharedString>, description: impl Into<SharedString>) -> Div {
     let title: SharedString = title.into();
+    let description: SharedString = description.into();
     div()
         .py(px(10.))
         .flex()
@@ -11814,8 +11853,9 @@ fn queue_initial_open_paths(commands: &Sender<ShellCommand>, paths: Vec<PathBuf>
 }
 
 pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui::Result<()> {
-    let paths = default_paths();
-    let lock = match SingleInstance::acquire(&paths.cache_dir, crate::shell::INSTANCE_ID) {
+    let build = BuildInfo::current();
+    let paths = default_paths(build.channel);
+    let lock = match SingleInstance::acquire(&paths.cache_dir, build.app_id) {
         Ok(lock) => lock,
         Err(InstanceError::AlreadyRunning) => {
             if let Err(error) = InstanceBridge::send_retrying(
