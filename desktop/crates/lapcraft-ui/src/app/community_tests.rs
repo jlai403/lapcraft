@@ -4898,3 +4898,129 @@ fn background_completion_while_window_closed_is_handled_once_on_reopen() {
     });
     assert_eq!(published_events(), 1);
 }
+
+#[test]
+fn fresh_window_restored_terminal_upload_jobs_do_not_notify_or_track_analytics() {
+    let paths = temp_paths("fresh-restored-terminal");
+    save_lap(
+        &paths,
+        "lap-1",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-1",
+            Some(PublishedRef {
+                id: "server-1".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
+            }),
+        )
+        .unwrap();
+    let settings = Settings {
+        analytics_enabled: true,
+        auto_publish_prompt_shown: true,
+        ..Default::default()
+    };
+    settings
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+    let persisted = r#"[
+        {
+            "id": "job-canceled",
+            "lapId": "lap-1",
+            "origin": "Manual",
+            "kind": "Lap",
+            "status": "Canceled",
+            "message": "Publish cancelled.",
+            "serverId": "server-1",
+            "accountId": "account-1",
+            "createdAt": 1,
+            "uploadState": {
+                "uploadId": "upload-1",
+                "partBytes": 4,
+                "maxBytes": 1048576,
+                "totalBytes": 12,
+                "offset": 4,
+                "parts": [{"partNumber": 1, "etag": "etag-1"}]
+            },
+            "lapPublished": true,
+            "attempt": 1
+        },
+        {
+            "id": "job-failed-replay",
+            "lapId": "lap-2",
+            "origin": "Manual",
+            "kind": "Replay",
+            "status": "Failed",
+            "message": "offline The lap is published without a replay.",
+            "serverId": "server-2",
+            "accountId": "account-1",
+            "createdAt": 2,
+            "uploadState": {
+                "uploadId": "upload-1",
+                "partBytes": 4,
+                "maxBytes": 1048576,
+                "totalBytes": 12,
+                "offset": 4,
+                "parts": [{"partNumber": 1, "etag": "etag-1"}]
+            },
+            "uploadFailed": true,
+            "lapPublished": true,
+            "attempt": 2
+        }
+    ]"#;
+    fs::write(paths.data_dir.join("publish-jobs.json"), persisted).unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let services = Arc::new(AppServices::new(
+        paths,
+        secrets,
+        Arc::new(CaptureRuntime::new()),
+        ActivationConfig::noop(),
+        Arc::new(NoopStatusItem),
+    ));
+    let transport: Arc<dyn HttpTransport> = Arc::new(UreqTransport::new());
+    let mut app = TestAppContext::single();
+    app.update(bind_keys);
+    let (entity, cx) = app.add_window_view(|window, cx| {
+        AppState::new_with_services_and_transport_inner(
+            services,
+            transport,
+            None,
+            Some(api as Arc<dyn CommunityApi>),
+            Some(analytics.clone() as Arc<dyn AnalyticsSender>),
+            window,
+            cx,
+        )
+    });
+    drive(&entity, cx);
+    entity.read_with(cx, |app, _| {
+        assert_eq!(app.notice_text(), None);
+        assert!(!app.community.without_clip.contains("lap-1"));
+        assert!(!app.community.without_clip.contains("lap-2"));
+        assert!(app.publish_runtime.unhandled_terminal_jobs().is_empty());
+        assert_eq!(app.publish_runtime.jobs().len(), 2);
+    });
+    assert_eq!(
+        analytics
+            .events()
+            .iter()
+            .filter(|event| event.name == "lap_published" || event.name == "replay_uploaded")
+            .count(),
+        0
+    );
+}

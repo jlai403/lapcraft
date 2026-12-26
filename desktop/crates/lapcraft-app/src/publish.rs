@@ -196,6 +196,20 @@ impl PublishRuntime {
             })
             .filter(|job| job.active() || job.upload_state.is_some())
             .collect::<Vec<_>>();
+        let mut handled_terminals = HashSet::new();
+        let mut announced_lap_published = HashSet::new();
+        let mut announced_replay_uploaded = HashSet::new();
+        for job in &restored {
+            if is_terminal(job.status) {
+                handled_terminals.insert((job.id.clone(), job.attempt));
+                if job.lap_published {
+                    announced_lap_published.insert(job.id.clone());
+                }
+                if job.replay_uploaded {
+                    announced_replay_uploaded.insert(job.id.clone());
+                }
+            }
+        }
         let runtime = Self {
             inner: Arc::new(RuntimeInner {
                 data_dir: paths.data_dir,
@@ -207,9 +221,9 @@ impl PublishRuntime {
                     jobs: restored,
                     worker_running: false,
                     cancel_flags: HashMap::new(),
-                    handled_terminals: HashSet::new(),
-                    announced_lap_published: HashSet::new(),
-                    announced_replay_uploaded: HashSet::new(),
+                    handled_terminals,
+                    announced_lap_published,
+                    announced_replay_uploaded,
                 }),
                 prompt_pending: AtomicBool::new(false),
             }),
@@ -965,9 +979,6 @@ fn flow_publish(
             return FlowResult::done(false, "Published, but the local lap could not be updated.");
         }
         return upload_replay_result(inner, job, &store, &record, account_id, &api, cancel);
-    }
-    if job.kind == PublishKind::Lap {
-        mark_lap_published(inner, &job.id);
     }
     upload_replay_result(inner, job, &store, &record, account_id, &api, cancel)
 }

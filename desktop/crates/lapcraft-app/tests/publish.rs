@@ -1630,3 +1630,69 @@ fn legacy_active_replay_job_backfills_server_id_and_resumes_upload() {
             .any(|call| call.starts_with("begin_clip:"))
     );
 }
+
+#[test]
+fn restored_terminal_jobs_seed_handled_and_announced_markers() {
+    let paths = temp_paths("restored-terminal-markers");
+    let upload_state = || lapcraft_community::ClipUploadState {
+        upload_id: "upload-1".to_owned(),
+        part_bytes: 4,
+        max_bytes: 1024 * 1024,
+        total_bytes: 12,
+        offset: 4,
+        parts: vec![ClipPart {
+            part_number: 1,
+            etag: "etag-1".to_owned(),
+        }],
+    };
+    let seeded = vec![
+        PublishJob {
+            id: "job-canceled".to_owned(),
+            lap_id: "lap-1".to_owned(),
+            origin: PublishOrigin::Manual,
+            kind: PublishKind::Lap,
+            status: PublishStatus::Canceled,
+            stage: None,
+            progress: None,
+            message: Some("Publish cancelled.".to_owned()),
+            server_id: Some("server-1".to_owned()),
+            account_id: Some("acct-a".to_owned()),
+            created_at: 1,
+            upload_state: Some(upload_state()),
+            replay_uploaded: false,
+            upload_failed: false,
+            lap_published: true,
+            attempt: 1,
+        },
+        PublishJob {
+            id: "job-failed-replay".to_owned(),
+            lap_id: "lap-2".to_owned(),
+            origin: PublishOrigin::Manual,
+            kind: PublishKind::Replay,
+            status: PublishStatus::Failed,
+            stage: None,
+            progress: None,
+            message: Some("offline The lap is published without a replay.".to_owned()),
+            server_id: Some("server-2".to_owned()),
+            account_id: Some("acct-a".to_owned()),
+            created_at: 2,
+            upload_state: Some(upload_state()),
+            replay_uploaded: false,
+            upload_failed: true,
+            lap_published: true,
+            attempt: 2,
+        },
+    ];
+    fs::write(
+        paths.data_dir.join("publish-jobs.json"),
+        serde_json::to_string(&seeded).unwrap(),
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths, api, session, 0);
+    assert_eq!(runtime.jobs().len(), 2);
+    assert!(runtime.unhandled_terminal_jobs().is_empty());
+    assert!(!runtime.claim_lap_published_announcement("job-canceled"));
+}
