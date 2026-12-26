@@ -14,8 +14,9 @@ use lapcraft_app::{
 };
 use lapcraft_platform::{
     ActivationPolicy, ConnectionMenuState, InstallError, InstallPlan, InstanceBridge,
-    InstanceCommand, MenuAction, MenuState, SingleInstance, StatusItem, SystemActivationPolicy,
-    recover_interrupted_update, system_status_item,
+    InstanceCommand, MenuAction, MenuState, RelaunchCommand, SingleInstance, StatusItem,
+    SystemActivationPolicy, UpdateTransport, UreqUpdateTransport, recover_interrupted_update,
+    system_status_item,
 };
 use lapcraft_storage::{AppPaths, DriverProfileStore, Settings};
 
@@ -49,6 +50,26 @@ impl ActivationConfig {
 #[cfg(test)]
 pub(crate) use lapcraft_platform::UnavailableStatusItem as NoopStatusItem;
 
+pub(crate) type UpdatePlanResolver =
+    Arc<dyn Fn(&Path) -> Result<InstallPlan, InstallError> + Send + Sync>;
+
+#[derive(Clone)]
+pub(crate) struct UpdateEnvironment {
+    pub(crate) build: BuildInfo,
+    pub(crate) transport: Arc<dyn UpdateTransport>,
+    pub(crate) resolve_plan: UpdatePlanResolver,
+}
+
+impl UpdateEnvironment {
+    pub(crate) fn system() -> Self {
+        Self {
+            build: BuildInfo::current(),
+            transport: Arc::new(UreqUpdateTransport::new()),
+            resolve_plan: Arc::new(InstallPlan::for_current_app),
+        }
+    }
+}
+
 type PendingNotice = (String, NoticeKind);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +84,7 @@ pub(crate) enum ShellCommand {
     Disconnect,
     CaptureLap,
     CancelCapture,
+    Relaunch(RelaunchCommand),
 }
 
 pub(crate) struct AppServices {
@@ -75,6 +97,7 @@ pub(crate) struct AppServices {
     pub(crate) analytics: Option<Arc<dyn AnalyticsSender>>,
     pub(crate) commands: Sender<ShellCommand>,
     pub(crate) command_rx: Mutex<Receiver<ShellCommand>>,
+    pub(crate) update: UpdateEnvironment,
 }
 
 impl AppServices {
@@ -96,7 +119,14 @@ impl AppServices {
             analytics: None,
             commands,
             command_rx: Mutex::new(command_rx),
+            update: UpdateEnvironment::system(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_update(mut self, update: UpdateEnvironment) -> Self {
+        self.update = update;
+        self
     }
 
     pub(crate) fn system(paths: AppPaths, secrets: Arc<dyn SecretStore>) -> Self {
@@ -518,6 +548,24 @@ impl Shell {
             ShellCommand::Disconnect => self.disconnect(cx),
             ShellCommand::CaptureLap => self.capture_lap(cx),
             ShellCommand::CancelCapture => self.cancel_capture(cx),
+            ShellCommand::Relaunch(command) => self.relaunch(command, cx),
+        }
+    }
+
+    fn relaunch(&mut self, command: RelaunchCommand, cx: &mut App) {
+        let build = BuildInfo::current();
+        let _ = self._lock.take();
+        match command.spawn() {
+            Ok(_) => cx.quit(),
+            Err(error) => {
+                self._lock =
+                    SingleInstance::acquire(&self.services.paths.cache_dir, build.app_id).ok();
+                self.queue_notice(
+                    format!("Could not relaunch LapCraft after update: {error}"),
+                    NoticeKind::Error,
+                );
+                self.flush_pending_notice(cx);
+            }
         }
     }
 

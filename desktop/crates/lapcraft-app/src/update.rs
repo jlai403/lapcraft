@@ -7,7 +7,225 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-use crate::build_channel::BuildChannel;
+use crate::build_channel::{BuildChannel, BuildInfo};
+
+pub const UPDATE_CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateUnavailableReason {
+    MissingSigningKey,
+    MissingFeed,
+}
+
+impl UpdateUnavailableReason {
+    pub fn message(self, channel: BuildChannel) -> String {
+        match self {
+            Self::MissingSigningKey => format!(
+                "Updates are unavailable in this {channel} build because no update signing key is configured"
+            ),
+            Self::MissingFeed => format!(
+                "Updates are unavailable in this {channel} build because no update feed is configured"
+            ),
+        }
+    }
+}
+
+pub fn update_unavailable_reason(build: &BuildInfo) -> Option<UpdateUnavailableReason> {
+    if build.public_key_b64.trim().is_empty() {
+        return Some(UpdateUnavailableReason::MissingSigningKey);
+    }
+    if build.update_feed_url.trim().is_empty() || !is_https_url(build.update_feed_url) {
+        return Some(UpdateUnavailableReason::MissingFeed);
+    }
+    None
+}
+
+pub fn update_check_due(last_checked_ms: i64, now_ms: i64) -> bool {
+    last_checked_ms <= 0 || now_ms.saturating_sub(last_checked_ms) >= UPDATE_CHECK_INTERVAL_MS
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStatus {
+    Idle,
+    Checking { manual: bool },
+    UpToDate,
+    Available,
+    Downloading { downloaded: u64, total: Option<u64> },
+    Installing,
+    Installed { version: String },
+    PackageManagerOwned { version: String, manager: String },
+    Failed { message: String },
+}
+
+impl UpdateStatus {
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking { .. } | Self::Downloading { .. } | Self::Installing
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateCheckCompletion {
+    UpToDate,
+    Available(VerifiedUpdate),
+    Failed { manual: bool, message: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateCoordinator {
+    last_checked_ms: i64,
+    status: UpdateStatus,
+    offer: Option<VerifiedUpdate>,
+}
+
+impl UpdateCoordinator {
+    pub fn new(last_checked_ms: i64) -> Self {
+        Self {
+            last_checked_ms,
+            status: UpdateStatus::Idle,
+            offer: None,
+        }
+    }
+
+    pub fn last_checked_ms(&self) -> i64 {
+        self.last_checked_ms
+    }
+
+    pub fn status(&self) -> &UpdateStatus {
+        &self.status
+    }
+
+    pub fn offer(&self) -> Option<&VerifiedUpdate> {
+        self.offer.as_ref()
+    }
+
+    pub fn begin_check(&mut self, manual: bool) -> bool {
+        if self.status.is_busy() {
+            return false;
+        }
+        self.status = UpdateStatus::Checking { manual };
+        true
+    }
+
+    pub fn finish_check(
+        &mut self,
+        now_ms: i64,
+        result: Result<Option<VerifiedUpdate>, String>,
+    ) -> UpdateCheckCompletion {
+        self.last_checked_ms = now_ms;
+        let manual = matches!(self.status, UpdateStatus::Checking { manual: true });
+        match result {
+            Ok(Some(update)) => {
+                self.status = UpdateStatus::Available;
+                self.offer = Some(update.clone());
+                UpdateCheckCompletion::Available(update)
+            }
+            Ok(None) => {
+                self.status = UpdateStatus::UpToDate;
+                self.offer = None;
+                UpdateCheckCompletion::UpToDate
+            }
+            Err(message) => {
+                self.status = if manual {
+                    UpdateStatus::Failed {
+                        message: message.clone(),
+                    }
+                } else {
+                    UpdateStatus::Idle
+                };
+                self.offer = None;
+                UpdateCheckCompletion::Failed { manual, message }
+            }
+        }
+    }
+
+    pub fn later(&mut self) {
+        if matches!(self.status, UpdateStatus::Available) {
+            self.status = UpdateStatus::Idle;
+            self.offer = None;
+        }
+    }
+
+    pub fn begin_download(&mut self) -> bool {
+        if !matches!(self.status, UpdateStatus::Available) || self.offer.is_none() {
+            return false;
+        }
+        self.status = UpdateStatus::Downloading {
+            downloaded: 0,
+            total: None,
+        };
+        true
+    }
+
+    pub fn update_download_progress(&mut self, downloaded: u64, total: Option<u64>) {
+        if matches!(self.status, UpdateStatus::Downloading { .. }) {
+            self.status = UpdateStatus::Downloading { downloaded, total };
+        }
+    }
+
+    pub fn cancel_download(&mut self) {
+        if matches!(self.status, UpdateStatus::Downloading { .. }) {
+            self.status = UpdateStatus::Idle;
+            self.offer = None;
+        }
+    }
+
+    pub fn fail_download(&mut self, message: String) {
+        if matches!(self.status, UpdateStatus::Downloading { .. }) {
+            self.status = UpdateStatus::Failed { message };
+            self.offer = None;
+        }
+    }
+
+    pub fn begin_install(&mut self) -> bool {
+        if !matches!(self.status, UpdateStatus::Downloading { .. }) || self.offer.is_none() {
+            return false;
+        }
+        self.status = UpdateStatus::Installing;
+        true
+    }
+
+    pub fn fail_install(&mut self, message: String) {
+        if matches!(self.status, UpdateStatus::Installing) {
+            self.status = UpdateStatus::Failed { message };
+            self.offer = None;
+        }
+    }
+
+    pub fn fail_offer(&mut self, message: String) {
+        if matches!(self.status, UpdateStatus::Available) {
+            self.status = UpdateStatus::Failed { message };
+            self.offer = None;
+        }
+    }
+
+    pub fn finish_package_manager(&mut self, manager: String) {
+        if matches!(
+            self.status,
+            UpdateStatus::Available | UpdateStatus::Installing
+        ) {
+            let version = self
+                .offer
+                .as_ref()
+                .map_or_else(String::new, |update| update.version.clone());
+            self.status = UpdateStatus::PackageManagerOwned { version, manager };
+            self.offer = None;
+        }
+    }
+
+    pub fn finish_installed(&mut self) {
+        if matches!(self.status, UpdateStatus::Installing) {
+            let version = self
+                .offer
+                .as_ref()
+                .map_or_else(String::new, |update| update.version.clone());
+            self.status = UpdateStatus::Installed { version };
+            self.offer = None;
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateManifest {

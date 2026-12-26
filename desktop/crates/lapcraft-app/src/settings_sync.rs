@@ -40,7 +40,7 @@ const SYNCABLE_KEYS: [&str; 13] = [
     LIBRARY_GROUPING,
 ];
 
-const EXCLUDED_KEYS: [&str; 17] = [
+const EXCLUDED_KEYS: [&str; 18] = [
     "ps5_ip",
     "analytics_enabled",
     "analytics_prompt_shown",
@@ -57,6 +57,7 @@ const EXCLUDED_KEYS: [&str; 17] = [
     "current_tyre",
     "current_tcs",
     "current_brake_balance",
+    "update_last_checked_ms",
     "version",
 ];
 

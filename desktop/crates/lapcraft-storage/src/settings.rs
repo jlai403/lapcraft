@@ -33,6 +33,7 @@ pub struct Settings {
     pub replay_audio: ReplayAudio,
     pub replay_resolution: ReplayResolution,
     pub replay_codec: ReplayCodec,
+    pub update_last_checked_ms: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +71,7 @@ impl Default for Settings {
             replay_audio: ReplayAudio::Stereo,
             replay_resolution: ReplayResolution::FullHd,
             replay_codec: ReplayCodec::Hevc,
+            update_last_checked_ms: 0,
         }
     }
 }
