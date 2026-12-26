@@ -272,6 +272,7 @@ fn settings_round_trip_with_safe_defaults() {
     let defaults = Settings::default();
     assert!(!defaults.analytics_enabled);
     assert_eq!(defaults.ps5_ip, "");
+    assert!(!defaults.first_run_complete);
 
     let mut settings = Settings::default();
     assert!(!settings.set_ps5_ip("not-an-ip"));
@@ -314,7 +315,15 @@ fn settings_load_old_json_with_new_field_defaults() {
     assert_eq!(loaded.ps5_ip, "192.168.1.50");
     assert!(!loaded.event_tags);
     assert!(loaded.open_edit_after_capture);
+    assert!(!loaded.first_run_complete);
     assert_eq!(loaded.analytics_internal, None);
+
+    let completed = Settings {
+        first_run_complete: true,
+        ..Settings::default()
+    };
+    completed.save(&path).unwrap();
+    assert!(Settings::load(&path).first_run_complete);
 }
 
 #[test]

@@ -1553,7 +1553,7 @@ impl AppState {
         } = activation.clone();
         let store = LapStore::new(paths.data_dir.clone());
         let settings_path = paths.config_dir.join("settings.json");
-        let settings = Settings::load(&settings_path);
+        let mut settings = Settings::load(&settings_path);
         let update_coordinator = UpdateCoordinator::new();
         let community_session = Arc::new(CommunitySession::new(secrets.clone()));
         let community_api = community_api.unwrap_or_else(|| {
@@ -1579,6 +1579,10 @@ impl AppState {
         let summaries = store.summaries();
         let _ = repair_daily_tags(&store, &summaries);
         let library = store.summaries();
+        if !library.is_empty() && !settings.first_run_complete {
+            settings.first_run_complete = true;
+            let _ = settings.save(&settings_path);
+        }
         let focus_handle = cx.focus_handle().tab_stop(false);
         let nav_handles = Section::ALL
             .iter()
@@ -2496,6 +2500,30 @@ impl AppState {
             self.set_notice("Could not delete lap", NoticeKind::Error);
         }
         cx.notify();
+    }
+
+    fn first_run_active(&self) -> bool {
+        self.library.is_empty() && !self.settings.first_run_complete
+    }
+
+    fn complete_first_run(&mut self, cx: &mut Context<Self>) {
+        if self.settings.first_run_complete {
+            return;
+        }
+        self.settings.first_run_complete = true;
+        if !self.save_settings(cx) {
+            self.settings.first_run_complete = false;
+        }
+    }
+
+    fn open_first_run_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete_first_run(cx);
+        self.set_section(Section::Record, window, cx);
+    }
+
+    fn open_first_run_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete_first_run(cx);
+        self.open_overlay(Overlay::ImportArchive, window, cx);
     }
 
     fn open_overlay(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
@@ -5284,7 +5312,13 @@ impl AppState {
             return;
         }
         match self.section {
-            Section::Library => self.open_selected_lap(cx),
+            Section::Library => {
+                if self.first_run_active() {
+                    self.open_first_run_record(window, cx);
+                } else {
+                    self.open_selected_lap(cx);
+                }
+            }
             Section::Community => {
                 if self.community_signed_in() {
                     self.primary_community_row(window, cx);
@@ -6464,7 +6498,76 @@ impl AppState {
             div()
         };
 
-        let body = if total == 0 {
+        let body = if total == 0 && self.first_run_active() {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(
+                    panel()
+                        .w(px(620.))
+                        .p(px(32.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .w(px(44.))
+                                .h(px(44.))
+                                .rounded_lg()
+                                .bg(rgba(0x2634d399))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(theme::MINT))
+                                .font_family(theme::MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .child("G7"),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(20.))
+                                .child("Welcome to LapCraft"),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme::MUTED))
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_align(gpui::TextAlign::Center)
+                                .child("Laps, telemetry and replay clips stay local on this device. No account is required. Usage analytics and crash reports stay off until you opt in from Settings."),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme::MUTED))
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_align(gpui::TextAlign::Center)
+                                .child("The PS5 address is only needed when you connect from Record. You can set it in Settings or from the prompt on Record."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .pt(px(8.))
+                                .child(
+                                    action_button("first-run-open-record", "Open Record", "C", true)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_first_run_record(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    action_button("first-run-import-backup", "Import backup", "I", false)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_first_run_import(window, cx)
+                                        })),
+                                ),
+                        ),
+                )
+        } else if total == 0 {
             div()
                 .flex()
                 .flex_1()
@@ -8141,7 +8244,7 @@ impl AppState {
                     .child(
                         settings_row(
                             "GT GridStats",
-                            "Driver profiles, ratings, event data and the car catalogue.",
+                            "Driver profiles, DR/SR ratings, Daily Race and Time Trial data, and the car catalogue.",
                         )
                         .id("settings-data-gridstats")
                         .cursor_pointer()
@@ -8153,7 +8256,7 @@ impl AppState {
                     .child(
                         settings_row(
                             "Gran Turismo 7",
-                            "Official GT7 site and championship schedule.",
+                            "Official GT7 site and World Series championship schedule.",
                         )
                         .id("settings-data-gt7")
                         .cursor_pointer()
@@ -8161,6 +8264,14 @@ impl AppState {
                             this.open_data_source(GRAN_TURISMO_URL, cx)
                         }))
                         .child(pill("gran-turismo.com", theme::MUTED, rgb(theme::PANEL_RAISED))),
+                    )
+                    .child(
+                        settings_row(
+                            "Acknowledgements",
+                            "LapCraft is GPL-3.0-only. FFmpeg libraries are LGPL 2.1 or later, or GPL 2.0 or later when built with GPL components. Geist and Geist Mono use SIL OFL 1.1. THIRD_PARTY_NOTICES.md ships with the app.",
+                        )
+                        .id("ack-acknowledgements")
+                        .child(pill("Bundled", theme::MUTED, rgb(theme::PANEL_RAISED))),
                     )
                     .child(
                         div()
@@ -9809,8 +9920,8 @@ impl AppState {
                     .child("Keyboard shortcuts"),
             )
             .child(shortcut_row(
-                format!("{modifier}1  {modifier}3  {modifier}4"),
-                "Library, Record or Settings",
+                format!("{modifier}1  {modifier}2  {modifier}3  {modifier}4"),
+                "Library, Community, Record or Settings",
             ))
             .child(shortcut_row(format!("{modifier}K"), "Command palette"))
             .child(shortcut_row("F1 or ?", "Shortcut help"))
@@ -9819,7 +9930,10 @@ impl AppState {
                 "Run a manual update check",
             ))
             .child(shortcut_row("Tab / Shift-Tab", "Move focus"))
-            .child(shortcut_row("↑ ↓  ·  Enter", "Select and open a lap"))
+            .child(shortcut_row(
+                "↑ ↓  ·  Enter",
+                "Select and open a lap, or open Record from first run",
+            ))
             .child(shortcut_row(
                 "/  ·  S  ·  I",
                 "Search, sort or import a backup",
@@ -9850,15 +9964,15 @@ impl AppState {
                 "Compare laps, back to library, close",
             ))
             .child(shortcut_row(
-                "E  ·  ⌘E  ·  ⌘⇧X",
+                format!("E  ·  {modifier}E  ·  {modifier}⇧X"),
                 "Edit lap, export library archive, export CSV",
             ))
             .child(shortcut_row(
-                "⌘⇧T  ·  ⌘⇧C  ·  ⌘⇧B  ·  ⌘⇧E",
+                format!("{modifier}⇧T  ·  {modifier}⇧C  ·  {modifier}⇧B  ·  {modifier}⇧E"),
                 "In edit lap: tyre, TCS, brake balance, event kind",
             ))
             .child(shortcut_row(
-                "⌘⇧V  ·  ⌘⇧D",
+                format!("{modifier}⇧V  ·  {modifier}⇧D"),
                 "In edit lap: cycle event or driver suggestion",
             ))
             .child(shortcut_row("U  ·  ⇧H", "Imperial units, telemetry HUD"))
@@ -9903,34 +10017,37 @@ impl AppState {
                 "Community, browse or Yours",
             ))
             .child(shortcut_row(
-                "/  ·  ⌘⇧F  ·  ⌘⇧K",
+                format!("/  ·  {modifier}⇧F  ·  {modifier}⇧K"),
                 "Community search, kind filter, sort",
             ))
             .child(shortcut_row(
-                "⌘⇧R  ·  ⌘⇧M",
+                format!("{modifier}⇧R  ·  {modifier}⇧M"),
                 "Retry Community browse, load more",
             ))
             .child(shortcut_row(
-                "⌘⇧I  ·  ⌘⇧O",
+                format!("{modifier}⇧I  ·  {modifier}⇧O"),
                 "Sign in to Community, sign out",
             ))
             .child(shortcut_row(
-                "⌘⇧P  ·  ⌘⇧U  ·  ⌘⇧L",
+                format!("{modifier}⇧P  ·  {modifier}⇧U  ·  {modifier}⇧L"),
                 "Publish, upload replay, unpublish",
             ))
             .child(shortcut_row(
-                "⌘⇧W  ·  ⌘⇧J",
+                format!("{modifier}⇧W  ·  {modifier}⇧J"),
                 "Download fetched replay, remove fetched lap",
             ))
             .child(shortcut_row(
-                "⌘⇧Y  ·  ⌘⇧G  ·  ⌘⇧N",
+                format!("{modifier}⇧Y  ·  {modifier}⇧G  ·  {modifier}⇧N"),
                 "Settings sync, usage analytics, sync settings now",
             ))
             .child(shortcut_row(
-                "⌘⇧H  ·  ⌘⇧Z  ·  ⌘⇧Q",
+                format!("{modifier}⇧H  ·  {modifier}⇧Z  ·  {modifier}⇧Q"),
                 "Auto-publish, cancel replay upload or download",
             ))
-            .child(shortcut_row("⌘⇧2", "Send a new community sign in code"))
+            .child(shortcut_row(
+                format!("{modifier}⇧2"),
+                "Send a new community sign in code",
+            ))
             .child(
                 div()
                     .pt(px(6.))
@@ -13025,6 +13142,95 @@ mod tests {
             vec![PaletteCommand::CaptureLap, PaletteCommand::CancelCapture]
         );
         assert!(filter_palette("no such command").is_empty());
+    }
+
+    #[test]
+    fn palette_covers_each_command_once_with_unique_labels() {
+        let mut labels = HashSet::new();
+        assert_eq!(PaletteCommand::ALL.len(), 106);
+        for command in PaletteCommand::ALL {
+            let label = command.label();
+            assert!(!label.trim().is_empty());
+            assert!(labels.insert(label), "duplicate palette label: {label}");
+            assert!(
+                filter_palette(&label.to_lowercase()).contains(&command),
+                "palette query did not find: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_run_intro_actions_persist_without_enabling_analytics_or_capture() {
+        let paths = temp_paths("first-run-record");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths.clone(), |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert!(app.first_run_active());
+                assert!(!app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(app.overlay.is_none());
+                assert!(!app.capture.is_running());
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_first_run_record(window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(!app.capture.is_running());
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+
+        let paths = temp_paths("first-run-import");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_first_run_import(window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+    }
+
+    #[test]
+    fn first_run_enter_opens_record_and_library_with_laps_skips_intro() {
+        let paths = temp_paths("first-run-enter");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+            });
+        });
+
+        let paths = temp_paths("first-run-existing-laps");
+        save_lap(
+            &paths,
+            "lap-existing",
+            "2026-11-22T10:00:00Z",
+            90_000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0)],
+        );
+        with_app(paths, |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert!(!app.first_run_active());
+                assert!(app.settings.first_run_complete);
+            });
+        });
     }
 
     #[test]
