@@ -8,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb, rgba};
 use lapcraft_app::{
-    FetchReport, PublishJob, PublishKind, PublishOrigin, PublishStatus, SettingsSync, SyncReport,
-    apply_syncable_fields, download_replay_staging_path, fetch_clip,
+    FetchReport, PublishJob, PublishKind, PublishOrigin, PublishStage, PublishStatus, SettingsSync,
+    SyncReport, apply_syncable_fields, download_replay_staging_path, fetch_clip,
     fetch_lap_to_library_cancelable, local_remove_lap, reconcile_published_refs, restore_own_lap,
     unpublish_lap,
 };
@@ -1417,12 +1417,12 @@ impl AppState {
             cx.notify();
             return;
         }
-        if self
-            .publish_runtime
-            .jobs()
-            .iter()
-            .any(|job| job.lap_id == lap_id && job.kind == PublishKind::Replay && job.active())
-        {
+        if self.publish_runtime.jobs().iter().any(|job| {
+            job.lap_id == lap_id
+                && job.active()
+                && (job.kind == PublishKind::Replay
+                    || job.stage == Some(PublishStage::UploadingReplay))
+        }) {
             self.set_notice("A replay upload is already running", NoticeKind::Info);
             cx.notify();
             return;
@@ -1533,6 +1533,7 @@ impl AppState {
         if let Some(id) = target {
             self.publish_runtime.request_cancel(&id);
             self.set_community_status("Publish cancelled.");
+            self.set_notice("Publish cancelled.", NoticeKind::Info);
         }
         cx.notify();
     }
@@ -1540,6 +1541,7 @@ impl AppState {
     pub(crate) fn cancel_publish_job(&mut self, id: &str, cx: &mut Context<Self>) {
         self.publish_runtime.request_cancel(id);
         self.set_community_status("Publish cancelled.");
+        self.set_notice("Publish cancelled.", NoticeKind::Info);
         cx.notify();
     }
 
@@ -3305,10 +3307,28 @@ impl AppState {
             .child(body)
     }
 
+    pub(crate) fn yours_replay_job(&self, lap_id: &str) -> Option<PublishJob> {
+        self.publish_runtime
+            .jobs()
+            .into_iter()
+            .filter(|job| {
+                job.lap_id == lap_id
+                    && match job.kind {
+                        PublishKind::Replay => true,
+                        PublishKind::Lap => {
+                            job.stage == Some(PublishStage::UploadingReplay)
+                                || job.replay_uploaded
+                                || job.upload_failed
+                        }
+                    }
+            })
+            .max_by_key(|job| job.created_at)
+    }
+
     pub(crate) fn yours_row_status(&self, row: &BoardLap, local: Option<&LapSummary>) -> String {
         let restoring = self.community.restore_running.as_deref() == Some(row.id.as_str());
         if let Some(local) = local {
-            if let Some(job) = self.latest_job_for_lap(&local.lap_id, Some(PublishKind::Replay)) {
+            if let Some(job) = self.yours_replay_job(&local.lap_id) {
                 match job.status {
                     PublishStatus::Queued | PublishStatus::Running => {
                         return job.status_label();
@@ -3317,14 +3337,12 @@ impl AppState {
                         return job.status_label();
                     }
                     PublishStatus::Succeeded => {
-                        if job
-                            .message
-                            .as_deref()
-                            .is_some_and(|message| message.contains("without a replay"))
-                        {
+                        if job.upload_failed {
                             return job.status_label();
                         }
-                        return "Published with its replay.".to_owned();
+                        if job.replay_uploaded {
+                            return "Published with its replay.".to_owned();
+                        }
                     }
                 }
             }
@@ -3417,20 +3435,17 @@ impl AppState {
             let is_selected = index == selected;
             let local = self.yours_local_for(&row.id).cloned();
             let restoring = self.community.restore_running.as_deref() == Some(row.id.as_str());
-            let upload = local.as_ref().and_then(|summary| {
-                self.latest_job_for_lap(&summary.lap_id, Some(PublishKind::Replay))
-            });
+            let upload = local
+                .as_ref()
+                .and_then(|summary| self.yours_replay_job(&summary.lap_id));
             let mut actions = div().flex().items_center().gap(px(6.));
             if let Some(local) = local.as_ref() {
                 let upload_id = local.lap_id.clone();
                 if let Some(job) = upload {
                     let job_id = job.id.clone();
-                    let upload_failed =
-                        matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled)
-                            || job
-                                .message
-                                .as_deref()
-                                .is_some_and(|message| message.contains("without a replay"));
+                    let retry_kind = job.kind;
+                    let upload_failed = job.upload_failed
+                        || matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled);
                     if job.active() {
                         actions = actions
                             .child(
@@ -3455,15 +3470,11 @@ impl AppState {
                         actions = actions.child(
                             action_button(("yours-upload", index), label, "", false).on_click(
                                 cx.listener(move |this, _, _window, cx| {
-                                    this.retry_publish_job(
-                                        &upload_id,
-                                        Some(PublishKind::Replay),
-                                        cx,
-                                    )
+                                    this.retry_publish_job(&upload_id, Some(retry_kind), cx)
                                 }),
                             ),
                         );
-                    } else if job.status == PublishStatus::Succeeded {
+                    } else if job.replay_uploaded {
                         actions = actions.child(
                             div()
                                 .text_size(px(11.))
@@ -4358,8 +4369,9 @@ impl AppState {
         let jobs = self.publish_runtime.jobs();
         let mut changed = jobs != self.last_publish_jobs;
         for job in &jobs {
-            let previous = self.publish_statuses.insert(job.id.clone(), job.status);
-            if previous == Some(job.status) {
+            let outcome_key = (job.status, job.replay_uploaded, job.upload_failed);
+            let previous = self.publish_statuses.insert(job.id.clone(), outcome_key);
+            if previous == Some(outcome_key) {
                 continue;
             }
             if !matches!(
@@ -4375,64 +4387,63 @@ impl AppState {
                     let label = job.status_label();
                     match job.kind {
                         PublishKind::Lap => {
-                            let has_replay = self
-                                .store
-                                .lap_dir(&job.lap_id)
-                                .ok()
-                                .is_some_and(|dir| dir.join("replay.mp4").is_file());
-                            let uploaded = job
-                                .message
-                                .as_deref()
-                                .is_some_and(|message| message.contains("with its replay"));
-                            if !has_replay || !uploaded {
-                                self.community.without_clip.insert(job.lap_id.clone());
-                            } else {
+                            if job.replay_uploaded {
                                 self.community.without_clip.remove(&job.lap_id);
+                            } else {
+                                self.community.without_clip.insert(job.lap_id.clone());
                             }
                             if job.origin == PublishOrigin::Manual {
                                 self.analytics
                                     .capture("lap_published", Vec::<(String, String)>::new());
+                                if job.replay_uploaded {
+                                    self.analytics
+                                        .capture("replay_uploaded", Vec::<(String, String)>::new());
+                                }
                             }
                             if self.section == Section::Community {
                                 self.set_community_status(label.clone());
                             }
-                            let notice = match (job.origin, uploaded) {
-                                (PublishOrigin::Auto, _) if label == "Published." => {
-                                    "Published automatically.".to_owned()
-                                }
-                                (PublishOrigin::Auto, true) => {
-                                    "Published automatically with its replay.".to_owned()
-                                }
-                                (PublishOrigin::Auto, false) => {
-                                    format!("Published automatically. {label}")
-                                }
-                                (PublishOrigin::Manual, _) => label.clone(),
-                            };
-                            self.set_notice(notice, NoticeKind::Success);
+                            if job.upload_failed {
+                                self.set_notice(label, NoticeKind::Error);
+                            } else {
+                                let notice = match (job.origin, job.replay_uploaded) {
+                                    (PublishOrigin::Auto, _) if label == "Published." => {
+                                        "Published automatically.".to_owned()
+                                    }
+                                    (PublishOrigin::Auto, true) => {
+                                        "Published automatically with its replay.".to_owned()
+                                    }
+                                    (PublishOrigin::Auto, false) => {
+                                        format!("Published automatically. {label}")
+                                    }
+                                    (PublishOrigin::Manual, _) => label.clone(),
+                                };
+                                self.set_notice(notice, NoticeKind::Success);
+                            }
                         }
                         PublishKind::Replay => {
-                            let failed_upload = job
-                                .message
-                                .as_deref()
-                                .is_some_and(|message| message.contains("without a replay"));
-                            if failed_upload {
-                                self.community.without_clip.insert(job.lap_id.clone());
-                            } else {
+                            if job.replay_uploaded {
                                 self.community.without_clip.remove(&job.lap_id);
-                            }
-                            if job.origin == PublishOrigin::Manual {
-                                self.analytics
-                                    .capture("replay_uploaded", Vec::<(String, String)>::new());
-                            }
-                            if self.section == Section::Community {
-                                self.set_community_status("Replay uploaded.");
-                            }
-                            let notice = if job.origin == PublishOrigin::Auto {
-                                "Replay uploaded automatically."
+                                if job.origin == PublishOrigin::Manual {
+                                    self.analytics
+                                        .capture("replay_uploaded", Vec::<(String, String)>::new());
+                                }
+                                if self.section == Section::Community {
+                                    self.set_community_status("Replay uploaded.");
+                                }
+                                let notice = if job.origin == PublishOrigin::Auto {
+                                    "Replay uploaded automatically."
+                                } else {
+                                    "Replay uploaded."
+                                };
+                                self.set_notice(notice, NoticeKind::Success);
                             } else {
-                                "Replay uploaded."
-                            };
-                            self.set_notice(notice, NoticeKind::Success);
+                                self.community.without_clip.insert(job.lap_id.clone());
+                                if self.section == Section::Community {
+                                    self.set_community_status(label.clone());
+                                }
+                                self.set_notice(label, NoticeKind::Error);
+                            }
                         }
                     }
                     if self.section == Section::Community
@@ -4443,6 +4454,9 @@ impl AppState {
                 }
                 PublishStatus::Failed => {
                     self.refresh_library();
+                    if job.kind == PublishKind::Replay && job.upload_failed {
+                        self.community.without_clip.insert(job.lap_id.clone());
+                    }
                     let message = job
                         .message
                         .clone()
@@ -4455,25 +4469,19 @@ impl AppState {
                     self.set_notice(message, NoticeKind::Error);
                 }
                 PublishStatus::Canceled => {
-                    let published_with_replay = if job.kind == PublishKind::Replay {
-                        true
-                    } else {
-                        self.store
-                            .load(&job.lap_id)
-                            .is_some_and(|record| record.published.is_some())
-                            && self
-                                .store
-                                .lap_dir(&job.lap_id)
-                                .ok()
-                                .is_some_and(|dir| dir.join("replay.mp4").is_file())
-                    };
-                    if published_with_replay {
+                    self.refresh_library();
+                    let local_published_with_replay = self
+                        .store
+                        .load(&job.lap_id)
+                        .is_some_and(|record| record.published.is_some())
+                        && self
+                            .store
+                            .lap_dir(&job.lap_id)
+                            .ok()
+                            .is_some_and(|dir| dir.join("replay.mp4").is_file());
+                    if local_published_with_replay {
                         self.community.without_clip.insert(job.lap_id.clone());
                     }
-                    if self.section == Section::Community {
-                        self.set_community_status("Publish cancelled.");
-                    }
-                    self.set_notice("Publish cancelled.", NoticeKind::Info);
                 }
                 PublishStatus::Queued | PublishStatus::Running => {}
             }

@@ -119,11 +119,13 @@ struct FakeState {
     telemetry_conflict: bool,
     publish_conflict: bool,
     create_conflict: bool,
+    publish_fail_always: bool,
     publish_gate: Option<Gate>,
     create_gate: Option<Gate>,
     part_gate: Option<(u32, Gate)>,
     fail_part_once: Option<u32>,
     failed_part: Option<u32>,
+    fail_part_always: Option<u32>,
     part_bytes: u32,
     part_calls: Vec<(u32, u64, usize)>,
     complete_calls: Vec<u64>,
@@ -144,11 +146,13 @@ impl FakeApi {
                 telemetry_conflict: false,
                 publish_conflict: false,
                 create_conflict: false,
+                publish_fail_always: false,
                 publish_gate: None,
                 create_gate: None,
                 part_gate: None,
                 fail_part_once: None,
                 failed_part: None,
+                fail_part_always: None,
                 part_bytes: 4,
                 part_calls: Vec::new(),
                 complete_calls: Vec::new(),
@@ -182,6 +186,10 @@ impl FakeApi {
         self.state.lock().unwrap().publish_conflict = true;
     }
 
+    fn set_publish_fail_always(&self, fail: Option<CommunityError>) {
+        self.state.lock().unwrap().publish_fail_always = fail.is_some();
+    }
+
     fn set_create_conflict(&self) {
         self.state.lock().unwrap().create_conflict = true;
     }
@@ -200,6 +208,10 @@ impl FakeApi {
 
     fn set_fail_part_once(&self, part: Option<u32>) {
         self.state.lock().unwrap().fail_part_once = part;
+    }
+
+    fn set_fail_part_always(&self, part: Option<u32>) {
+        self.state.lock().unwrap().fail_part_always = part;
     }
 }
 
@@ -293,13 +305,20 @@ impl CommunityApi for FakeApi {
     }
 
     fn publish(&self, server_id: &str) -> Result<PublishedLap, CommunityError> {
-        let (gate, conflict) = {
+        let (gate, conflict, fail) = {
             let mut inner = self.state.lock().unwrap();
             inner.calls.push(format!("publish:{server_id}"));
-            (inner.publish_gate.take(), inner.publish_conflict)
+            (
+                inner.publish_gate.take(),
+                inner.publish_conflict,
+                inner.publish_fail_always,
+            )
         };
         if let Some(gate) = gate {
             wait_gate(&gate);
+        }
+        if fail {
+            return Err(CommunityError::Unavailable("offline".to_owned()));
         }
         if conflict {
             return Err(CommunityError::Refused {
@@ -365,6 +384,9 @@ impl CommunityApi for FakeApi {
         let gate = {
             let mut inner = self.state.lock().unwrap();
             inner.part_calls.push((part_number, offset, bytes.len()));
+            if inner.fail_part_always == Some(part_number) {
+                return Err(CommunityError::Unavailable("offline".to_owned()));
+            }
             if inner.fail_part_once == Some(part_number) && inner.failed_part != Some(part_number) {
                 inner.failed_part = Some(part_number);
                 return Err(CommunityError::Unavailable("offline".to_owned()));
@@ -560,6 +582,8 @@ fn queued_job_fails_when_active_account_changed() {
         account_id: Some("acct-a".to_owned()),
         created_at: 1,
         upload_state: None,
+        replay_uploaded: false,
+        upload_failed: false,
     }];
     fs::write(
         paths.data_dir.join("publish-jobs.json"),
@@ -856,4 +880,263 @@ fn successful_manual_publish_requests_prompt_once() {
     let saved = Settings::load(&settings_path);
     assert!(!saved.auto_publish_prompt_pending);
     assert!(!runtime.take_auto_publish_prompt());
+}
+
+#[test]
+fn permanent_replay_upload_failure_fails_job_and_retry_succeeds() {
+    let paths = temp_paths("permanent-upload-fail");
+    let (store, _) = save_lap(&paths, "lap-up", "suzuka", Some("owner_psn"));
+    store
+        .mark_published(
+            "lap-up",
+            Some(PublishedRef {
+                id: "lap-server-up".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    fs::write(
+        paths.data_dir.join("laps/lap-up/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    api.set_fail_part_always(Some(1));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    let job = runtime.enqueue("lap-up", PublishOrigin::Manual, PublishKind::Replay);
+    wait_until("permanent upload failure", || {
+        runtime.job(&job.id).is_some_and(|job| !job.active())
+    });
+    let failed = runtime.job(&job.id).unwrap();
+    assert_eq!(failed.status, PublishStatus::Failed);
+    assert!(failed.upload_failed);
+    assert!(!failed.replay_uploaded);
+    assert_eq!(
+        failed.upload_state.as_ref().map(|state| state.offset),
+        Some(0)
+    );
+    assert_eq!(api.part_calls().len(), 3);
+    assert!(api.complete_calls().is_empty());
+    api.set_fail_part_always(None);
+    let retried = runtime.retry("lap-up", Some(PublishKind::Replay)).unwrap();
+    assert_eq!(retried.id, job.id);
+    assert_eq!(retried.account_id.as_deref(), Some("acct-a"));
+    wait_until("retry upload succeeds", || {
+        runtime
+            .job(&job.id)
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    let finished = runtime.job(&job.id).unwrap();
+    assert!(finished.replay_uploaded);
+    assert!(!finished.upload_failed);
+    assert_eq!(api.complete_calls(), vec![12]);
+}
+
+#[test]
+fn retry_accepts_succeeded_lap_with_failed_replay_upload() {
+    let paths = temp_paths("lap-upload-failed-retry");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    api.set_fail_part_always(Some(2));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    let job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    wait_until("lap published without replay", || {
+        runtime.job(&job.id).is_some_and(|job| !job.active())
+    });
+    let failed = runtime.job(&job.id).unwrap();
+    assert_eq!(failed.status, PublishStatus::Succeeded);
+    assert!(failed.upload_failed);
+    assert!(!failed.replay_uploaded);
+    assert_eq!(
+        failed.upload_state.as_ref().map(|state| state.offset),
+        Some(4)
+    );
+    let reserved = failed.server_id.clone().unwrap();
+    assert_eq!(failed.account_id.as_deref(), Some("acct-a"));
+    assert_eq!(store.load("lap-1").unwrap().published.unwrap().id, reserved);
+    api.set_fail_part_always(None);
+    let retried = runtime.retry("lap-1", Some(PublishKind::Lap)).unwrap();
+    assert_eq!(retried.id, job.id);
+    assert_eq!(retried.server_id.as_deref(), Some(reserved.as_str()));
+    assert_eq!(retried.account_id.as_deref(), Some("acct-a"));
+    wait_until("retry uploads replay", || {
+        runtime
+            .job(&job.id)
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    let finished = runtime.job(&job.id).unwrap();
+    assert!(finished.replay_uploaded);
+    assert!(!finished.upload_failed);
+    assert_eq!(finished.server_id.as_deref(), Some(reserved.as_str()));
+    assert_eq!(api.complete_calls(), vec![12]);
+    let drafts = api
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("draft:"))
+        .count();
+    assert_eq!(drafts, 1);
+}
+
+#[test]
+fn forget_server_id_clears_completed_jobs_and_stale_upload_state() {
+    let paths = temp_paths("forget-republish");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    api.set_fail_part_always(Some(2));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    let old = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    wait_until("first publish fails upload", || {
+        runtime.job(&old.id).is_some_and(|job| !job.active())
+    });
+    let old_server = runtime.job(&old.id).unwrap().server_id.unwrap();
+    assert!(runtime.job(&old.id).unwrap().upload_state.is_some());
+    let calls_before = api.part_calls().len();
+    store.mark_published("lap-1", None).unwrap();
+    runtime.cancel_for_lap("lap-1");
+    runtime.forget_server_id("lap-1");
+    assert!(runtime.job(&old.id).is_none());
+    assert!(runtime.jobs().iter().all(|job| job.lap_id != "lap-1"));
+    api.set_fail_part_always(None);
+    let new_job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    assert_ne!(new_job.id, old.id);
+    let new_server = new_job.server_id.clone().unwrap();
+    assert_ne!(new_server, old_server);
+    assert!(new_job.upload_state.is_none());
+    assert!(!new_job.upload_failed);
+    wait_until("republish uploads replay", || {
+        runtime.job(&new_job.id).is_some_and(|job| !job.active())
+    });
+    let finished = runtime.job(&new_job.id).unwrap();
+    assert_eq!(finished.status, PublishStatus::Succeeded);
+    assert!(finished.replay_uploaded);
+    assert_eq!(finished.server_id.as_deref(), Some(new_server.as_str()));
+    assert_eq!(
+        store.load("lap-1").unwrap().published.unwrap().id,
+        new_server
+    );
+    let calls_after = api.part_calls();
+    assert!(calls_after.len() > calls_before);
+    assert_eq!(calls_after[calls_before], (1, 0, 4));
+    assert!(api.calls().contains(&format!("begin_clip:{new_server}")));
+    assert_eq!(api.complete_calls(), vec![12]);
+}
+
+#[test]
+fn legacy_published_ref_without_account_id_does_not_upload_replay() {
+    let paths = temp_paths("legacy-ref-upload");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    store
+        .mark_published(
+            "lap-1",
+            Some(PublishedRef {
+                id: "lap-server-legacy".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: None,
+            }),
+        )
+        .unwrap();
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    let replay_job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Replay);
+    wait_until("legacy replay rejection", || {
+        runtime.job(&replay_job.id).is_some_and(|job| !job.active())
+    });
+    let failed = runtime.job(&replay_job.id).unwrap();
+    assert_eq!(failed.status, PublishStatus::Failed);
+    assert_eq!(
+        failed.message.as_deref(),
+        Some("This lap is not published from this account.")
+    );
+    assert!(api.part_calls().is_empty());
+    assert!(api.complete_calls().is_empty());
+    let lap_job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    wait_until("legacy lap rejection", || {
+        runtime.job(&lap_job.id).is_some_and(|job| !job.active())
+    });
+    let failed = runtime.job(&lap_job.id).unwrap();
+    assert_eq!(failed.status, PublishStatus::Failed);
+    assert_eq!(
+        failed.message.as_deref(),
+        Some("This lap is not published from this account.")
+    );
+    assert!(!api.calls().iter().any(|call| call.starts_with("draft:")));
+}
+
+#[test]
+fn retry_checks_stored_account_id_and_writes_missing_server_id() {
+    let paths = temp_paths("retry-account");
+    save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    api.set_publish_fail_always(Some(CommunityError::Unavailable("offline".to_owned())));
+    let runtime =
+        PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session.clone(), 0);
+    let job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    wait_until("failed publish", || {
+        runtime.job(&job.id).is_some_and(|job| !job.active())
+    });
+    let old_server = runtime.job(&job.id).unwrap().server_id.unwrap();
+    api.set_publish_fail_always(None);
+    session.clear();
+    session.remember("token-b");
+    session.save_account_id("acct-b");
+    let drafts_before = api
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("draft:"))
+        .count();
+    assert!(runtime.retry("lap-1", Some(PublishKind::Lap)).is_none());
+    let drafts_after = api
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("draft:"))
+        .count();
+    assert_eq!(drafts_before, drafts_after);
+    assert_eq!(runtime.job(&job.id).unwrap().status, PublishStatus::Failed);
+    session.clear();
+    session.remember("token");
+    session.save_account_id("acct-a");
+    runtime.forget_server_id("lap-1");
+    assert!(runtime.job(&job.id).unwrap().server_id.is_none());
+    let retried = runtime.retry("lap-1", Some(PublishKind::Lap)).unwrap();
+    let new_server = retried.server_id.clone().unwrap();
+    assert_ne!(new_server, old_server);
+    wait_until("retried publish", || {
+        runtime
+            .job(&job.id)
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    let finished = runtime.job(&job.id).unwrap();
+    assert_eq!(finished.server_id.as_deref(), Some(new_server.as_str()));
+    let last_draft = api
+        .calls()
+        .into_iter()
+        .rfind(|call| call.starts_with("draft:"))
+        .unwrap();
+    assert_eq!(last_draft, format!("draft:{new_server}"));
 }

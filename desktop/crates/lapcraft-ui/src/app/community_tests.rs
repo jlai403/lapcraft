@@ -176,6 +176,8 @@ struct FakeState {
     part_bytes: u32,
     fail_part_once: bool,
     part_failed: bool,
+    fail_upload_always: bool,
+    upload_gate_part: u32,
     upload_part_calls: Vec<(u32, u64, usize)>,
     complete_calls: Vec<u64>,
     download_fail_once: Option<CommunityError>,
@@ -272,6 +274,14 @@ impl FakeApi {
 
     fn set_fail_part_once(&self, fail: bool) {
         self.state.lock().unwrap().fail_part_once = fail;
+    }
+
+    fn set_fail_upload_always(&self, fail: bool) {
+        self.state.lock().unwrap().fail_upload_always = fail;
+    }
+
+    fn set_upload_gate_part(&self, part: u32) {
+        self.state.lock().unwrap().upload_gate_part = part;
     }
 
     fn set_browse_gate(&self, gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>) {
@@ -616,11 +626,19 @@ impl CommunityApi for FakeApi {
             state
                 .upload_part_calls
                 .push((part_number, offset, bytes.len()));
+            if state.fail_upload_always {
+                return Err(CommunityError::Unavailable("offline".to_owned()));
+            }
             if state.fail_part_once && !state.part_failed && part_number == 2 {
                 state.part_failed = true;
                 return Err(CommunityError::Unavailable("offline".to_owned()));
             }
-            if part_number == 1 {
+            let gate_part = if state.upload_gate_part == 0 {
+                1
+            } else {
+                state.upload_gate_part
+            };
+            if part_number == gate_part {
                 state.upload_gate.clone()
             } else {
                 None
@@ -4089,6 +4107,389 @@ fn publish_job_survives_leaving_screen_and_turning_off_auto_cancels_only_auto() 
             assert_eq!(manual.status, PublishStatus::Succeeded);
             assert!(app.store.load("lap-auto").unwrap().published.is_none());
             assert!(app.store.load("lap-manual").unwrap().published.is_some());
+        });
+    });
+}
+
+#[test]
+fn replay_upload_failure_reports_failure_without_analytics_and_retry_succeeds() {
+    let paths = temp_paths("replay-upload-failure");
+    save_lap(
+        &paths,
+        "lap-up",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    fs::write(
+        paths.data_dir.join("laps/lap-up/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-up",
+            Some(PublishedRef {
+                id: "server-up".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let analytics_check = analytics.clone();
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        drive(&entity, cx);
+        entity.update(cx, |app, cx| app.toggle_analytics_consent(cx));
+        api.set_fail_upload_always(true);
+        entity.update(cx, |app, cx| app.start_upload_replay("lap-up", None, cx));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let job = app
+                .latest_job_for_lap("lap-up", Some(PublishKind::Replay))
+                .unwrap();
+            assert_eq!(job.status, PublishStatus::Failed);
+            assert!(job.upload_failed);
+            assert!(!job.replay_uploaded);
+            assert!(app.community.without_clip.contains("lap-up"));
+            assert!(app.notice_text().unwrap_or_default().contains("offline"));
+            assert!(
+                !app.notice_text()
+                    .unwrap_or_default()
+                    .contains("Replay uploaded")
+            );
+            assert!(
+                !app.community
+                    .status
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("Replay uploaded")
+            );
+        });
+        assert!(
+            !analytics_check
+                .events()
+                .iter()
+                .any(|event| event.name == "replay_uploaded")
+        );
+        api.set_fail_upload_always(false);
+        entity.update(cx, |app, cx| {
+            app.retry_publish_job("lap-up", Some(PublishKind::Replay), cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let job = app
+                .latest_job_for_lap("lap-up", Some(PublishKind::Replay))
+                .unwrap();
+            assert_eq!(job.status, PublishStatus::Succeeded);
+            assert!(job.replay_uploaded);
+            assert!(!job.upload_failed);
+            assert!(!app.community.without_clip.contains("lap-up"));
+            assert_eq!(app.notice_text(), Some("Replay uploaded."));
+        });
+        assert_eq!(
+            analytics_check
+                .events()
+                .iter()
+                .filter(|event| event.name == "replay_uploaded")
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn yours_retry_upload_accepts_succeeded_lap_with_failed_replay_upload() {
+    let paths = temp_paths("yours-lap-upload-failed");
+    save_lap(
+        &paths,
+        "lap-yours",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    fs::write(
+        paths.data_dir.join("laps/lap-yours/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let analytics_check = analytics.clone();
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.update(cx, |app, cx| app.toggle_analytics_consent(cx));
+        api.set_fail_upload_always(true);
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-yours", window, cx)
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::AutoPublishPrompt));
+        });
+        cx.simulate_keystrokes("escape");
+        let (job_id, reserved) = entity.read_with(cx, |app, _| {
+            let job = app
+                .latest_job_for_lap("lap-yours", Some(PublishKind::Lap))
+                .unwrap();
+            assert_eq!(job.status, PublishStatus::Succeeded);
+            assert!(job.upload_failed);
+            assert!(!job.replay_uploaded);
+            let local = app
+                .store
+                .summary_with_account("lap-yours", Some("account-1"))
+                .unwrap();
+            assert!(local.published_here);
+            let row = board_lap(&job.server_id.clone().unwrap(), "Suzuka Circuit", 1000);
+            let status = app.yours_row_status(&row, Some(&local));
+            assert!(status.contains("offline"));
+            assert_ne!(status, "Published with its replay.");
+            let replay_job = app.yours_replay_job("lap-yours").unwrap();
+            assert_eq!(replay_job.kind, PublishKind::Lap);
+            assert_eq!(replay_job.id, job.id);
+            (job.id, job.server_id.unwrap())
+        });
+        assert!(
+            !analytics_check
+                .events()
+                .iter()
+                .any(|event| event.name == "replay_uploaded")
+        );
+        api.set_fail_upload_always(false);
+        entity.update(cx, |app, cx| {
+            app.retry_publish_job("lap-yours", Some(PublishKind::Lap), cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let job = app.publish_runtime.job(&job_id).unwrap();
+            assert_eq!(job.status, PublishStatus::Succeeded);
+            assert!(job.replay_uploaded);
+            assert!(!job.upload_failed);
+            assert_eq!(job.server_id.as_deref(), Some(reserved.as_str()));
+            assert_eq!(job.account_id.as_deref(), Some("account-1"));
+            let local = app
+                .store
+                .summary_with_account("lap-yours", Some("account-1"))
+                .unwrap();
+            let row = board_lap(&reserved, "Suzuka Circuit", 1000);
+            assert_eq!(
+                app.yours_row_status(&row, Some(&local)),
+                "Published with its replay."
+            );
+            assert_eq!(
+                app.yours_replay_job("lap-yours").unwrap().status,
+                PublishStatus::Succeeded
+            );
+            assert!(!app.community.without_clip.contains("lap-yours"));
+        });
+        assert_eq!(
+            analytics_check
+                .events()
+                .iter()
+                .filter(|event| event.name == "replay_uploaded")
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn yours_lap_upload_progress_uses_lap_job_and_dedupes_upload() {
+    let paths = temp_paths("yours-lap-upload-progress");
+    save_lap(
+        &paths,
+        "lap-prog",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    fs::write(
+        paths.data_dir.join("laps/lap-prog/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        let lock = Arc::new(Mutex::new(false));
+        let condvar = Arc::new(std::sync::Condvar::new());
+        api.set_upload_gate_part(2);
+        api.set_upload_gate(Some((lock.clone(), condvar.clone())));
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-prog", window, cx)
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while api.upload_part_calls().len() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        entity.update(cx, |app, _cx| {
+            app.refresh_library();
+        });
+        entity.read_with(cx, |app, _| {
+            let job = app
+                .latest_job_for_lap("lap-prog", Some(PublishKind::Lap))
+                .unwrap();
+            assert_eq!(job.status, PublishStatus::Running);
+            assert_eq!(job.stage, Some(PublishStage::UploadingReplay));
+            assert_eq!(job.progress, Some(33));
+            assert!(!job.replay_uploaded);
+            assert!(!job.upload_failed);
+            let local = app
+                .store
+                .summary_with_account("lap-prog", Some("account-1"))
+                .unwrap();
+            let row = board_lap(&job.server_id.clone().unwrap(), "Suzuka Circuit", 1000);
+            assert_eq!(
+                app.yours_row_status(&row, Some(&local)),
+                "Uploading replay 33%"
+            );
+            assert_eq!(app.yours_replay_job("lap-prog").unwrap().id, job.id);
+        });
+        let begin_before = api
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("begin_clip:"))
+            .count();
+        entity.update(cx, |app, cx| {
+            app.start_upload_replay("lap-prog", None, cx);
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.notice_text(),
+                Some("A replay upload is already running")
+            );
+            let jobs = app
+                .publish_runtime
+                .jobs()
+                .into_iter()
+                .filter(|job| job.lap_id == "lap-prog")
+                .count();
+            assert_eq!(jobs, 1);
+        });
+        assert_eq!(
+            api.calls()
+                .iter()
+                .filter(|call| call.starts_with("begin_clip:"))
+                .count(),
+            begin_before
+        );
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let job = app
+                .latest_job_for_lap("lap-prog", Some(PublishKind::Lap))
+                .unwrap();
+            assert_eq!(job.status, PublishStatus::Succeeded);
+            assert!(job.replay_uploaded);
+            assert!(!job.upload_failed);
+            let local = app
+                .store
+                .summary_with_account("lap-prog", Some("account-1"))
+                .unwrap();
+            let row = board_lap(&job.server_id.clone().unwrap(), "Suzuka Circuit", 1000);
+            assert_eq!(
+                app.yours_row_status(&row, Some(&local)),
+                "Published with its replay."
+            );
+        });
+    });
+}
+
+#[test]
+fn cancelled_job_poll_preserves_action_feedback_and_refreshes_library() {
+    let paths = temp_paths("cancel-feedback");
+    save_lap(
+        &paths,
+        "lap-cancel",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        let lock = Arc::new(Mutex::new(false));
+        let condvar = Arc::new(std::sync::Condvar::new());
+        api.set_publish_gate(Some((lock.clone(), condvar.clone())));
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-cancel", window, cx)
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !api.calls().iter().any(|call| call.starts_with("publish:"))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        entity.update(cx, |app, cx| {
+            let job = app
+                .latest_job_for_lap("lap-cancel", Some(PublishKind::Lap))
+                .unwrap();
+            app.cancel_publish_job(&job.id, cx);
+            app.store
+                .mark_published(
+                    "lap-cancel",
+                    Some(PublishedRef {
+                        id: job.server_id.unwrap(),
+                        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                        account_id: Some("account-1".to_owned()),
+                    }),
+                )
+                .unwrap();
+            app.set_notice("Custom action", NoticeKind::Success);
+            app.community.status = Some("Custom status".to_owned());
+        });
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.notice_text(), Some("Custom action"));
+            assert_eq!(app.community.status.as_deref(), Some("Custom status"));
+            let summary = app
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == "lap-cancel")
+                .unwrap();
+            assert!(summary.published_here);
         });
     });
 }

@@ -74,6 +74,10 @@ pub struct PublishJob {
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload_state: Option<ClipUploadState>,
+    #[serde(default)]
+    pub replay_uploaded: bool,
+    #[serde(default)]
+    pub upload_failed: bool,
 }
 
 impl PublishJob {
@@ -256,10 +260,7 @@ impl PublishRuntime {
             }
             if kind == PublishKind::Replay
                 && let Some(publishing) = state.jobs.iter().find(|job| {
-                    job.lap_id == lap_id
-                        && job.kind == PublishKind::Lap
-                        && job.active()
-                        && job.stage != Some(PublishStage::UploadingReplay)
+                    job.lap_id == lap_id && job.kind == PublishKind::Lap && job.active()
                 })
             {
                 return publishing.clone();
@@ -285,7 +286,10 @@ impl PublishRuntime {
                     .jobs
                     .iter()
                     .filter(|job| {
-                        job.lap_id == lap_id && !job.active() && job.upload_state.is_some()
+                        job.lap_id == lap_id
+                            && !job.active()
+                            && job.upload_failed
+                            && job.upload_state.is_some()
                     })
                     .max_by_key(|job| job.created_at)
                     .and_then(|job| job.upload_state.clone())
@@ -305,6 +309,8 @@ impl PublishRuntime {
                 account_id: self.inner.session.account_id(),
                 created_at: now_ms(),
                 upload_state,
+                replay_uploaded: false,
+                upload_failed: false,
             };
             state.jobs.push(job.clone());
             if let Err(_error) = persist_locked(&self.inner, &state.jobs) {
@@ -367,15 +373,31 @@ impl PublishRuntime {
 
     pub fn forget_server_id(&self, lap_id: &str) {
         let mut state = self.inner.lock();
-        for job in &mut state.jobs {
-            if job.lap_id == lap_id {
-                job.server_id = None;
+        let mut kept = Vec::with_capacity(state.jobs.len());
+        for mut job in state.jobs.drain(..) {
+            if job.lap_id != lap_id {
+                kept.push(job);
+                continue;
             }
+            let keep = job.active()
+                || (job.kind == PublishKind::Lap
+                    && matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled));
+            if !keep {
+                continue;
+            }
+            job.server_id = None;
+            job.upload_state = None;
+            job.replay_uploaded = false;
+            job.upload_failed = false;
+            job.message = None;
+            kept.push(job);
         }
+        state.jobs = kept;
         let _ = persist_locked(&self.inner, &state.jobs);
     }
 
     pub fn retry(&self, lap_id: &str, kind: Option<PublishKind>) -> Option<PublishJob> {
+        let current_account = self.inner.session.account_id();
         let retried = {
             let mut state = self.inner.lock();
             let index = state
@@ -385,7 +407,12 @@ impl PublishRuntime {
                 .filter(|(_, job)| {
                     job.lap_id == lap_id
                         && kind.is_none_or(|kind| job.kind == kind)
-                        && matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled)
+                        && (matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled)
+                            || (job.status == PublishStatus::Succeeded && job.upload_failed))
+                        && match job.account_id.as_deref() {
+                            Some(stored) => current_account.as_deref() == Some(stored),
+                            None => true,
+                        }
                 })
                 .max_by_key(|(index, job)| (job.created_at, *index))
                 .map(|(index, _)| index)?;
@@ -395,6 +422,14 @@ impl PublishRuntime {
             job.progress = None;
             job.message = None;
             job.created_at = now_ms();
+            job.replay_uploaded = false;
+            job.upload_failed = false;
+            if job.account_id.is_none() {
+                job.account_id = current_account;
+            }
+            if job.kind == PublishKind::Lap && job.server_id.is_none() {
+                job.server_id = Some(format!("lap-{}", Uuid::new_v4()));
+            }
             let retried = job.clone();
             let _ = persist_locked(&self.inner, &state.jobs);
             retried
@@ -550,6 +585,8 @@ fn worker_loop(inner: Arc<RuntimeInner>) {
             });
             job.progress = None;
             job.message = None;
+            job.replay_uploaded = false;
+            job.upload_failed = false;
             let job = job.clone();
             let _ = persist_locked(&inner, &state.jobs);
             let flag = Arc::new(AtomicBool::new(false));
@@ -573,7 +610,7 @@ fn next_queued_index(jobs: &[PublishJob]) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-fn execute_job(inner: &Arc<RuntimeInner>, job: PublishJob, cancel: Arc<AtomicBool>) {
+fn execute_job(inner: &Arc<RuntimeInner>, mut job: PublishJob, cancel: Arc<AtomicBool>) {
     if is_cancelled(inner, &job, &cancel) {
         return;
     }
@@ -585,11 +622,11 @@ fn execute_job(inner: &Arc<RuntimeInner>, job: PublishJob, cancel: Arc<AtomicBoo
             } else {
                 "Sign in from Settings to publish.".to_owned()
             };
-            finish_job(inner, &job.id, PublishStatus::Failed, message);
+            finish_job(inner, &job.id, PublishStatus::Failed, message, false, false);
             return;
         }
         AccountIdentity::Unavailable(message) => {
-            finish_job(inner, &job.id, PublishStatus::Failed, message);
+            finish_job(inner, &job.id, PublishStatus::Failed, message, false, false);
             return;
         }
     };
@@ -604,48 +641,82 @@ fn execute_job(inner: &Arc<RuntimeInner>, job: PublishJob, cancel: Arc<AtomicBoo
             &job.id,
             PublishStatus::Failed,
             "Account changed. Publish again.".to_owned(),
+            false,
+            false,
         );
         return;
     }
+    let mut changed_identity = false;
     if job.account_id.is_none() {
+        job.account_id = Some(account_id.clone());
+        changed_identity = true;
+    }
+    if job.kind == PublishKind::Lap && job.server_id.is_none() {
+        job.server_id = Some(format!("lap-{}", Uuid::new_v4()));
+        changed_identity = true;
+    }
+    if changed_identity {
         let mut state = inner.lock();
         if let Some(current) = state.jobs.iter_mut().find(|entry| entry.id == job.id) {
-            current.account_id = Some(account_id.clone());
+            current.account_id = job.account_id.clone();
+            current.server_id = job.server_id.clone();
         }
         let _ = persist_locked(inner, &state.jobs);
     }
-    let mut job = job;
-    job.account_id = Some(account_id.clone());
     let mut attempt = 0usize;
     loop {
         if is_cancelled(inner, &job, &cancel) {
             return;
         }
         match flow_publish(inner, &job, &account_id, &cancel) {
-            FlowResult::Done { published, message } => {
+            FlowResult::Done {
+                published,
+                replay_uploaded,
+                upload_failed,
+                message,
+            } => {
+                let succeeded = if job.kind == PublishKind::Lap {
+                    published
+                } else {
+                    replay_uploaded
+                };
                 finish_job(
                     inner,
                     &job.id,
-                    if published {
+                    if succeeded {
                         PublishStatus::Succeeded
                     } else {
                         PublishStatus::Failed
                     },
                     message,
+                    replay_uploaded,
+                    upload_failed,
                 );
                 return;
             }
-            FlowResult::Retry { published, message } => {
+            FlowResult::Retry {
+                published,
+                replay_uploaded,
+                upload_failed,
+                message,
+            } => {
                 if attempt >= MAX_RETRIES {
+                    let succeeded = if job.kind == PublishKind::Lap {
+                        published
+                    } else {
+                        replay_uploaded
+                    };
                     finish_job(
                         inner,
                         &job.id,
-                        if published {
+                        if succeeded {
                             PublishStatus::Succeeded
                         } else {
                             PublishStatus::Failed
                         },
                         message,
+                        replay_uploaded,
+                        upload_failed,
                     );
                     return;
                 }
@@ -661,9 +732,39 @@ fn execute_job(inner: &Arc<RuntimeInner>, job: PublishJob, cancel: Arc<AtomicBoo
 }
 
 enum FlowResult {
-    Done { published: bool, message: String },
-    Retry { published: bool, message: String },
+    Done {
+        published: bool,
+        replay_uploaded: bool,
+        upload_failed: bool,
+        message: String,
+    },
+    Retry {
+        published: bool,
+        replay_uploaded: bool,
+        upload_failed: bool,
+        message: String,
+    },
     Cancelled,
+}
+
+impl FlowResult {
+    fn done(published: bool, message: impl Into<String>) -> Self {
+        Self::Done {
+            published,
+            replay_uploaded: false,
+            upload_failed: false,
+            message: message.into(),
+        }
+    }
+
+    fn retry(published: bool, message: impl Into<String>) -> Self {
+        Self::Retry {
+            published,
+            replay_uploaded: false,
+            upload_failed: false,
+            message: message.into(),
+        }
+    }
 }
 
 fn flow_publish(
@@ -674,22 +775,21 @@ fn flow_publish(
 ) -> FlowResult {
     let store = LapStore::new(inner.data_dir.clone());
     let Some(mut record) = store.load(&job.lap_id) else {
-        return FlowResult::Done {
-            published: false,
-            message: "This lap is no longer on the device.".to_owned(),
-        };
+        return FlowResult::done(false, "This lap is no longer on the device.");
     };
     if record.origin == LapOrigin::Fetched {
-        return FlowResult::Done {
-            published: false,
-            message: "This lap is not yours to publish.".to_owned(),
-        };
+        return FlowResult::done(false, "This lap is not yours to publish.");
     }
     if job.kind == PublishKind::Replay && record.published.is_none() {
-        return FlowResult::Done {
-            published: false,
-            message: "Publish the lap before uploading its replay.".to_owned(),
-        };
+        return FlowResult::done(false, "Publish the lap before uploading its replay.");
+    }
+    if record.published.is_some()
+        && !record
+            .published
+            .as_ref()
+            .is_some_and(|published| published.is_active_for(Some(account_id)))
+    {
+        return FlowResult::done(false, "This lap is not published from this account.");
     }
     let api = CancellableApi {
         inner: inner.api.as_ref(),
@@ -728,10 +828,7 @@ fn flow_publish(
             .ok()
             .and_then(|dir| fs::read(dir.join("lap.gt7lap")).ok());
         let Some(telemetry) = telemetry.filter(|bytes| !bytes.is_empty()) else {
-            return FlowResult::Done {
-                published: false,
-                message: "This lap has no telemetry to publish.".to_owned(),
-            };
+            return FlowResult::done(false, "This lap has no telemetry to publish.");
         };
         let server_id = job
             .server_id
@@ -739,12 +836,7 @@ fn flow_publish(
             .unwrap_or_else(|| format!("lap-{}", Uuid::new_v4()));
         let key = match PublishKey::from_id(server_id) {
             Ok(key) => key,
-            Err(error) => {
-                return FlowResult::Done {
-                    published: false,
-                    message: error.display_message(),
-                };
-            }
+            Err(error) => return FlowResult::done(false, error.display_message()),
         };
         if is_cancelled(inner, job, cancel) {
             return FlowResult::Cancelled;
@@ -759,31 +851,19 @@ fn flow_publish(
             account_id: Some(account_id.to_owned()),
         };
         if let Err(error) = store.mark_published(&job.lap_id, Some(reference)) {
-            return FlowResult::Done {
-                published: false,
-                message: format!("Published, but the local lap could not be updated: {error}"),
-            };
+            return FlowResult::done(
+                false,
+                format!("Published, but the local lap could not be updated: {error}"),
+            );
         }
         record.published = store.load(&job.lap_id).and_then(|record| record.published);
         if is_cancelled(inner, job, cancel) {
             return FlowResult::Cancelled;
         }
         if record.published.is_none() {
-            return FlowResult::Done {
-                published: false,
-                message: "Published, but the local lap could not be updated.".to_owned(),
-            };
+            return FlowResult::done(false, "Published, but the local lap could not be updated.");
         }
         return upload_replay_result(inner, job, &store, &record, account_id, &api, cancel);
-    }
-    if let Some(published) = record.published.as_ref()
-        && let Some(owner) = published.account_id.as_deref()
-        && owner != account_id
-    {
-        return FlowResult::Done {
-            published: false,
-            message: "This lap is not published from this account.".to_owned(),
-        };
     }
     upload_replay_result(inner, job, &store, &record, account_id, &api, cancel)
 }
@@ -800,15 +880,9 @@ fn publish_error_result(
     note_api_error(inner, &error);
     let message = error.display_message();
     if is_retryable(&error) {
-        FlowResult::Retry {
-            published: false,
-            message,
-        }
+        FlowResult::retry(false, message)
     } else {
-        FlowResult::Done {
-            published: false,
-            message,
-        }
+        FlowResult::done(false, message)
     }
 }
 
@@ -822,36 +896,32 @@ fn upload_replay_result(
     cancel: &Arc<AtomicBool>,
 ) -> FlowResult {
     let Some(published) = record.published.as_ref() else {
-        return FlowResult::Done {
-            published: false,
-            message: "Publish the lap before uploading its replay.".to_owned(),
-        };
+        return FlowResult::done(false, "Publish the lap before uploading its replay.");
     };
-    if let Some(owner) = published.account_id.as_deref()
-        && owner != account_id
-    {
-        return FlowResult::Done {
-            published: false,
-            message: "This lap is not published from this account.".to_owned(),
-        };
+    if !published.is_active_for(Some(account_id)) {
+        return FlowResult::done(false, "This lap is not published from this account.");
     }
     let replay_path = match store.lap_dir(&job.lap_id) {
         Ok(dir) => dir.join("replay.mp4"),
         Err(error) => {
             return FlowResult::Done {
-                published: record.published.is_some(),
+                published: true,
+                replay_uploaded: false,
+                upload_failed: true,
                 message: format!("Could not open this lap folder: {error}"),
             };
         }
     };
     if !replay_path.is_file() {
-        return FlowResult::Done {
-            published: true,
-            message: if job.kind == PublishKind::Replay {
-                "This lap has no replay to upload.".to_owned()
-            } else {
-                "Published.".to_owned()
-            },
+        return if job.kind == PublishKind::Replay {
+            FlowResult::Done {
+                published: true,
+                replay_uploaded: false,
+                upload_failed: true,
+                message: "This lap has no replay to upload.".to_owned(),
+            }
+        } else {
+            FlowResult::done(true, "Published.")
         };
     }
     update_progress(inner, &job.id, PublishStage::UploadingReplay, Some(0));
@@ -877,6 +947,8 @@ fn upload_replay_result(
     match uploaded {
         Ok(_) => FlowResult::Done {
             published: true,
+            replay_uploaded: true,
+            upload_failed: false,
             message: "Published with its replay.".to_owned(),
         },
         Err(failure) => {
@@ -893,11 +965,15 @@ fn upload_replay_result(
             if is_retryable(&error) {
                 FlowResult::Retry {
                     published: true,
+                    replay_uploaded: false,
+                    upload_failed: true,
                     message,
                 }
             } else {
                 FlowResult::Done {
                     published: true,
+                    replay_uploaded: false,
+                    upload_failed: true,
                     message,
                 }
             }
@@ -962,7 +1038,14 @@ fn set_upload_state(inner: &Arc<RuntimeInner>, id: &str, upload_state: Option<Cl
     let _ = persist_locked(inner, &state.jobs);
 }
 
-fn finish_job(inner: &Arc<RuntimeInner>, id: &str, status: PublishStatus, message: String) {
+fn finish_job(
+    inner: &Arc<RuntimeInner>,
+    id: &str,
+    status: PublishStatus,
+    message: String,
+    replay_uploaded: bool,
+    upload_failed: bool,
+) {
     let prompt = {
         let mut state = inner.lock();
         let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) else {
@@ -971,12 +1054,13 @@ fn finish_job(inner: &Arc<RuntimeInner>, id: &str, status: PublishStatus, messag
         if job.status != PublishStatus::Running {
             return;
         }
-        let keep_upload_state = message.contains("without a replay");
         job.status = status;
         job.message = Some(message);
         job.stage = None;
         job.progress = None;
-        if status == PublishStatus::Succeeded && !keep_upload_state {
+        job.replay_uploaded = replay_uploaded;
+        job.upload_failed = upload_failed;
+        if status == PublishStatus::Succeeded && !upload_failed {
             job.upload_state = None;
         }
         let prompt = status == PublishStatus::Succeeded
