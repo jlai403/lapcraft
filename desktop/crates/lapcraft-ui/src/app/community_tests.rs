@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use lapcraft_app::analytics::{AnalyticsEvent, AnalyticsSender};
 use lapcraft_app::secrets::{ACCOUNT_SESSION_TOKEN, MemorySecretStore, SecretStore};
-use lapcraft_app::{PublishKind, PublishOrigin, PublishStage};
+use lapcraft_app::{PublishKind, PublishOrigin, PublishStage, PublishStatus};
 use lapcraft_community::{
     AccountProfile, BoardLap, BoardPage, BoardSort, BrowseQuery, ClipDownload, ClipPart, ClipSink,
     ClipTicket, CommunityApi, CommunityError, FetchedLap, LapMetadata, PublishedLap,
@@ -4527,9 +4527,11 @@ fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
     let secrets = Arc::new(MemorySecretStore::new());
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
+    let analytics_check = analytics.clone();
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
         cx.simulate_keystrokes("secondary-2");
         drive(&entity, cx);
+        entity.update(cx, |app, cx| app.toggle_analytics_consent(cx));
         let lock = Arc::new(Mutex::new(false));
         let condvar = Arc::new(std::sync::Condvar::new());
         api.set_upload_gate_part(2);
@@ -4570,8 +4572,25 @@ fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
                 .unwrap();
             assert!(local.published_here);
             assert!(app.community.without_clip.contains("lap-cancel-up"));
+            assert!(job.lap_published);
             (job.id, job.server_id.unwrap())
         });
+        assert_eq!(
+            analytics_check
+                .events()
+                .iter()
+                .filter(|event| event.name == "lap_published")
+                .count(),
+            1
+        );
+        assert_eq!(
+            analytics_check
+                .events()
+                .iter()
+                .filter(|event| event.name == "replay_uploaded")
+                .count(),
+            0
+        );
         entity.update(cx, |app, cx| {
             app.retry_publish_job("lap-cancel-up", Some(PublishKind::Lap), cx);
         });
@@ -4581,9 +4600,26 @@ fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
             assert_eq!(job.status, PublishStatus::Succeeded);
             assert!(job.replay_uploaded);
             assert!(!job.upload_failed);
+            assert!(job.lap_published);
             assert_eq!(job.server_id.as_deref(), Some(reserved.as_str()));
             assert!(!app.community.without_clip.contains("lap-cancel-up"));
         });
+        assert_eq!(
+            analytics_check
+                .events()
+                .iter()
+                .filter(|event| event.name == "lap_published")
+                .count(),
+            1
+        );
+        assert_eq!(
+            analytics_check
+                .events()
+                .iter()
+                .filter(|event| event.name == "replay_uploaded")
+                .count(),
+            1
+        );
         assert_eq!(
             api.upload_part_calls(),
             vec![(1, 0, 4), (2, 4, 4), (2, 4, 4), (3, 8, 4)]
@@ -4735,4 +4771,130 @@ fn auto_publish_prompt_is_skipped_when_auto_publish_is_already_on() {
             assert!(!app.settings.auto_publish_prompt_shown);
         });
     });
+}
+
+#[test]
+fn background_completion_while_window_closed_is_handled_once_on_reopen() {
+    let paths = temp_paths("closed-publish");
+    save_lap(
+        &paths,
+        "lap-1",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let settings = Settings {
+        analytics_enabled: true,
+        auto_publish_prompt_shown: true,
+        ..Default::default()
+    };
+    settings
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let services = Arc::new(AppServices::new(
+        paths.clone(),
+        secrets,
+        Arc::new(CaptureRuntime::new()),
+        ActivationConfig::noop(),
+        Arc::new(NoopStatusItem),
+    ));
+    let transport: Arc<dyn HttpTransport> = Arc::new(UreqTransport::new());
+    let mut app = TestAppContext::single();
+    app.update(bind_keys);
+    let (entity, cx) = app.add_window_view(|window, cx| {
+        AppState::new_with_services_and_transport_inner(
+            services.clone(),
+            transport.clone(),
+            None,
+            Some(api.clone() as Arc<dyn CommunityApi>),
+            Some(analytics.clone() as Arc<dyn AnalyticsSender>),
+            window,
+            cx,
+        )
+    });
+    let lock = Arc::new(Mutex::new(false));
+    let condvar = Arc::new(std::sync::Condvar::new());
+    api.set_publish_gate(Some((lock.clone(), condvar.clone())));
+    let job = entity.update(cx, |app, _| {
+        app.publish_runtime
+            .enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap)
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !api.calls().iter().any(|call| call.starts_with("publish:")) && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let published_events = || {
+        analytics
+            .events()
+            .iter()
+            .filter(|event| event.name == "lap_published")
+            .count()
+    };
+    assert_eq!(published_events(), 0);
+    cx.update(|window, _| window.remove_window());
+    drop(entity);
+    app.run_until_parked();
+    assert_eq!(app.update(|cx| cx.windows().len()), 0);
+    *lock.lock().unwrap() = true;
+    condvar.notify_all();
+    let runtime = services.publish_runtime.get().unwrap().clone();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !runtime
+        .job(&job.id)
+        .is_some_and(|job| job.status == PublishStatus::Succeeded)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        runtime.job(&job.id).unwrap().status,
+        PublishStatus::Succeeded
+    );
+    assert_eq!(published_events(), 0);
+
+    let (reopened, cx) = app.add_window_view(|window, cx| {
+        AppState::new_with_services_and_transport_inner(
+            services.clone(),
+            transport.clone(),
+            None,
+            Some(api.clone() as Arc<dyn CommunityApi>),
+            Some(analytics.clone() as Arc<dyn AnalyticsSender>),
+            window,
+            cx,
+        )
+    });
+    drive(&reopened, cx);
+    reopened.read_with(cx, |app, _| {
+        assert_eq!(app.notice_text(), Some("Published."));
+    });
+    assert_eq!(published_events(), 1);
+    cx.update(|window, _| window.remove_window());
+    drop(reopened);
+    app.run_until_parked();
+    assert_eq!(app.update(|cx| cx.windows().len()), 0);
+
+    let (third, cx) = app.add_window_view(|window, cx| {
+        AppState::new_with_services_and_transport_inner(
+            services,
+            transport,
+            None,
+            Some(api as Arc<dyn CommunityApi>),
+            Some(analytics.clone() as Arc<dyn AnalyticsSender>),
+            window,
+            cx,
+        )
+    });
+    drive(&third, cx);
+    third.read_with(cx, |app, _| {
+        assert_eq!(app.notice_text(), None);
+    });
+    assert_eq!(published_events(), 1);
 }

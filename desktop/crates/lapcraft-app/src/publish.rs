@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -81,6 +81,8 @@ pub struct PublishJob {
     pub upload_failed: bool,
     #[serde(default)]
     pub lap_published: bool,
+    #[serde(default)]
+    pub attempt: u32,
 }
 
 impl PublishJob {
@@ -137,6 +139,16 @@ struct RuntimeState {
     jobs: Vec<PublishJob>,
     worker_running: bool,
     cancel_flags: HashMap<String, Arc<AtomicBool>>,
+    handled_terminals: HashSet<(String, u32)>,
+    announced_lap_published: HashSet<String>,
+    announced_replay_uploaded: HashSet<String>,
+}
+
+fn is_terminal(status: PublishStatus) -> bool {
+    matches!(
+        status,
+        PublishStatus::Succeeded | PublishStatus::Failed | PublishStatus::Canceled
+    )
 }
 
 impl RuntimeInner {
@@ -164,6 +176,7 @@ impl PublishRuntime {
     ) -> Self {
         let jobs_path = paths.data_dir.join(JOBS_FILE);
         let jobs_existed = jobs_path.is_file();
+        let store = LapStore::new(paths.data_dir.clone());
         let restored = read_jobs(&jobs_path)
             .into_iter()
             .map(|mut job| {
@@ -172,6 +185,12 @@ impl PublishRuntime {
                     job.stage = None;
                     job.progress = None;
                     job.message = None;
+                }
+                if job.kind == PublishKind::Replay && job.server_id.is_none() {
+                    job.server_id = store
+                        .load(&job.lap_id)
+                        .and_then(|record| record.published)
+                        .map(|published| published.id);
                 }
                 job
             })
@@ -188,6 +207,9 @@ impl PublishRuntime {
                     jobs: restored,
                     worker_running: false,
                     cancel_flags: HashMap::new(),
+                    handled_terminals: HashSet::new(),
+                    announced_lap_published: HashSet::new(),
+                    announced_replay_uploaded: HashSet::new(),
                 }),
                 prompt_pending: AtomicBool::new(false),
             }),
@@ -236,6 +258,42 @@ impl PublishRuntime {
 
     pub fn resume(&self) {
         start_worker_if_needed(&self.inner);
+    }
+
+    pub fn unhandled_terminal_jobs(&self) -> Vec<PublishJob> {
+        let state = self.inner.lock();
+        state
+            .jobs
+            .iter()
+            .filter(|job| {
+                is_terminal(job.status)
+                    && !state
+                        .handled_terminals
+                        .contains(&(job.id.clone(), job.attempt))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn mark_terminal_handled(&self, id: &str, attempt: u32) {
+        self.inner
+            .lock()
+            .handled_terminals
+            .insert((id.to_owned(), attempt));
+    }
+
+    pub fn claim_lap_published_announcement(&self, job_id: &str) -> bool {
+        self.inner
+            .lock()
+            .announced_lap_published
+            .insert(job_id.to_owned())
+    }
+
+    pub fn claim_replay_uploaded_announcement(&self, job_id: &str) -> bool {
+        self.inner
+            .lock()
+            .announced_replay_uploaded
+            .insert(job_id.to_owned())
     }
 
     pub fn auto_publish_prompt_pending(&self) -> bool {
@@ -332,6 +390,7 @@ impl PublishRuntime {
                 replay_uploaded: false,
                 upload_failed: false,
                 lap_published: false,
+                attempt: 0,
             };
             state.jobs.push(job.clone());
             if let Err(_error) = persist_locked(&self.inner, &state.jobs) {
@@ -395,11 +454,13 @@ impl PublishRuntime {
     pub fn forget_server_id(&self, lap_id: &str) {
         let mut state = self.inner.lock();
         let mut kept = Vec::with_capacity(state.jobs.len());
+        let mut forgotten_ids = Vec::new();
         for mut job in state.jobs.drain(..) {
             if job.lap_id != lap_id {
                 kept.push(job);
                 continue;
             }
+            forgotten_ids.push(job.id.clone());
             let keep = job.active()
                 || (job.kind == PublishKind::Lap
                     && matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled));
@@ -413,6 +474,10 @@ impl PublishRuntime {
             job.lap_published = false;
             job.message = None;
             kept.push(job);
+        }
+        for id in forgotten_ids {
+            state.announced_lap_published.remove(&id);
+            state.announced_replay_uploaded.remove(&id);
         }
         state.jobs = kept;
         let _ = persist_locked(&self.inner, &state.jobs);
@@ -446,7 +511,7 @@ impl PublishRuntime {
             job.created_at = now_ms();
             job.replay_uploaded = false;
             job.upload_failed = false;
-            job.lap_published = false;
+            job.attempt = job.attempt.saturating_add(1);
             if job.account_id.is_none() {
                 job.account_id = current_account;
             }
@@ -610,7 +675,7 @@ fn worker_loop(inner: Arc<RuntimeInner>) {
             job.message = None;
             job.replay_uploaded = false;
             job.upload_failed = false;
-            job.lap_published = false;
+            job.attempt = job.attempt.saturating_add(1);
             let job = job.clone();
             let _ = persist_locked(&inner, &state.jobs);
             let flag = Arc::new(AtomicBool::new(false));
@@ -678,6 +743,17 @@ fn execute_job(inner: &Arc<RuntimeInner>, mut job: PublishJob, cancel: Arc<Atomi
     if job.kind == PublishKind::Lap && job.server_id.is_none() {
         job.server_id = Some(format!("lap-{}", Uuid::new_v4()));
         changed_identity = true;
+    }
+    if job.kind == PublishKind::Replay && job.server_id.is_none() {
+        let store = LapStore::new(inner.data_dir.clone());
+        if let Some(published_id) = store
+            .load(&job.lap_id)
+            .and_then(|record| record.published)
+            .map(|published| published.id)
+        {
+            job.server_id = Some(published_id);
+            changed_identity = true;
+        }
     }
     if changed_identity {
         let mut state = inner.lock();
@@ -890,6 +966,9 @@ fn flow_publish(
         }
         return upload_replay_result(inner, job, &store, &record, account_id, &api, cancel);
     }
+    if job.kind == PublishKind::Lap {
+        mark_lap_published(inner, &job.id);
+    }
     upload_replay_result(inner, job, &store, &record, account_id, &api, cancel)
 }
 
@@ -1064,11 +1143,10 @@ fn update_progress(
 
 fn mark_lap_published(inner: &Arc<RuntimeInner>, id: &str) {
     let mut state = inner.lock();
-    if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id)
-        && job.status == PublishStatus::Running
-    {
+    if let Some(job) = state.jobs.iter_mut().find(|job| job.id == id) {
         job.lap_published = true;
     }
+    let _ = persist_locked(inner, &state.jobs);
 }
 
 fn current_upload_state(

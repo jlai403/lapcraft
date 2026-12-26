@@ -20,10 +20,10 @@ use lapcraft_app::{
     AnalyticsGate, BuildChannel, BuildInfo, CaptureConfig, CaptureEvent, CaptureHandle,
     CaptureRuntime, Catalog, FileRoute, GridStatsClient, HttpTransport, LapEvent, LapEventType,
     LapStats, LibrarySort, PS5_ADDRESS_NOTICE, PlaybackClock, PostHogSender, ProfileError,
-    PublishJob, PublishRuntime, PublishStatus, ReencodeEvent, ReencodeHandle, RefreshResult,
-    ReplayHandle, SettingsSync, UpdateCheckCompletion, UpdateCoordinator, UpdateError,
-    UpdateStatus, UpdateUnavailableReason, UreqCommunityTransport, UreqTransport, VerifiedUpdate,
-    auto_tag_lap, capture_config_from_settings, classify_path, classify_urls, event_suggestions,
+    PublishJob, PublishRuntime, ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle,
+    SettingsSync, UpdateCheckCompletion, UpdateCoordinator, UpdateError, UpdateStatus,
+    UpdateUnavailableReason, UreqCommunityTransport, UreqTransport, VerifiedUpdate, auto_tag_lap,
+    capture_config_from_settings, classify_path, classify_urls, event_suggestions,
     fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
     merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
     speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode, stats_at,
@@ -1328,7 +1328,6 @@ pub(crate) struct AppState {
     community_session: Arc<CommunitySession>,
     publish_runtime: Arc<PublishRuntime>,
     last_publish_jobs: Vec<PublishJob>,
-    publish_statuses: HashMap<String, (PublishStatus, bool, bool, i64)>,
     community: community_ui::CommunityUi,
     settings_sync: SettingsSync,
     analytics: AnalyticsGate,
@@ -1398,15 +1397,6 @@ pub(crate) struct AppState {
     overlay_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
     _tick_task: Task<()>,
-}
-
-fn publish_outcome_key(job: &PublishJob) -> (PublishStatus, bool, bool, i64) {
-    (
-        job.status,
-        job.replay_uploaded,
-        job.upload_failed,
-        job.created_at,
-    )
 }
 
 impl AppState {
@@ -1581,10 +1571,6 @@ impl AppState {
         });
         let publish_runtime = services.publish_runtime(community_api.clone());
         let initial_publish_jobs = publish_runtime.jobs();
-        let initial_publish_statuses = initial_publish_jobs
-            .iter()
-            .map(|job| (job.id.clone(), publish_outcome_key(job)))
-            .collect::<HashMap<_, _>>();
         let analytics_sender = analytics_sender.or(service_analytics).unwrap_or_else(|| {
             Arc::new(PostHogSender::from_build_env(
                 transport.clone(),
@@ -1693,7 +1679,6 @@ impl AppState {
             community_session,
             publish_runtime,
             last_publish_jobs: initial_publish_jobs,
-            publish_statuses: initial_publish_statuses,
             community: community_ui::CommunityUi::default(),
             settings_sync,
             analytics,

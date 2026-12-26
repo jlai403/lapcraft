@@ -23,8 +23,8 @@ use lapcraft_storage::{LapStore, LapSummary, LibraryGrouping};
 
 use super::{
     AppState, NoticeKind, Overlay, PaletteCommand, Section, action_button, format_bytes,
-    format_date, format_lap_time, overlay_shell, panel, pill, publish_outcome_key, segment_button,
-    settings_panel, settings_row,
+    format_date, format_lap_time, overlay_shell, panel, pill, segment_button, settings_panel,
+    settings_row,
 };
 use crate::theme;
 
@@ -4370,19 +4370,27 @@ impl AppState {
     ) -> bool {
         let jobs = self.publish_runtime.jobs();
         let mut changed = jobs != self.last_publish_jobs;
-        for job in &jobs {
-            let outcome_key = publish_outcome_key(job);
-            let previous = self.publish_statuses.insert(job.id.clone(), outcome_key);
-            if previous == Some(outcome_key) {
-                continue;
-            }
-            if !matches!(
-                job.status,
-                PublishStatus::Succeeded | PublishStatus::Failed | PublishStatus::Canceled
-            ) {
-                continue;
-            }
+        let terminal_jobs = self.publish_runtime.unhandled_terminal_jobs();
+        for job in &terminal_jobs {
             changed = true;
+            if job.origin == PublishOrigin::Manual {
+                if job.lap_published
+                    && self
+                        .publish_runtime
+                        .claim_lap_published_announcement(&job.id)
+                {
+                    self.analytics
+                        .capture("lap_published", Vec::<(String, String)>::new());
+                }
+                if job.replay_uploaded
+                    && self
+                        .publish_runtime
+                        .claim_replay_uploaded_announcement(&job.id)
+                {
+                    self.analytics
+                        .capture("replay_uploaded", Vec::<(String, String)>::new());
+                }
+            }
             match job.status {
                 PublishStatus::Succeeded => {
                     self.refresh_library();
@@ -4393,16 +4401,6 @@ impl AppState {
                                 self.community.without_clip.remove(&job.lap_id);
                             } else {
                                 self.community.without_clip.insert(job.lap_id.clone());
-                            }
-                            if job.origin == PublishOrigin::Manual {
-                                if job.lap_published {
-                                    self.analytics
-                                        .capture("lap_published", Vec::<(String, String)>::new());
-                                }
-                                if job.replay_uploaded {
-                                    self.analytics
-                                        .capture("replay_uploaded", Vec::<(String, String)>::new());
-                                }
                             }
                             if self.section == Section::Community {
                                 self.set_community_status(label.clone());
@@ -4428,10 +4426,6 @@ impl AppState {
                         PublishKind::Replay => {
                             if job.replay_uploaded {
                                 self.community.without_clip.remove(&job.lap_id);
-                                if job.origin == PublishOrigin::Manual {
-                                    self.analytics
-                                        .capture("replay_uploaded", Vec::<(String, String)>::new());
-                                }
                                 if self.section == Section::Community {
                                     self.set_community_status("Replay uploaded.");
                                 }
@@ -4489,6 +4483,8 @@ impl AppState {
                 }
                 PublishStatus::Queued | PublishStatus::Running => {}
             }
+            self.publish_runtime
+                .mark_terminal_handled(&job.id, job.attempt);
         }
         self.last_publish_jobs = jobs;
         if self.publish_runtime.take_auto_publish_prompt()

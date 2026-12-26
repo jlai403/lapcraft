@@ -585,6 +585,7 @@ fn queued_job_fails_when_active_account_changed() {
         replay_uploaded: false,
         upload_failed: false,
         lap_published: false,
+        attempt: 0,
     }];
     fs::write(
         paths.data_dir.join("publish-jobs.json"),
@@ -1554,4 +1555,78 @@ fn resumable_canceled_and_failed_upload_state_persists_across_restart() {
         vec![(2, 4, 4), (3, 8, 4)]
     );
     assert_eq!(failed_restarted_api.complete_calls(), vec![12]);
+}
+
+#[test]
+fn legacy_active_replay_job_backfills_server_id_and_resumes_upload() {
+    let paths = temp_paths("legacy-replay-job");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    store
+        .mark_published(
+            "lap-1",
+            Some(PublishedRef {
+                id: "server-legacy".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let seeded = vec![PublishJob {
+        id: "legacy-replay".to_owned(),
+        lap_id: "lap-1".to_owned(),
+        origin: PublishOrigin::Manual,
+        kind: PublishKind::Replay,
+        status: PublishStatus::Running,
+        stage: Some(PublishStage::UploadingReplay),
+        progress: Some(33),
+        message: None,
+        server_id: None,
+        account_id: Some("acct-a".to_owned()),
+        created_at: 1,
+        upload_state: Some(lapcraft_community::ClipUploadState {
+            upload_id: "upload-1".to_owned(),
+            part_bytes: 4,
+            max_bytes: 1024 * 1024,
+            total_bytes: 12,
+            offset: 4,
+            parts: vec![ClipPart {
+                part_number: 1,
+                etag: "etag-1".to_owned(),
+            }],
+        }),
+        replay_uploaded: false,
+        upload_failed: false,
+        lap_published: false,
+        attempt: 0,
+    }];
+    fs::write(
+        paths.data_dir.join("publish-jobs.json"),
+        serde_json::to_string(&seeded).unwrap(),
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    wait_until("legacy replay upload finishes", || {
+        runtime
+            .job("legacy-replay")
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    let finished = runtime.job("legacy-replay").unwrap();
+    assert_eq!(finished.server_id.as_deref(), Some("server-legacy"));
+    assert!(finished.replay_uploaded);
+    assert!(!finished.upload_failed);
+    assert_eq!(api.part_calls(), vec![(2, 4, 4), (3, 8, 4)]);
+    assert_eq!(api.complete_calls(), vec![12]);
+    assert!(
+        !api.calls()
+            .iter()
+            .any(|call| call.starts_with("begin_clip:"))
+    );
 }
