@@ -87,6 +87,10 @@ impl AppState {
             self.set_notice("Could not read lap metadata", NoticeKind::Error);
             return false;
         };
+        if record.origin == LapOrigin::Fetched {
+            self.set_notice("Fetched laps are read-only", NoticeKind::Info);
+            return false;
+        }
         let samples = self.store.read_samples(lap_id).unwrap_or_default();
         let had_clip = self
             .store
@@ -110,7 +114,7 @@ impl AppState {
         true
     }
 
-    pub(super) fn replay_target_lap(&self, cx: &App) -> Option<String> {
+    fn raw_replay_target_lap(&self, cx: &App) -> Option<String> {
         if let Some(screen) = self.replay_screen.as_ref() {
             return Some(screen.lap_id.clone());
         }
@@ -124,6 +128,29 @@ impl AppState {
                 .map(|summary| summary.lap_id.clone());
         }
         None
+    }
+
+    fn reject_fetched_replay(&mut self, lap_id: &str) -> bool {
+        if self
+            .store
+            .load(lap_id)
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            self.set_notice("Fetched laps are read-only", NoticeKind::Info);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn replay_target_lap(&mut self, cx: &App) -> Result<Option<String>, ()> {
+        let Some(lap_id) = self.raw_replay_target_lap(cx) else {
+            return Ok(None);
+        };
+        if self.reject_fetched_replay(&lap_id) {
+            return Err(());
+        }
+        Ok(Some(lap_id))
     }
 
     pub(super) fn lap_has_pending(&self, lap_id: &str) -> bool {
@@ -165,6 +192,10 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reject_fetched_replay(lap_id) {
+            cx.notify();
+            return;
+        }
         let lap_id = lap_id.to_owned();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -202,6 +233,10 @@ impl AppState {
     }
 
     pub(super) fn resume_replay_for_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        if self.reject_fetched_replay(lap_id) {
+            cx.notify();
+            return;
+        }
         if !self.lap_has_pending(lap_id) {
             self.set_notice("No pending replay clip to resume", NoticeKind::Error);
             cx.notify();
@@ -224,6 +259,10 @@ impl AppState {
     }
 
     pub(super) fn remove_replay_for_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        if self.reject_fetched_replay(lap_id) {
+            cx.notify();
+            return;
+        }
         match remove_replay(&self.paths.data_dir, lap_id) {
             Ok(had) => {
                 if self
@@ -257,10 +296,17 @@ impl AppState {
     }
 
     pub(super) fn palette_open_replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(lap_id) = self.replay_target_lap(cx) else {
-            self.set_notice("Select a lap first", NoticeKind::Error);
-            cx.notify();
-            return;
+        let lap_id = match self.replay_target_lap(cx) {
+            Ok(Some(lap_id)) => lap_id,
+            Ok(None) => {
+                self.set_notice("Select a lap first", NoticeKind::Error);
+                cx.notify();
+                return;
+            }
+            Err(()) => {
+                cx.notify();
+                return;
+            }
         };
         if self.replay_screen.is_none() && self.lap_has_pending(&lap_id) {
             self.resume_replay_for_lap(&lap_id, cx);
@@ -270,24 +316,49 @@ impl AppState {
     }
 
     pub(super) fn palette_resume_replay(&mut self, cx: &mut Context<Self>) {
-        let Some(lap_id) = self.replay_target_lap(cx) else {
-            self.set_notice("Select a lap first", NoticeKind::Error);
-            cx.notify();
-            return;
+        let lap_id = match self.replay_target_lap(cx) {
+            Ok(Some(lap_id)) => lap_id,
+            Ok(None) => {
+                self.set_notice("Select a lap first", NoticeKind::Error);
+                cx.notify();
+                return;
+            }
+            Err(()) => {
+                cx.notify();
+                return;
+            }
         };
         self.resume_replay_for_lap(&lap_id, cx);
     }
 
     pub(super) fn palette_remove_replay(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(lap_id) = self.replay_target_lap(cx) else {
-            self.set_notice("Select a lap first", NoticeKind::Error);
-            cx.notify();
-            return;
+        let lap_id = match self.replay_target_lap(cx) {
+            Ok(Some(lap_id)) => lap_id,
+            Ok(None) => {
+                self.set_notice("Select a lap first", NoticeKind::Error);
+                cx.notify();
+                return;
+            }
+            Err(()) => {
+                cx.notify();
+                return;
+            }
         };
         self.remove_replay_for_lap(&lap_id, cx);
     }
 
     pub(super) fn save_replay_clip(&mut self, cx: &mut Context<Self>) {
+        let Some(lap_id) = self
+            .replay_screen
+            .as_ref()
+            .map(|screen| screen.lap_id.clone())
+        else {
+            return;
+        };
+        if self.reject_fetched_replay(&lap_id) {
+            cx.notify();
+            return;
+        }
         let Some(screen) = self.replay_screen.as_ref() else {
             return;
         };
@@ -299,7 +370,6 @@ impl AppState {
             cx.notify();
             return;
         }
-        let lap_id = screen.lap_id.clone();
         let start_ms = screen.lap_start_ms.unwrap_or(0);
         let profile = screen.profile();
         if let Some(screen) = self.replay_screen.as_mut() {
@@ -672,8 +742,12 @@ impl AppState {
         if self.overlay.is_some() {
             return;
         }
-        let Some(lap_id) = self.replay_target_lap(cx) else {
-            return;
+        let lap_id = match self.replay_target_lap(cx) {
+            Ok(Some(lap_id)) => lap_id,
+            Ok(None) | Err(()) => {
+                cx.notify();
+                return;
+            }
         };
         if self.replay_screen.is_none() && self.lap_has_pending(&lap_id) {
             self.resume_replay_for_lap(&lap_id, cx);
@@ -1027,9 +1101,78 @@ impl AppState {
     pub(super) fn render_player_replay_actions(
         &self,
         player: &PlayerState,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let lap_id = player.lap_id.clone();
+        if player.record.origin == LapOrigin::Fetched {
+            let mut row = div().flex().items_center().gap(px(8.)).pt(px(2.));
+            let job = self.fetched_replay_job(&lap_id);
+            let running = job.is_some_and(|job| job.running);
+            if running {
+                row = row
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::AMBER))
+                            .child(self.fetch_replay_lock_text(&lap_id)),
+                    )
+                    .child(
+                        action_button("cancel-fetched-download", "Cancel", "", false).on_click(
+                            cx.listener(|this, _, _window, cx| this.cancel_download_replay(cx)),
+                        ),
+                    );
+            } else if !player.has_replay {
+                let download_id = lap_id.clone();
+                let retry = job.is_some_and(|job| job.error.is_some() || job.cancelled);
+                row = row.child(
+                    action_button(
+                        "download-fetched-replay",
+                        if retry {
+                            "Retry download"
+                        } else {
+                            "Download replay"
+                        },
+                        "",
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.start_download_replay(&download_id, cx)
+                    })),
+                );
+            }
+            let remove_id = lap_id.clone();
+            row = row.child(
+                action_button("remove-fetched-lap", "Remove from this device", "", false).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.request_remove_fetched_lap(&remove_id, window, cx)
+                    }),
+                ),
+            );
+            let compare_candidates = self
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == lap_id)
+                .map(|primary| {
+                    self.library
+                        .iter()
+                        .filter(|summary| {
+                            summary.lap_id != lap_id && summary.can_compare_with(primary)
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            if compare_candidates > 0 {
+                row = row.child(
+                    action_button("compare-player", "Compare with", "", false).on_click(
+                        cx.listener(|this, _, _window, cx| this.start_compare_from_player(cx)),
+                    ),
+                );
+            }
+            let _ = window;
+            return row;
+        }
         let pending = self
             .store
             .lap_dir(&lap_id)
@@ -1064,6 +1207,19 @@ impl AppState {
                 move |this, _, window, cx| this.pick_replay_source_for_lap(&pick_id, window, cx),
             )),
         );
+        if self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .is_some_and(|summary| summary.published.is_none())
+        {
+            let publish_id = lap_id.clone();
+            row = row.child(
+                action_button("publish-player", "Publish", "", false).on_click(cx.listener(
+                    move |this, _, window, cx| this.request_publish_lap(&publish_id, window, cx),
+                )),
+            );
+        }
         let compare_candidates = self
             .library
             .iter()

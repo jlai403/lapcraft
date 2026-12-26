@@ -3298,6 +3298,7 @@ dependencies = [
 name = "lapcraft-app"
 version = "0.1.0"
 dependencies = [
+ "lapcraft-community",
  "lapcraft-conformance",
  "lapcraft-domain",
  "lapcraft-formats",
@@ -3307,6 +3308,17 @@ dependencies = [
  "serde_json",
  "time",
  "ureq",
+ "uuid",
+]
+
+[[package]]
+name = "lapcraft-community"
+version = "0.1.0"
+dependencies = [
+ "lapcraft-formats",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "uuid",
 ]
 
@@ -3391,6 +3403,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "lapcraft-app",
+ "lapcraft-community",
  "lapcraft-domain",
  "lapcraft-formats",
  "lapcraft-media",
