@@ -5,15 +5,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lapcraft_app::secrets::{
-    ACCOUNT_SESSION_TOKEN, CommunitySession, MemorySecretStore, SESSION_NOT_REMEMBERED_NOTICE,
-    SESSION_REMOVE_FAILED_NOTICE, SecretError, SecretStore,
+    ACCOUNT_ID_KEY, ACCOUNT_SESSION_TOKEN, CommunitySession, MemorySecretStore,
+    SESSION_NOT_REMEMBERED_NOTICE, SESSION_REMOVE_FAILED_NOTICE, SecretError, SecretStore,
 };
 use lapcraft_app::{
-    download_fetched_replay, fetch_lap_to_library, fetched_replay_staging_path, local_remove_lap,
-    unpublish_lap,
+    AccountIdentity, download_fetched_replay, fetch_clip, fetch_lap_to_library,
+    fetched_replay_staging_path, local_remove_lap, reconcile_published_refs, resolve_account_id,
+    restore_own_lap, unpublish_lap,
 };
 use lapcraft_community::{
-    AccountProfile, BoardPage, BrowseQuery, ClipDownload, ClipPart, ClipSink, ClipTicket,
+    AccountProfile, BoardLap, BoardPage, BrowseQuery, ClipDownload, ClipPart, ClipSink, ClipTicket,
     CommunityApi, CommunityError, FetchedLap, LapMetadata, PublishedLap,
 };
 use lapcraft_domain::Sample;
@@ -58,12 +59,29 @@ fn fetched_record(id: &str) -> LapRecord {
         published: Some(PublishedRef {
             id: id.to_owned(),
             published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+            account_id: None,
         }),
     }
 }
 
 fn telemetry() -> Vec<u8> {
     encode_telemetry(&[Sample::test_sample(0, 1, 0)])
+}
+
+fn board_lap(id: &str, published_at: &str) -> BoardLap {
+    BoardLap {
+        id: id.to_owned(),
+        lap_time_ms: 95_842,
+        track_id: "suzuka".to_owned(),
+        track_label: "Suzuka Circuit".to_owned(),
+        car_name: "Dallara SF23".to_owned(),
+        driver_psn_id: Some("other_driver".to_owned()),
+        driver_country: Some("JP".to_owned()),
+        captured_at: "2026-12-11T20:00:00Z".to_owned(),
+        published_at: Some(published_at.to_owned()),
+        event: None,
+        has_clip: true,
+    }
 }
 
 #[derive(Default)]
@@ -74,6 +92,8 @@ struct FakeState {
     download_calls: Vec<String>,
     fail_download: bool,
     fail_unpublish: bool,
+    me_result: Option<Result<AccountProfile, CommunityError>>,
+    me_calls: usize,
 }
 
 struct FakeApi {
@@ -109,6 +129,14 @@ impl FakeApi {
     fn set_fail_unpublish(&self, fail: bool) {
         self.state.lock().unwrap().fail_unpublish = fail;
     }
+
+    fn set_me_result(&self, result: Result<AccountProfile, CommunityError>) {
+        self.state.lock().unwrap().me_result = Some(result);
+    }
+
+    fn me_calls(&self) -> usize {
+        self.state.lock().unwrap().me_calls
+    }
 }
 
 impl CommunityApi for FakeApi {
@@ -125,7 +153,12 @@ impl CommunityApi for FakeApi {
     }
 
     fn me(&self) -> Result<AccountProfile, CommunityError> {
-        Err(CommunityError::Failed("not used".to_owned()))
+        let mut state = self.state.lock().unwrap();
+        state.me_calls += 1;
+        state
+            .me_result
+            .clone()
+            .unwrap_or_else(|| Err(CommunityError::Failed("not used".to_owned())))
     }
 
     fn set_psn(&self, _psn: Option<&str>) -> Result<AccountProfile, CommunityError> {
@@ -591,6 +624,7 @@ fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
             Some(PublishedRef {
                 id: server_id.to_owned(),
                 published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: None,
             }),
         )
         .unwrap();
@@ -613,6 +647,7 @@ fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
             Some(PublishedRef {
                 id: server_id.to_owned(),
                 published_at: None,
+                account_id: None,
             }),
         ),
         Err(LapError::PublishedIdRetired)
@@ -634,4 +669,380 @@ fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
     assert!(store.has_lap(lap_id));
     assert!(local_remove_lap(&store, lap_id));
     assert!(!store.has_lap(lap_id));
+}
+
+#[test]
+fn session_stores_account_id_beside_token_and_clears_both() {
+    let backend = Arc::new(MemorySecretStore::new());
+    let session = CommunitySession::new(backend.clone());
+    assert_eq!(session.account_id(), None);
+    session.remember("token_secret_value");
+    session.save_account_id("account-1");
+    assert_eq!(session.account_id().as_deref(), Some("account-1"));
+    assert_eq!(
+        backend.get(ACCOUNT_ID_KEY).unwrap().as_deref(),
+        Some("account-1")
+    );
+
+    let reopened = CommunitySession::new(backend.clone());
+    assert_eq!(reopened.token().as_deref(), Some("token_secret_value"));
+    assert_eq!(reopened.account_id().as_deref(), Some("account-1"));
+
+    reopened.remember("token_two");
+    assert_eq!(reopened.account_id(), None);
+    assert_eq!(backend.get(ACCOUNT_ID_KEY).unwrap(), None);
+
+    reopened.save_account_id("account-2");
+    reopened.clear();
+    assert_eq!(reopened.account_id(), None);
+    assert_eq!(backend.get(ACCOUNT_ID_KEY).unwrap(), None);
+}
+
+#[test]
+fn resolve_account_id_returns_stored_id_without_calling_me() {
+    let backend = Arc::new(MemorySecretStore::new());
+    let session = CommunitySession::new(backend);
+    session.remember("token");
+    session.save_account_id("account-1");
+    let api = FakeApi::new(None);
+
+    assert_eq!(
+        resolve_account_id(&api, &session),
+        AccountIdentity::Resolved("account-1".to_owned())
+    );
+    assert_eq!(api.me_calls(), 0);
+}
+
+#[test]
+fn resolve_account_id_backfills_missing_id_and_persists_it() {
+    let backend = Arc::new(MemorySecretStore::new());
+    let session = CommunitySession::new(backend.clone());
+    session.remember("token");
+    let api = FakeApi::new(None);
+    api.set_me_result(Ok(AccountProfile {
+        id: "account-1".to_owned(),
+        email: "driver@example.com".to_owned(),
+        psn: None,
+    }));
+
+    assert_eq!(
+        resolve_account_id(&api, &session),
+        AccountIdentity::Resolved("account-1".to_owned())
+    );
+    assert_eq!(session.account_id().as_deref(), Some("account-1"));
+    assert_eq!(
+        backend.get(ACCOUNT_ID_KEY).unwrap().as_deref(),
+        Some("account-1")
+    );
+    assert_eq!(api.me_calls(), 1);
+}
+
+#[test]
+fn resolve_account_id_clears_unauthorized_and_surfaces_unavailable() {
+    let backend = Arc::new(MemorySecretStore::new());
+    let session = CommunitySession::new(backend.clone());
+    session.remember("token");
+    let api = FakeApi::new(None);
+    api.set_me_result(Err(CommunityError::Unauthorized));
+    assert_eq!(
+        resolve_account_id(&api, &session),
+        AccountIdentity::SignedOut
+    );
+    assert_eq!(session.token(), None);
+    assert_eq!(session.account_id(), None);
+
+    let session = CommunitySession::new(backend.clone());
+    session.remember("token");
+    api.set_me_result(Err(CommunityError::Unavailable(
+        "Could not reach the community.".to_owned(),
+    )));
+    assert_eq!(
+        resolve_account_id(&api, &session),
+        AccountIdentity::Unavailable("Could not reach the community.".to_owned())
+    );
+    assert_eq!(session.token().as_deref(), Some("token"));
+    assert_eq!(session.account_id(), None);
+}
+
+#[test]
+fn resolve_account_id_is_signed_out_without_a_token() {
+    let backend = Arc::new(MemorySecretStore::new());
+    let session = CommunitySession::new(backend);
+    let api = FakeApi::new(None);
+    assert_eq!(
+        resolve_account_id(&api, &session),
+        AccountIdentity::SignedOut
+    );
+    assert_eq!(api.me_calls(), 0);
+}
+
+#[test]
+fn reconcile_updates_active_refs_and_binds_legacy_refs_only_from_own_list() {
+    let root = temp_root("reconcile");
+    let store = LapStore::new(&root);
+    let make = |id: &str, published: PublishedRef, origin: LapOrigin| {
+        let mut record = LapRecord::new("2026-12-11T20:00:00Z", 90_000);
+        record.origin = origin;
+        record.published = Some(published);
+        store.save(id, &record).unwrap();
+    };
+    make(
+        "active",
+        PublishedRef {
+            id: "server-active".to_owned(),
+            published_at: Some("2026-12-11T20:00:00Z".to_owned()),
+            account_id: Some("acct-a".to_owned()),
+        },
+        LapOrigin::Captured,
+    );
+    make(
+        "missing",
+        PublishedRef {
+            id: "server-missing".to_owned(),
+            published_at: Some("2026-12-11T20:00:00Z".to_owned()),
+            account_id: Some("acct-a".to_owned()),
+        },
+        LapOrigin::Captured,
+    );
+    make(
+        "legacy",
+        PublishedRef {
+            id: "server-legacy".to_owned(),
+            published_at: Some("2026-12-11T20:00:00Z".to_owned()),
+            account_id: None,
+        },
+        LapOrigin::Captured,
+    );
+    make(
+        "legacy-absent",
+        PublishedRef {
+            id: "server-absent".to_owned(),
+            published_at: Some("2026-12-11T20:00:00Z".to_owned()),
+            account_id: None,
+        },
+        LapOrigin::Captured,
+    );
+    make(
+        "other",
+        PublishedRef {
+            id: "server-other".to_owned(),
+            published_at: Some("2026-12-11T20:00:00Z".to_owned()),
+            account_id: Some("acct-b".to_owned()),
+        },
+        LapOrigin::Captured,
+    );
+    make(
+        "fetched",
+        PublishedRef {
+            id: "server-fetched".to_owned(),
+            published_at: Some("2026-12-11T20:00:00Z".to_owned()),
+            account_id: None,
+        },
+        LapOrigin::Fetched,
+    );
+
+    let rows = vec![
+        board_lap("server-active", "2026-12-11T21:00:00Z"),
+        board_lap("server-legacy", "2026-12-11T21:00:00Z"),
+        board_lap("server-other", "2026-12-11T21:00:00Z"),
+        board_lap("server-fetched", "2026-12-11T21:00:00Z"),
+    ];
+    reconcile_published_refs(&store, "acct-a", &rows);
+
+    let active = store.load("active").unwrap().published.unwrap();
+    assert_eq!(active.published_at.as_deref(), Some("2026-12-11T21:00:00Z"));
+    assert_eq!(active.account_id.as_deref(), Some("acct-a"));
+    assert_eq!(
+        store
+            .load("missing")
+            .unwrap()
+            .published
+            .unwrap()
+            .published_at
+            .as_deref(),
+        Some("2026-12-11T20:00:00Z")
+    );
+    let legacy = store.load("legacy").unwrap().published.unwrap();
+    assert_eq!(legacy.account_id.as_deref(), Some("acct-a"));
+    assert_eq!(legacy.published_at.as_deref(), Some("2026-12-11T21:00:00Z"));
+    assert_eq!(
+        store
+            .load("legacy-absent")
+            .unwrap()
+            .published
+            .unwrap()
+            .account_id,
+        None
+    );
+    assert_eq!(
+        store
+            .load("other")
+            .unwrap()
+            .published
+            .unwrap()
+            .account_id
+            .as_deref(),
+        Some("acct-b")
+    );
+    assert_eq!(
+        store
+            .load("other")
+            .unwrap()
+            .published
+            .unwrap()
+            .published_at
+            .as_deref(),
+        Some("2026-12-11T20:00:00Z")
+    );
+    assert_eq!(
+        store.load("fetched").unwrap().published.unwrap().account_id,
+        None
+    );
+}
+
+#[test]
+fn restore_own_lap_writes_captured_lap_and_is_idempotent() {
+    let root = temp_root("restore");
+    let store = LapStore::new(&root);
+    let api = FakeApi::new(Some(FetchedLap {
+        id: "server-1".to_owned(),
+        record: fetched_record("server-1"),
+        telemetry: telemetry(),
+    }));
+
+    let local = restore_own_lap(&api, &store, "server-1", "acct-a").unwrap();
+    assert_eq!(local, "server-1");
+    assert_eq!(api.fetch_calls(), vec!["server-1"]);
+    let record = store.load("server-1").unwrap();
+    assert_eq!(record.origin, LapOrigin::Captured);
+    assert_eq!(record.schema_version, 4);
+    assert_eq!(
+        record.published.as_ref().unwrap().account_id.as_deref(),
+        Some("acct-a")
+    );
+    assert_eq!(
+        record.published.as_ref().unwrap().published_at.as_deref(),
+        Some("2026-12-12T00:00:00Z")
+    );
+    assert!(store.read_samples("server-1").is_ok());
+    let summary = store.summaries(Some("acct-a")).single_one();
+    assert!(summary.published_here);
+
+    let mut edited = store.load("server-1").unwrap();
+    edited.track_label = "Edited locally".to_owned();
+    store.save("server-1", &edited).unwrap();
+    let again = restore_own_lap(&api, &store, "server-1", "acct-a").unwrap();
+    assert_eq!(again, "server-1");
+    assert_eq!(api.fetch_calls(), vec!["server-1"]);
+    assert_eq!(
+        store.load("server-1").unwrap().track_label,
+        "Edited locally"
+    );
+}
+
+#[test]
+fn restore_own_lap_opens_existing_local_copy_without_fetching() {
+    let root = temp_root("restore-local");
+    let store = LapStore::new(&root);
+    let mut record = LapRecord::new("2026-12-11T20:00:00Z", 90_000);
+    record.published = Some(PublishedRef {
+        id: "server-1".to_owned(),
+        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        account_id: Some("acct-a".to_owned()),
+    });
+    store.save("local-9", &record).unwrap();
+    let api = FakeApi::new(Some(FetchedLap {
+        id: "server-1".to_owned(),
+        record: fetched_record("server-1"),
+        telemetry: telemetry(),
+    }));
+
+    let local = restore_own_lap(&api, &store, "server-1", "acct-a").unwrap();
+    assert_eq!(local, "local-9");
+    assert!(api.fetch_calls().is_empty());
+    assert!(!store.has_lap("server-1"));
+}
+
+#[test]
+fn restore_own_lap_refused_fetch_writes_nothing() {
+    let root = temp_root("restore-refused");
+    let store = LapStore::new(&root);
+    let api = FakeApi::new(None);
+    let error = restore_own_lap(&api, &store, "server-1", "acct-a").unwrap_err();
+    assert_eq!(error, CommunityError::NotFound);
+    assert!(store.summaries(None).is_empty());
+}
+
+#[test]
+fn fetch_clip_allows_fetched_or_active_published_ref_for_the_account() {
+    let root = temp_root("fetch-clip");
+    let store = LapStore::new(&root);
+    let api = FakeApi::new(None);
+    store
+        .write_fetched("fetched-1", &fetched_record("fetched-1"), &telemetry())
+        .unwrap();
+    let mut own = LapRecord::new("2026-12-11T20:00:00Z", 90_000);
+    own.published = Some(PublishedRef {
+        id: "server-7".to_owned(),
+        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        account_id: Some("acct-a".to_owned()),
+    });
+    store.save("own-1", &own).unwrap();
+    let mut other = own.clone();
+    other.published = Some(PublishedRef {
+        id: "server-8".to_owned(),
+        published_at: None,
+        account_id: Some("acct-b".to_owned()),
+    });
+    store.save("other-1", &other).unwrap();
+    let mut legacy = own.clone();
+    legacy.published = Some(PublishedRef {
+        id: "server-9".to_owned(),
+        published_at: None,
+        account_id: None,
+    });
+    store.save("legacy-1", &legacy).unwrap();
+    store
+        .save(
+            "unpublished-1",
+            &LapRecord::new("2026-12-11T20:00:00Z", 90_000),
+        )
+        .unwrap();
+
+    assert_eq!(
+        fetch_clip(&api, &store, "fetched-1", None, false, &mut |_, _| {}).unwrap(),
+        4
+    );
+    assert_eq!(
+        fetch_clip(&api, &store, "own-1", Some("acct-a"), false, &mut |_, _| {}).unwrap(),
+        4
+    );
+    assert!(store.lap_dir("own-1").unwrap().join("replay.mp4").is_file());
+    assert_eq!(
+        api.download_calls(),
+        vec!["fetched-1".to_owned(), "server-7".to_owned()]
+    );
+    for (id, account) in [
+        ("other-1", Some("acct-a")),
+        ("legacy-1", Some("acct-a")),
+        ("unpublished-1", Some("acct-a")),
+        ("own-1", Some("acct-b")),
+        ("own-1", None),
+    ] {
+        let error = fetch_clip(&api, &store, id, account, false, &mut |_, _| {})
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), Some("forbidden"));
+    }
+}
+
+trait SingleOne<T> {
+    fn single_one(self) -> T;
+}
+
+impl<T> SingleOne<T> for Vec<T> {
+    fn single_one(mut self) -> T {
+        assert_eq!(self.len(), 1);
+        self.remove(0)
+    }
 }

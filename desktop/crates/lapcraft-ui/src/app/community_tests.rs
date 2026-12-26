@@ -82,6 +82,7 @@ fn fetched_record(id: &str) -> LapRecord {
         published: Some(PublishedRef {
             id: id.to_owned(),
             published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+            account_id: None,
         }),
     }
 }
@@ -163,6 +164,8 @@ struct FakeState {
     set_psn_fail: Option<CommunityError>,
     browse_pages: VecDeque<Result<BoardPage, CommunityError>>,
     browse_queries: Vec<BrowseQuery>,
+    own_pages: VecDeque<Result<BoardPage, CommunityError>>,
+    own_cursors: Vec<Option<String>>,
     browse_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
     fetched: Option<FetchedLap>,
     fetch_fail: Option<CommunityError>,
@@ -204,6 +207,7 @@ impl FakeApi {
             state: Mutex::new(FakeState {
                 sign_in_token: "token_test_value".to_owned(),
                 profile: Some(AccountProfile {
+                    id: "account-1".to_owned(),
                     email: "driver@example.com".to_owned(),
                     psn: Some("owner_psn".to_owned()),
                 }),
@@ -219,6 +223,7 @@ impl FakeApi {
         {
             let mut state = api.state.lock().unwrap();
             state.profile = Some(AccountProfile {
+                id: "account-1".to_owned(),
                 email: email.to_owned(),
                 psn: psn.map(str::to_owned),
             });
@@ -228,6 +233,14 @@ impl FakeApi {
 
     fn set_browse(&self, pages: impl IntoIterator<Item = Result<BoardPage, CommunityError>>) {
         self.state.lock().unwrap().browse_pages = pages.into_iter().collect();
+    }
+
+    fn set_own_pages(&self, pages: impl IntoIterator<Item = Result<BoardPage, CommunityError>>) {
+        self.state.lock().unwrap().own_pages = pages.into_iter().collect();
+    }
+
+    fn own_cursors(&self) -> Vec<Option<String>> {
+        self.state.lock().unwrap().own_cursors.clone()
     }
 
     fn set_fetched(&self, fetched: FetchedLap) {
@@ -292,6 +305,16 @@ impl FakeApi {
 
     fn set_me_fail(&self, error: Option<CommunityError>) {
         self.state.lock().unwrap().me_fail = error;
+    }
+
+    fn set_profile_id(&self, id: &str) {
+        let mut state = self.state.lock().unwrap();
+        let profile = state.profile.get_or_insert_with(|| AccountProfile {
+            id: id.to_owned(),
+            email: "driver@example.com".to_owned(),
+            psn: None,
+        });
+        profile.id = id.to_owned();
     }
 
     fn set_remote_settings(&self, settings: BTreeMap<String, String>) {
@@ -384,6 +407,7 @@ impl CommunityApi for FakeApi {
             return Err(error);
         }
         Ok(state.profile.clone().unwrap_or(AccountProfile {
+            id: "account-1".to_owned(),
             email: String::new(),
             psn: None,
         }))
@@ -396,6 +420,7 @@ impl CommunityApi for FakeApi {
             return Err(error);
         }
         let mut profile = state.profile.clone().unwrap_or(AccountProfile {
+            id: "account-1".to_owned(),
             email: String::new(),
             psn: None,
         });
@@ -458,6 +483,18 @@ impl CommunityApi for FakeApi {
         }
         let mut state = self.state.lock().unwrap();
         state.browse_pages.pop_front().unwrap_or_else(|| {
+            Ok(BoardPage {
+                laps: Vec::new(),
+                next: None,
+            })
+        })
+    }
+
+    fn own_laps(&self, cursor: Option<&str>) -> Result<BoardPage, CommunityError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("own_laps:{cursor:?}"));
+        state.own_cursors.push(cursor.map(str::to_owned));
+        state.own_pages.pop_front().unwrap_or_else(|| {
             Ok(BoardPage {
                 laps: Vec::new(),
                 next: None,
@@ -678,6 +715,9 @@ fn store_token(secrets: &MemorySecretStore) {
     secrets
         .set(ACCOUNT_SESSION_TOKEN, "token_test_value")
         .unwrap();
+    secrets
+        .set(lapcraft_app::ACCOUNT_ID_KEY, "account-1")
+        .unwrap();
 }
 
 fn set_field(
@@ -890,10 +930,21 @@ fn signed_out_community_makes_no_requests_until_sign_in() {
                 );
                 assert_eq!(app.profile_book.owner_psn.as_deref(), Some("owner_psn"));
                 assert_eq!(app.community.browse_laps.len(), 0);
+                assert_eq!(
+                    app.community_session.account_id().as_deref(),
+                    Some("account-1")
+                );
             });
             assert_eq!(
                 secrets.get(ACCOUNT_SESSION_TOKEN).unwrap().as_deref(),
                 Some("token_test_value")
+            );
+            assert_eq!(
+                secrets
+                    .get(lapcraft_app::ACCOUNT_ID_KEY)
+                    .unwrap()
+                    .as_deref(),
+                Some("account-1")
             );
             let saved = fs::read_to_string(&config_path).unwrap();
             assert!(!saved.contains("token_test_value"));
@@ -925,6 +976,13 @@ fn signed_out_community_makes_no_requests_until_sign_in() {
                 Some("token_test_value")
             );
             assert_eq!(secrets.get(ACCOUNT_SESSION_TOKEN).unwrap().as_deref(), None);
+            assert_eq!(
+                secrets
+                    .get(lapcraft_app::ACCOUNT_ID_KEY)
+                    .unwrap()
+                    .as_deref(),
+                None
+            );
         },
     );
 }
@@ -1429,6 +1487,7 @@ fn unpublish_confirms_server_deletion_and_keeps_local_lap() {
             Some(PublishedRef {
                 id: "lap-server-one".to_owned(),
                 published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
             }),
         )
         .unwrap();
@@ -1877,6 +1936,7 @@ fn upload_cancel_resumes_from_recorded_part_via_shortcut() {
             Some(PublishedRef {
                 id: "lap-server-up".to_owned(),
                 published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
             }),
         )
         .unwrap();
@@ -2118,6 +2178,7 @@ fn settings_changes_during_in_flight_sync_are_preserved_and_resynced() {
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
         entity.update(cx, |app, _| {
             app.community.account_profile = Some(AccountProfile {
+                id: "account-1".to_owned(),
                 email: "driver@example.com".to_owned(),
                 psn: Some("owner_psn".to_owned()),
             });
@@ -2174,6 +2235,7 @@ fn settings_sync_disconnect_clears_task_state_and_restores_sync() {
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
         entity.update(cx, |app, _| {
             app.community.account_profile = Some(AccountProfile {
+                id: "account-1".to_owned(),
                 email: "driver@example.com".to_owned(),
                 psn: Some("owner_psn".to_owned()),
             });
@@ -2360,6 +2422,7 @@ fn completed_unpublish_survives_cancel_after_request_started() {
             Some(PublishedRef {
                 id: "lap-server-cancel".to_owned(),
                 published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
             }),
         )
         .unwrap();
@@ -3017,6 +3080,10 @@ fn delete_confirmation_copy_mentions_published_server_copy() {
     let published = delete_confirmation_text("1:30.000 · Suzuka Circuit · Test Car", true);
     assert!(published.contains("stays on the community server"));
     assert!(published.contains("unpublish"));
+    assert!(published.contains("It stays in the community until you unpublish it."));
+    let elsewhere =
+        delete_confirmation_text_for("1:30.000 · Suzuka Circuit · Test Car", false, true);
+    assert!(elsewhere.contains("It stays in the community under the account that published it."));
     let local = delete_confirmation_text("1:30.000 · Suzuka Circuit · Test Car", false);
     assert!(!local.contains("community server"));
 }
@@ -3046,4 +3113,525 @@ fn auto_publish_defaults_off_and_settings_toggle_persists() {
         entity.update(cx, |app, cx| app.toggle_auto_publish(cx));
         entity.read_with(cx, |app, _| assert!(!app.settings.auto_publish));
     });
+}
+
+#[test]
+fn account_identity_backfills_missing_id_and_surfaces_unavailable_retry() {
+    let paths = temp_paths("identity-retry");
+    save_lap(
+        &paths,
+        "lap-own",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-own",
+            Some(PublishedRef {
+                id: "lap-server-1".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_me_fail(Some(CommunityError::Unavailable("offline".to_owned())));
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets
+        .set(ACCOUNT_SESSION_TOKEN, "token_test_value")
+        .unwrap();
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(
+        paths,
+        secrets.clone(),
+        api.clone(),
+        analytics,
+        |entity, cx| {
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.community_signed_in());
+                assert_eq!(app.community_session.account_id(), None);
+                assert_eq!(app.community.identity_error.as_deref(), Some("offline"));
+                assert!(!app.library[0].published_here);
+            });
+            api.set_me_fail(None);
+            entity.update(cx, |app, cx| app.retry_identity(cx));
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.community_session.account_id().as_deref(),
+                    Some("account-1")
+                );
+                assert_eq!(app.community.identity_error, None);
+                assert!(app.library[0].published_here);
+                assert!(!app.library[0].published_elsewhere);
+            });
+            assert_eq!(
+                secrets
+                    .get(lapcraft_app::ACCOUNT_ID_KEY)
+                    .unwrap()
+                    .as_deref(),
+                Some("account-1")
+            );
+        },
+    );
+}
+
+#[test]
+fn account_identity_unauthorized_clears_token_and_keeps_local_library() {
+    let paths = temp_paths("identity-unauthorized");
+    save_lap(
+        &paths,
+        "lap-local",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_me_fail(Some(CommunityError::Unauthorized));
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets
+        .set(ACCOUNT_SESSION_TOKEN, "token_test_value")
+        .unwrap();
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api, analytics, |entity, cx| {
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(!app.community_signed_in());
+            assert_eq!(app.community_session.token(), None);
+            assert_eq!(app.community_session.account_id(), None);
+            assert!(app.store.has_lap("lap-local"));
+            assert!(
+                app.library
+                    .iter()
+                    .any(|summary| summary.lap_id == "lap-local")
+            );
+        });
+    });
+}
+
+#[test]
+fn yours_loads_every_page_and_binds_legacy_ref_from_the_own_list() {
+    let paths = temp_paths("yours-pages");
+    save_lap(
+        &paths,
+        "local-1",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "local-1",
+            Some(PublishedRef {
+                id: "lap-1".to_owned(),
+                published_at: Some("2026-12-11T20:00:00Z".to_owned()),
+                account_id: None,
+            }),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_own_pages([
+        Ok(BoardPage {
+            laps: vec![board_lap("lap-1", "Suzuka Circuit", 95_842)],
+            next: Some("cursor-1".to_owned()),
+        }),
+        Ok(BoardPage {
+            laps: vec![board_lap("lap-2", "Monza", 96_000)],
+            next: None,
+        }),
+    ]);
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.update(cx, |app, cx| {
+            app.select_community_tab(CommunityTab::Yours, cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.yours_rows.len(), 2);
+            assert_eq!(app.community.yours_rows[0].id, "lap-1");
+            assert_eq!(app.community.yours_rows[1].id, "lap-2");
+            assert_eq!(
+                app.yours_local_for("lap-1")
+                    .map(|summary| summary.lap_id.as_str()),
+                Some("local-1")
+            );
+            assert!(app.yours_local_for("lap-2").is_none());
+            let record = app.store.load("local-1").unwrap();
+            let published = record.published.unwrap();
+            assert_eq!(published.account_id.as_deref(), Some("account-1"));
+            assert_eq!(
+                published.published_at.as_deref(),
+                Some("2026-12-12T00:00:00Z")
+            );
+            let summary = app
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == "local-1")
+                .unwrap();
+            assert!(summary.published_here);
+            assert!(!summary.published_elsewhere);
+        });
+        assert_eq!(api.own_cursors(), vec![None, Some("cursor-1".to_owned())]);
+    });
+}
+
+#[test]
+fn yours_download_restores_own_lap_as_captured_and_opens_it() {
+    let paths = temp_paths("yours-download");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_own_pages([Ok(BoardPage {
+        laps: vec![board_lap("lap-1", "Suzuka Circuit", 95_842)],
+        next: None,
+    })]);
+    api.set_fetched(FetchedLap {
+        id: "lap-1".to_owned(),
+        record: fetched_record("lap-1"),
+        telemetry: encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+    });
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.update(cx, |app, cx| {
+            app.select_community_tab(CommunityTab::Yours, cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.yours_rows.len(), 1);
+            assert!(app.yours_local_for("lap-1").is_none());
+        });
+        entity.update(cx, |app, cx| app.download_own_lap("lap-1", cx));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let record = app.store.load("lap-1").unwrap();
+            assert_eq!(record.origin, LapOrigin::Captured);
+            assert_eq!(record.schema_version, 4);
+            assert_eq!(
+                record.published.as_ref().unwrap().account_id.as_deref(),
+                Some("account-1")
+            );
+            assert_eq!(
+                record.published.as_ref().unwrap().published_at.as_deref(),
+                Some("2026-12-12T00:00:00Z")
+            );
+            assert_eq!(
+                app.player.as_ref().map(|player| player.lap_id.as_str()),
+                Some("lap-1")
+            );
+            assert!(
+                app.library
+                    .iter()
+                    .any(|summary| summary.lap_id == "lap-1" && summary.published_here)
+            );
+        });
+    });
+}
+
+#[test]
+fn yours_unpublish_clears_local_ref_and_reloads_server_list() {
+    let paths = temp_paths("yours-unpublish");
+    save_lap(
+        &paths,
+        "local-1",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "local-1",
+            Some(PublishedRef {
+                id: "lap-1".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_own_pages([Ok(BoardPage {
+        laps: vec![board_lap("lap-1", "Suzuka Circuit", 95_842)],
+        next: None,
+    })]);
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.update(cx, |app, cx| {
+            app.select_community_tab(CommunityTab::Yours, cx);
+        });
+        drive(&entity, cx);
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.request_unpublish_selected(window, cx));
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::ConfirmUnpublish));
+        });
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert!(app.store.load("local-1").unwrap().published.is_none());
+            assert!(!app.library[0].published_here);
+        });
+        assert_eq!(api.unpublish_calls(), vec!["lap-1".to_owned()]);
+        assert!(api.own_cursors().len() >= 2);
+    });
+}
+
+#[test]
+fn library_survives_sign_out_and_account_switch_including_fetched_laps() {
+    let paths = temp_paths("library-account-switch");
+    save_lap(
+        &paths,
+        "lap-a",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-a",
+            Some(PublishedRef {
+                id: "server-a".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    store
+        .write_fetched(
+            "lap-fetched",
+            &fetched_record("lap-fetched"),
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets
+        .set(ACCOUNT_SESSION_TOKEN, "token_test_value")
+        .unwrap();
+    secrets.set(lapcraft_app::ACCOUNT_ID_KEY, "acct-b").unwrap();
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(
+        paths.clone(),
+        secrets,
+        api.clone(),
+        analytics,
+        |entity, cx| {
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.library.len(), 2);
+                let captured = app
+                    .library
+                    .iter()
+                    .find(|summary| summary.lap_id == "lap-a")
+                    .unwrap();
+                assert!(!captured.published_here);
+                assert!(captured.published_elsewhere);
+                let fetched = app
+                    .library
+                    .iter()
+                    .find(|summary| summary.lap_id == "lap-fetched")
+                    .unwrap();
+                assert_eq!(fetched.origin, LapOrigin::Fetched);
+                assert!(!fetched.published_here);
+                assert!(!fetched.published_elsewhere);
+            });
+            entity.update(cx, |app, cx| app.sign_out_community(cx));
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.library.len(), 2);
+                assert!(app.store.has_lap("lap-a"));
+                assert!(app.store.has_lap("lap-fetched"));
+                assert!(
+                    app.library
+                        .iter()
+                        .all(|summary| !summary.published_here && !summary.published_elsewhere)
+                );
+            });
+            api.set_profile_id("acct-a");
+            sign_in_via_code(&entity, cx, "driver@example.com", "123456");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.library.len(), 2);
+                let captured = app
+                    .library
+                    .iter()
+                    .find(|summary| summary.lap_id == "lap-a")
+                    .unwrap();
+                assert!(captured.published_here);
+                assert!(!captured.published_elsewhere);
+                assert!(app.library.iter().any(|summary| {
+                    summary.lap_id == "lap-fetched" && summary.origin == LapOrigin::Fetched
+                }));
+            });
+        },
+    );
+}
+
+#[test]
+fn published_by_another_account_has_no_publish_unpublish_or_upload_actions() {
+    let paths = temp_paths("other-account-actions");
+    save_lap(
+        &paths,
+        "lap-a",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-a",
+            Some(PublishedRef {
+                id: "server-a".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    fs::write(paths.data_dir.join("laps/lap-a/replay.mp4"), b"clip").unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets
+        .set(ACCOUNT_SESSION_TOKEN, "token_test_value")
+        .unwrap();
+    secrets.set(lapcraft_app::ACCOUNT_ID_KEY, "acct-b").unwrap();
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        drive(&entity, cx);
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-a", window, cx);
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert!(
+                app.notice_text()
+                    .unwrap_or_default()
+                    .contains("another account")
+            );
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_unpublish_lap("lap-a".to_owned(), window, cx);
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert!(
+                app.notice_text()
+                    .unwrap_or_default()
+                    .contains("not published from this account")
+            );
+        });
+        entity.update(cx, |app, cx| app.start_upload_replay("lap-a", None, cx));
+        entity.read_with(cx, |app, _| {
+            assert!(
+                app.notice_text()
+                    .unwrap_or_default()
+                    .contains("not published from this account")
+            );
+            assert!(app.community.upload.is_none());
+        });
+        assert!(api.calls().is_empty());
+    });
+}
+
+#[test]
+fn own_published_lap_without_replay_downloads_but_unpublished_captured_does_not() {
+    let paths = temp_paths("own-replay-download");
+    save_lap(
+        &paths,
+        "lap-own",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(&paths, "lap-local", "Monza", "monza", Some("owner_psn"));
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-own",
+            Some(PublishedRef {
+                id: "server-7".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("account-1".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_download_bytes(fixture_clip());
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(
+        paths.clone(),
+        secrets,
+        api.clone(),
+        analytics,
+        |entity, cx| {
+            drive(&entity, cx);
+            entity.update(cx, |app, cx| app.open_lap("lap-local", cx));
+            entity.update(cx, |app, cx| app.start_download_replay("lap-local", cx));
+            entity.read_with(cx, |app, _| {
+                assert!(
+                    app.notice_text()
+                        .unwrap_or_default()
+                        .contains("published by this account")
+                );
+            });
+            entity.update(cx, |app, cx| app.open_lap("lap-own", cx));
+            entity.update(cx, |app, cx| app.start_download_replay("lap-own", cx));
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(
+                    app.store
+                        .summary_with_account("lap-own", Some("account-1"))
+                        .unwrap()
+                        .has_replay
+                );
+                assert!(app.player.as_ref().unwrap().has_replay);
+            });
+            assert_eq!(api.download_calls(), vec!["server-7".to_owned()]);
+            assert!(paths.data_dir.join("laps/lap-own/replay.mp4").is_file());
+        },
+    );
 }

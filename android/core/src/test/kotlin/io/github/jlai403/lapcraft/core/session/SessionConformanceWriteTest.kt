@@ -29,6 +29,19 @@ class SessionConformanceWriteTest {
     }
 
     @Test
+    fun `lap record v4 fixture matches shared corpus`() {
+        val canonical = record().copy(
+            schemaVersion = 4,
+            published = PublishedRef(
+                id = "lap-public-1",
+                publishedAt = "2026-11-22T11:00:00Z",
+                accountId = "account-1",
+            ),
+        ).let { json.encodeToString(it) }
+        verifyFixture("records/lap-record-v4.json", canonical, "/records/lap-record-v4.json")
+    }
+
+    @Test
     fun `telemetry fixture matches shared corpus`() {
         val samples = listOf(
             sample(

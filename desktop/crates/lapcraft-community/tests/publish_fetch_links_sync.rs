@@ -337,6 +337,7 @@ fn publish_rejects_fetched_and_already_published_laps_before_network() {
     published.published = Some(PublishedRef {
         id: "lap-old".to_owned(),
         published_at: None,
+        account_id: None,
     });
     let error = api.publish_lap(&published, &key, b"telemetry").unwrap_err();
     assert_eq!(error.code(), Some("conflict"));

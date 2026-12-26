@@ -238,7 +238,7 @@ fn browse_sends_all_filters_and_reads_page() {
     assert_eq!(request.method.as_str(), "GET");
     assert_eq!(
         request.url,
-        "https://api.example.test/v1/community/laps?q=suzuka+circuit&kind=daily&track=suzuka&car=Dallara+SF23&sort=fastest&cursor=fastest%7E1%7El0&limit=30"
+        "https://api.example.test/v1/community/laps?q=suzuka+circuit&kind=daily&track=suzuka&car=Dallara+SF23&sort=fastest&cursor=fastest~1~l0&limit=30"
     );
 }
 
@@ -955,5 +955,66 @@ fn sign_out_with_token_uses_snapshot_token() {
     assert_eq!(
         request.header("Authorization"),
         Some("Bearer snapshot-token")
+    );
+}
+
+#[test]
+fn own_laps_reads_a_page_without_a_cursor() {
+    let transport = FakeTransport::new();
+    transport.ok(
+        r#"{"laps":[{"id":"l1","lapTimeMs":95842,"trackId":"suzuka","trackLabel":"Suzuka Circuit","carName":"Dallara SF23","driverPsnId":"Skino","driverCountry":"GB","capturedAt":"2026-12-11T20:00:00.000Z","publishedAt":"2026-12-11T20:00:10.000Z","event":null,"hasClip":false}],"next":null}"#,
+    );
+    let api = api_with(&transport);
+    let page = api.own_laps(None).unwrap();
+    assert_eq!(page.laps.len(), 1);
+    assert_eq!(page.laps[0].id, "l1");
+    assert_eq!(
+        page.laps[0].published_at.as_deref(),
+        Some("2026-12-11T20:00:10.000Z")
+    );
+    assert_eq!(page.next, None);
+    let request = transport.last_request();
+    assert_eq!(request.method.as_str(), "GET");
+    assert_eq!(request.url, "https://api.example.test/v1/me/laps");
+    assert_eq!(request.header("Authorization"), Some("Bearer token"));
+    assert_eq!(request.header("Accept"), Some("application/json"));
+}
+
+#[test]
+fn own_laps_sends_cursor_and_preserves_tilde() {
+    let transport = FakeTransport::new();
+    transport.ok(r#"{"laps":[],"next":"2026-12-11T20:00:10.000Z~l1"}"#);
+    let api = api_with(&transport);
+    let next = "2026-12-11T20:00:10.000Z~l1";
+    let page = api.own_laps(Some(next)).unwrap();
+    assert_eq!(page.next.as_deref(), Some(next));
+    let request = transport.last_request();
+    assert_eq!(request.method.as_str(), "GET");
+    assert_eq!(
+        request.url,
+        "https://api.example.test/v1/me/laps?cursor=2026-12-11T20%3A00%3A10.000Z~l1"
+    );
+
+    transport.ok(r#"{"laps":[],"next":null}"#);
+    api.own_laps_with_limit(Some(next), Some(50)).unwrap();
+    assert_eq!(
+        transport.last_request().url,
+        "https://api.example.test/v1/me/laps?cursor=2026-12-11T20%3A00%3A10.000Z~l1&limit=50"
+    );
+}
+
+#[test]
+fn own_laps_maps_unauthorized_and_suspension() {
+    let transport = FakeTransport::new();
+    transport.json(401, r#"{"code":"unauthorized"}"#);
+    transport.json(403, r#"{"code":"account_suspended"}"#);
+    let api = api_with(&transport);
+    assert_eq!(
+        api.own_laps(None).unwrap_err(),
+        CommunityError::Unauthorized
+    );
+    assert_eq!(
+        api.own_laps(None).unwrap_err(),
+        CommunityError::AccountSuspended
     );
 }

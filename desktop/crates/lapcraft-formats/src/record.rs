@@ -161,10 +161,18 @@ pub struct PublishedRef {
     pub id: String,
     #[serde(default)]
     pub published_at: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
+impl PublishedRef {
+    pub fn is_active_for(&self, account_id: Option<&str>) -> bool {
+        account_id.is_some_and(|account| self.account_id.as_deref() == Some(account))
+    }
 }
 
 fn default_schema() -> u32 {
-    3
+    4
 }
 
 fn default_sample_rate() -> i32 {
@@ -223,7 +231,7 @@ pub struct LapRecord {
 impl LapRecord {
     pub fn new(captured_at: &str, lap_time_ms: i32) -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             captured_at: captured_at.to_owned(),
             lap_time_ms,
             lap_time_source: LapTimeSource::Reported,
@@ -291,7 +299,7 @@ pub fn setup_label(tcs: Option<i32>, brake_balance: Option<i32>) -> Option<Strin
 }
 
 pub fn validate_record(record: &LapRecord) -> Result<(), String> {
-    if !(2..=3).contains(&record.schema_version) {
+    if !(2..=4).contains(&record.schema_version) {
         return Err(format!("unsupported lap schema {}", record.schema_version));
     }
     if !(0..=24 * 60 * 60 * 1000).contains(&record.lap_time_ms) {

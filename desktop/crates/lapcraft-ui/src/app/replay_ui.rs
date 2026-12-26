@@ -756,7 +756,7 @@ impl AppState {
         } else {
             let save = self
                 .store
-                .summaries()
+                .summaries(None)
                 .into_iter()
                 .find(|s| s.lap_id == lap_id);
             let has_replay = save.as_ref().is_some_and(|s| s.has_replay);
@@ -1183,6 +1183,14 @@ impl AppState {
                 .iter()
                 .find(|summary| summary.lap_id == lap_id)
                 .is_some_and(|summary| summary.replay_pending);
+        let summary = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .cloned();
+        let published_here = summary
+            .as_ref()
+            .is_some_and(|summary| summary.published_here);
         let mut row = div().flex().items_center().gap(px(8.)).pt(px(2.));
         if pending {
             let resume_id = lap_id.clone();
@@ -1193,6 +1201,42 @@ impl AppState {
                     }),
                 ),
             );
+        }
+        if published_here && !player.has_replay {
+            let job = self.fetched_replay_job(&lap_id);
+            if job.is_some_and(|job| job.running) {
+                row = row
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::AMBER))
+                            .child(self.fetch_replay_lock_text(&lap_id)),
+                    )
+                    .child(
+                        action_button("cancel-own-download", "Cancel", "", false).on_click(
+                            cx.listener(|this, _, _window, cx| this.cancel_download_replay(cx)),
+                        ),
+                    );
+            } else {
+                let download_id = lap_id.clone();
+                let retry = job.is_some_and(|job| job.error.is_some() || job.cancelled);
+                row = row.child(
+                    action_button(
+                        "download-own-replay",
+                        if retry {
+                            "Retry download"
+                        } else {
+                            "Download replay"
+                        },
+                        "",
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.start_download_replay(&download_id, cx)
+                    })),
+                );
+            }
         }
         let label = if player.has_replay {
             "Replace replay"
@@ -1207,16 +1251,34 @@ impl AppState {
                 move |this, _, window, cx| this.pick_replay_source_for_lap(&pick_id, window, cx),
             )),
         );
-        if self
-            .library
-            .iter()
-            .find(|summary| summary.lap_id == lap_id)
+        if summary
+            .as_ref()
             .is_some_and(|summary| summary.published.is_none())
         {
             let publish_id = lap_id.clone();
             row = row.child(
                 action_button("publish-player", "Publish", "", false).on_click(cx.listener(
                     move |this, _, window, cx| this.request_publish_lap(&publish_id, window, cx),
+                )),
+            );
+        }
+        if published_here {
+            if player.has_replay {
+                let upload_id = lap_id.clone();
+                row = row.child(
+                    action_button("upload-player-replay", "Upload replay", "", false).on_click(
+                        cx.listener(move |this, _, _window, cx| {
+                            this.start_upload_replay(&upload_id, None, cx)
+                        }),
+                    ),
+                );
+            }
+            let unpublish_id = lap_id.clone();
+            row = row.child(
+                action_button("unpublish-player", "Unpublish", "", false).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.request_unpublish_lap(unpublish_id.clone(), window, cx)
+                    },
                 )),
             );
         }

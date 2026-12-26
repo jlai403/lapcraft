@@ -45,7 +45,7 @@ fn setup_metadata_round_trips_through_lap_json() {
     let raw: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(root.join("laps/lap-1/lap.json")).unwrap())
             .unwrap();
-    assert_eq!(raw["schemaVersion"], 3);
+    assert_eq!(raw["schemaVersion"], 4);
     assert_eq!(raw["tyre"], "RS");
     assert!(!root.join("laps/lap-1/lap.json.tmp").exists());
 }
@@ -96,7 +96,7 @@ fn remove_replay_deletes_clip_but_keeps_telemetry_and_metadata() {
         )
         .unwrap();
 
-    assert!(store.summaries().single_one().has_replay);
+    assert!(store.summaries(None).single_one().has_replay);
     assert!(store.remove_replay("lap-1").unwrap());
     let after = store.load("lap-1").unwrap();
     assert_eq!(after.lead_in_ms, 0);
@@ -106,7 +106,7 @@ fn remove_replay_deletes_clip_but_keeps_telemetry_and_metadata() {
     assert!(!dir.join("replay.mp4.tmp").exists());
     assert!(dir.join("lap.gt7lap").exists());
     assert!(dir.join("lap.json").exists());
-    assert!(!store.summaries().single_one().has_replay);
+    assert!(!store.summaries(None).single_one().has_replay);
     assert!(!store.remove_replay("lap-1").unwrap());
 }
 
@@ -141,7 +141,7 @@ fn summaries_carry_sizes_metadata_and_order() {
     fs::write(dir.join("lap.gt7lap"), [0u8; 7]).unwrap();
     fs::write(dir.join("source.mp4"), b"12").unwrap();
 
-    let summaries = store.summaries();
+    let summaries = store.summaries(None);
     assert_eq!(summaries.len(), 2);
     assert_eq!(summaries[0].lap_id, "newer");
     assert_eq!(summaries[0].tyre, Some(TyreCompound::RacingMedium));
@@ -174,10 +174,10 @@ fn invalid_and_corrupt_laps_are_skipped_and_ids_are_checked() {
     fs::create_dir_all(root.join("laps/.hidden")).unwrap();
     assert!(store.list_ids().contains(&"good".to_owned()));
     assert!(!store.list_ids().contains(&".hidden".to_owned()));
-    assert_eq!(store.summaries().len(), 1);
+    assert_eq!(store.summaries(None).len(), 1);
     assert!(!store.delete("../good"));
     assert!(store.has_lap("good"));
-    assert_eq!(store.summaries().len(), 1);
+    assert_eq!(store.summaries(None).len(), 1);
 }
 
 fn archive_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -399,7 +399,7 @@ fn android_library_archive_fixture_imports_with_metadata_and_clip() {
     assert_eq!(samples[0].speed_mps, 42.5);
     assert_eq!(samples[0].steering, Some(0.25));
 
-    let summary = store.summaries().into_iter().next().unwrap();
+    let summary = store.summaries(None).into_iter().next().unwrap();
     assert!(summary.has_replay);
     assert_eq!(summary.video_bytes, 5);
     assert_eq!(
@@ -578,7 +578,7 @@ fn compare_requires_same_track_and_matching_event_when_tagged() {
     let store = LapStore::new(&root);
     save_empty(&store, "lap-a");
     save_empty(&store, "lap-b");
-    let summaries = store.summaries();
+    let summaries = store.summaries(None);
     let mut primary = summaries[0].clone();
     let mut candidate = summaries[1].clone();
     primary.track_id = "suzuka".to_owned();
@@ -909,6 +909,7 @@ fn fetched_record(server_id: &str) -> LapRecord {
         published: Some(lapcraft_formats::PublishedRef {
             id: server_id.to_owned(),
             published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+            account_id: None,
         }),
         ..LapRecord::new("2026-12-11T20:00:00Z", 95_842)
     }
@@ -1077,6 +1078,7 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
             Some(lapcraft_formats::PublishedRef {
                 id: "lap-server-one".to_owned(),
                 published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: None,
             }),
         )
         .unwrap()
@@ -1096,6 +1098,7 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
             Some(lapcraft_formats::PublishedRef {
                 id: "lap-server-one".to_owned(),
                 published_at: None,
+                account_id: None,
             }),
         ),
         Err(LapError::PublishedIdRetired)
@@ -1119,6 +1122,7 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
             Some(lapcraft_formats::PublishedRef {
                 id: "lap-server-two".to_owned(),
                 published_at: None,
+                account_id: None,
             }),
         )
         .unwrap()
@@ -1133,6 +1137,7 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
             Some(lapcraft_formats::PublishedRef {
                 id: "lap-server-three".to_owned(),
                 published_at: None,
+                account_id: None,
             }),
         )
         .unwrap()
@@ -1148,6 +1153,7 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
             Some(lapcraft_formats::PublishedRef {
                 id: "lap-server-two".to_owned(),
                 published_at: None,
+                account_id: None,
             }),
         ),
         Err(LapError::PublishedIdRetired)
@@ -1156,6 +1162,7 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
     fresh_record.published = Some(lapcraft_formats::PublishedRef {
         id: "lap-server-four".to_owned(),
         published_at: None,
+        account_id: None,
     });
     assert!(matches!(
         reopened.write_fetched("lap-server-one", &fresh_record, &telemetry),
@@ -1173,4 +1180,121 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
         reopened.retire_published_id("../bad"),
         Err(LapError::InvalidId)
     ));
+}
+
+#[test]
+fn summaries_mark_published_refs_for_the_signed_in_account() {
+    let root = temp_root("summaries-account");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    store
+        .mark_published(
+            "lap-1",
+            Some(lapcraft_formats::PublishedRef {
+                id: "lap-server-1".to_owned(),
+                published_at: Some("2026-11-22T11:00:00Z".to_owned()),
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+
+    let own = store.summaries(Some("acct-a")).into_iter().next().unwrap();
+    assert!(own.published_here);
+    assert!(!own.published_elsewhere);
+
+    let other = store.summaries(Some("acct-b")).into_iter().next().unwrap();
+    assert!(!other.published_here);
+    assert!(other.published_elsewhere);
+
+    let signed_out = store.summaries(None).into_iter().next().unwrap();
+    assert!(!signed_out.published_here);
+    assert!(!signed_out.published_elsewhere);
+}
+
+#[test]
+fn write_restored_writes_a_captured_lap_and_is_idempotent() {
+    let root = temp_root("write-restored");
+    let store = LapStore::new(&root);
+    let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
+    let record = fetched_record("server-1");
+    let record = LapRecord {
+        origin: lapcraft_formats::LapOrigin::Fetched,
+        published: Some(lapcraft_formats::PublishedRef {
+            id: "server-1".to_owned(),
+            published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+            account_id: Some("acct-a".to_owned()),
+        }),
+        ..record
+    };
+
+    assert!(
+        store
+            .write_restored("lap-restored", &record, &telemetry)
+            .unwrap()
+    );
+    let loaded = store.load("lap-restored").unwrap();
+    assert_eq!(loaded.origin, lapcraft_formats::LapOrigin::Captured);
+    assert_eq!(loaded.schema_version, 4);
+    assert_eq!(loaded.published, record.published);
+    assert_eq!(store.read_samples("lap-restored").unwrap().len(), 1);
+    let summary = store.summaries(Some("acct-a")).into_iter().next().unwrap();
+    assert!(summary.published_here);
+
+    let replacement = encode_telemetry(&[
+        Sample::test_sample(0, 2, 0),
+        Sample::test_sample(1_000_000_000, 3, 0),
+    ]);
+    assert!(
+        !store
+            .write_restored("lap-restored", &record, &replacement)
+            .unwrap()
+    );
+    assert_eq!(
+        store.load("lap-restored").unwrap().lap_time_ms,
+        record.lap_time_ms
+    );
+    assert_eq!(store.read_samples("lap-restored").unwrap().len(), 1);
+}
+
+#[test]
+fn v3_record_loads_and_upgrades_to_v4_on_write() {
+    let root = temp_root("v3-upgrade");
+    let dir = root.join("laps/lap-v3");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("lap.json"),
+        r#"{
+            "schemaVersion": 3,
+            "capturedAt": "2026-11-22T10:00:00Z",
+            "lapTimeMs": 90000,
+            "published": {
+                "id": "server-1",
+                "publishedAt": "2026-11-22T11:00:00Z"
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let store = LapStore::new(&root);
+    let loaded = store.load("lap-v3").unwrap();
+    assert_eq!(loaded.schema_version, 3);
+    assert_eq!(loaded.published.as_ref().unwrap().account_id, None);
+
+    let updated = store
+        .mark_published(
+            "lap-v3",
+            Some(lapcraft_formats::PublishedRef {
+                id: "server-1".to_owned(),
+                published_at: Some("2026-11-22T11:00:00Z".to_owned()),
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.schema_version, 4);
+    assert_eq!(store.load("lap-v3").unwrap().schema_version, 4);
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("lap.json")).unwrap()).unwrap();
+    assert_eq!(raw["schemaVersion"], 4);
+    assert_eq!(raw["published"]["accountId"], "acct-a");
 }

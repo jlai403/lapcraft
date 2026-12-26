@@ -69,7 +69,7 @@ pub fn refresh_events(
         match fetch_gridstats_events(transport, key, owner, now_ms) {
             Ok(Some(events)) => match cache.replace_gridstats(&events, now_ms) {
                 Ok(_) => {
-                    repair_daily_tags(store, &store.summaries());
+                    repair_daily_tags(store, &store.summaries(None));
                     result.grid_stats_written = true;
                     result.grid_stats_count = events.len();
                 }
@@ -214,7 +214,7 @@ pub fn repair_championship_tags(store: &LapStore, cached: &[CachedEvent]) -> boo
         .map(|event| (event.id.as_str(), event))
         .collect();
     let mut changed = false;
-    for summary in store.summaries() {
+    for summary in store.summaries(None) {
         let Some(tag) = summary.event.as_ref() else {
             continue;
         };
@@ -301,7 +301,7 @@ pub fn event_suggestions(
     cache: &EventCacheStore,
 ) -> Vec<EventSuggestion> {
     let mut merged = cache.events();
-    for summary in store.summaries() {
+    for summary in store.summaries(None) {
         let Some(tag) = summary.event.as_ref() else {
             continue;
         };

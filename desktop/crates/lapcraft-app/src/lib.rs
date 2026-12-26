@@ -1,3 +1,4 @@
+pub mod account;
 pub mod analytics;
 pub mod build_channel;
 mod capture;
@@ -16,6 +17,7 @@ pub mod secrets;
 pub mod settings_sync;
 pub mod update;
 
+pub use account::{AccountIdentity, ensure_account_id, resolve_account_id};
 pub use analytics::{
     AnalyticsEvent, AnalyticsGate, AnalyticsSender, POSTHOG_DEFAULT_HOST, POSTHOG_SURFACE,
     PostHogConfig, PostHogSender, install_crash_reporter, sanitize_properties,
@@ -31,8 +33,10 @@ pub use capture::{
 pub use capture_runtime::CaptureRuntime;
 pub use catalog::Catalog;
 pub use community::{
-    FetchReport, UnpublishReport, download_fetched_replay, fetch_lap_to_library,
-    fetch_lap_to_library_cancelable, fetched_replay_staging_path, local_remove_lap, unpublish_lap,
+    FetchReport, ReconcilePublishedRefs, RestoreOwnLap, UnpublishReport, download_fetched_replay,
+    download_replay_staging_path, fetch_clip, fetch_lap_to_library,
+    fetch_lap_to_library_cancelable, fetched_replay_staging_path, local_remove_lap,
+    reconcile_published_refs, restore_own_lap, unpublish_lap,
 };
 pub use events::{
     RefreshResult, auto_tag_lap, event_suggestions, refresh_events, repair_championship_tags,
@@ -57,7 +61,7 @@ pub use replay::{
     snap_to_frame, start_replay_import, start_replay_save, start_replay_stills, sync_preview,
 };
 pub use secrets::{
-    ACCOUNT_SESSION_TOKEN, CommunitySession, SESSION_NOT_REMEMBERED_NOTICE,
+    ACCOUNT_ID_KEY, ACCOUNT_SESSION_TOKEN, CommunitySession, SESSION_NOT_REMEMBERED_NOTICE,
     SESSION_REMOVE_FAILED_NOTICE, SessionStatus,
 };
 pub use settings_sync::{

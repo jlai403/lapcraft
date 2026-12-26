@@ -31,6 +31,7 @@
     "origin": "captured",
     "published": {
         "id": "lap-public-1",
-        "publishedAt": "2026-11-22T11:00:00Z"
+        "publishedAt": "2026-11-22T11:00:00Z",
+        "accountId": null
     }
 }

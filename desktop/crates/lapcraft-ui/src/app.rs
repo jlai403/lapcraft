@@ -1576,9 +1576,10 @@ impl AppState {
         let profile_book = profile_store.load();
         let event_cache_store = EventCacheStore::new(&paths.cache_dir);
         let event_cache = event_cache_store.load();
-        let summaries = store.summaries();
+        let initial_account_id = community_session.account_id();
+        let summaries = store.summaries(initial_account_id.as_deref());
         let _ = repair_daily_tags(&store, &summaries);
-        let library = store.summaries();
+        let library = store.summaries(initial_account_id.as_deref());
         if !library.is_empty() && !settings.first_run_complete {
             settings.first_run_complete = true;
             let _ = settings.save(&settings_path);
@@ -1744,6 +1745,7 @@ impl AppState {
             app.activation.set(app.settings.hide_from_dock);
         }
         app.backfill_library_metadata();
+        app.ensure_account_identity(cx);
         app.start_next_secret_op();
         app.maybe_start_stale_event_refresh(cx);
         app.refresh_diagnostics();
@@ -1999,10 +2001,19 @@ impl AppState {
         );
     }
 
+    fn current_account_id(&self) -> Option<String> {
+        if self.community_signed_in() {
+            self.community_session.account_id()
+        } else {
+            None
+        }
+    }
+
     fn refresh_library(&mut self) {
-        let summaries = self.store.summaries();
+        let account_id = self.current_account_id();
+        let summaries = self.store.summaries(account_id.as_deref());
         if repair_daily_tags(&self.store, &summaries) {
-            self.library = self.store.summaries();
+            self.library = self.store.summaries(account_id.as_deref());
         } else {
             self.library = summaries;
         }
@@ -2061,7 +2072,8 @@ impl AppState {
             }
         }
         if changed {
-            self.library = self.store.summaries();
+            let account_id = self.current_account_id();
+            self.library = self.store.summaries(account_id.as_deref());
         }
     }
 
@@ -2086,6 +2098,7 @@ impl AppState {
             self.on_settings_section_entered(cx);
         }
         if section == Section::Library {
+            self.ensure_account_identity(cx);
             self.refresh_library();
             self.maybe_start_stale_event_refresh(cx);
         }
@@ -2442,6 +2455,7 @@ impl AppState {
     }
 
     fn open_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        self.ensure_account_identity(cx);
         let Some(mut player) = self.build_player(lap_id, true) else {
             self.set_notice("Could not read lap metadata", NoticeKind::Error);
             return;
@@ -2779,6 +2793,7 @@ impl AppState {
     }
 
     fn open_edit_lap(&mut self, lap_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_account_identity(cx);
         let Some(summary) = self
             .library
             .iter()
@@ -6844,6 +6859,15 @@ impl AppState {
                                 rgb(theme::PANEL_RAISED),
                             ));
                     }
+                    if summary.published_here {
+                        badges = badges.child(pill("Published", theme::CYAN, rgba(0x2638bdf8)));
+                    } else if summary.published_elsewhere {
+                        badges = badges.child(pill(
+                            "Published by another account",
+                            theme::CYAN,
+                            rgba(0x2638bdf8),
+                        ));
+                    }
                     if summary.has_replay {
                         badges = badges.child(pill("Replay", theme::CYAN, rgba(0x2638bdf8)));
                     }
@@ -8626,12 +8650,28 @@ fn settings_panel(title: &'static str) -> Div {
 
 fn delete_confirmation_text(detail: &str, published: bool) -> String {
     if published {
+        delete_confirmation_text_for(detail, true, false)
+    } else {
+        delete_confirmation_text_for(detail, false, false)
+    }
+}
+
+fn delete_confirmation_text_for(
+    detail: &str,
+    published_here: bool,
+    published_elsewhere: bool,
+) -> String {
+    if published_here {
         format!(
-            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. The published copy stays on the community server; unpublish it first to remove it there."
+            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. The published copy stays on the community server; unpublish it first to remove it there. It stays in the community until you unpublish it."
+        )
+    } else if published_elsewhere {
+        format!(
+            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. It stays in the community under the account that published it."
         )
     } else {
         format!(
-            "{detail}. This removes the telemetry, replay clip and metadata. It cannot be undone."
+            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone."
         )
     }
 }
@@ -9124,6 +9164,12 @@ impl AppState {
                 delta.abs() as f32 / 1000.0
             )
         });
+        let summary = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == player.lap_id);
+        let published_here = summary.is_some_and(|summary| summary.published_here);
+        let published_elsewhere = summary.is_some_and(|summary| summary.published_elsewhere);
         let back_button = div()
             .id("back-to-library")
             .flex()
@@ -9181,6 +9227,17 @@ impl AppState {
                 (record.origin == LapOrigin::Fetched)
                     .then(|| pill("Read-only", theme::MUTED_DIM, rgb(theme::PANEL_RAISED))),
             )
+            .children((published_here || published_elsewhere).then(|| {
+                pill(
+                    if published_here {
+                        "Published"
+                    } else {
+                        "Published by another account"
+                    },
+                    theme::CYAN,
+                    rgba(0x2638bdf8),
+                )
+            }))
             .children(
                 player
                     .replay
@@ -9477,7 +9534,8 @@ impl AppState {
             )
             .child(player_ruler(player));
 
-        let fetched_locked = (record.origin == LapOrigin::Fetched && !player.has_replay)
+        let fetched_locked = ((record.origin == LapOrigin::Fetched || published_here)
+            && !player.has_replay)
             .then(|| self.fetch_replay_lock_text(&player.lap_id));
         let video = player_video_panel(player, &self.settings, fetched_locked);
 
@@ -10243,10 +10301,15 @@ impl AppState {
                 )
             })
             .unwrap_or_else(|| "this lap".to_owned());
-        let message = delete_confirmation_text(
-            &detail,
-            summary.is_some_and(|s| s.origin != LapOrigin::Fetched && s.published.is_some()),
-        );
+        let message = match summary {
+            Some(summary) if summary.published_here => {
+                delete_confirmation_text_for(&detail, true, false)
+            }
+            Some(summary) if summary.published_elsewhere => {
+                delete_confirmation_text_for(&detail, false, true)
+            }
+            _ => delete_confirmation_text(&detail, false),
+        };
         overlay_shell("confirm-overlay")
             .track_focus(&self.overlay_handle)
             .child(
@@ -10546,6 +10609,60 @@ impl AppState {
                         ),
                     ),
             )
+            .child({
+                let can_publish =
+                    summary.origin != LapOrigin::Fetched && summary.published.is_none();
+                if summary.published_here || summary.published_elsewhere || can_publish {
+                    let status = if summary.published_here {
+                        "Published."
+                    } else if summary.published_elsewhere {
+                        "Published by another account."
+                    } else {
+                        "Only on this device."
+                    };
+                    let publish_id = lap_id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .font_family(theme::MONO)
+                                        .text_color(rgb(theme::MUTED_DIM))
+                                        .child("PUBLISHED"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(
+                                            if summary.published_here || summary.published_elsewhere
+                                            {
+                                                theme::TEXT
+                                            } else {
+                                                theme::MUTED
+                                            },
+                                        ))
+                                        .child(status),
+                                ),
+                        )
+                        .children(can_publish.then(|| {
+                            action_button("edit-publish", "Publish", "", false).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.request_publish_lap(&publish_id, window, cx)
+                                }),
+                            )
+                        }))
+                } else {
+                    div()
+                }
+            })
             .child(
                 div()
                     .flex()
@@ -13664,7 +13781,7 @@ mod tests {
                 assert!(app.library.is_empty());
                 assert!(app.library_rows(cx).is_empty());
             });
-            assert!(LapStore::new(&paths.data_dir).summaries().is_empty());
+            assert!(LapStore::new(&paths.data_dir).summaries(None).is_empty());
         });
     }
 

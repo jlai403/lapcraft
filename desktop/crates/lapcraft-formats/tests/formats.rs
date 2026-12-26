@@ -28,7 +28,7 @@ fn lap_record_round_trips_with_android_field_names() {
     record.origin = LapOrigin::Captured;
     let json = record.to_json_pretty().unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["schemaVersion"], 3);
+    assert_eq!(value["schemaVersion"], 4);
     assert_eq!(value["circuitId"], "suzuka");
     assert_eq!(value["circuitLabel"], "Suzuka Circuit");
     assert_eq!(value["lapTimeSource"], "Reported");
@@ -186,4 +186,48 @@ fn setup_labels_and_csv_match_android_copy() {
     );
     assert!(lines.next().unwrap().starts_with("0,10.00,36.00,100,25,3,5000.00,0.00,0.00,0.00,2,0,0,1,3474,0.00,0.00,0.00,0.00,0.00,0.50,1000"));
     assert!(lines.next().unwrap().starts_with("500,10.00,36.00"));
+}
+
+#[test]
+fn lap_record_v4_round_trips_account_id_and_reads_v3() {
+    let mut record = LapRecord::new("2026-11-22T10:00:00Z", 90_000);
+    record.published = Some(lapcraft_formats::PublishedRef {
+        id: "lap-server-1".to_owned(),
+        published_at: Some("2026-11-22T11:00:00Z".to_owned()),
+        account_id: Some("account-1".to_owned()),
+    });
+    let json = record.to_json_pretty().unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["schemaVersion"], 4);
+    assert_eq!(value["published"]["accountId"], "account-1");
+    let parsed = LapRecord::from_json(&json).unwrap();
+    assert_eq!(
+        parsed.published.as_ref().unwrap().account_id.as_deref(),
+        Some("account-1")
+    );
+    assert!(lapcraft_formats::validate_record(&parsed).is_ok());
+
+    let legacy = r#"{
+        "schemaVersion": 3,
+        "capturedAt": "2026-11-22T10:00:00Z",
+        "lapTimeMs": 90000,
+        "published": {
+            "id": "lap-server-1",
+            "publishedAt": "2026-11-22T11:00:00Z"
+        }
+    }"#;
+    let parsed = LapRecord::from_json(legacy).unwrap();
+    assert_eq!(parsed.schema_version, 3);
+    assert_eq!(parsed.published.as_ref().unwrap().account_id, None);
+    assert!(
+        !parsed
+            .published
+            .as_ref()
+            .unwrap()
+            .is_active_for(Some("account-1"))
+    );
+
+    let mut future = record.clone();
+    future.schema_version = 5;
+    assert!(lapcraft_formats::validate_record(&future).is_err());
 }

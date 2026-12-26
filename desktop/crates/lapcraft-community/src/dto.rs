@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProfile {
+    pub id: String,
     pub email: String,
     pub psn: Option<String>,
 }
@@ -99,7 +100,7 @@ impl LapMetadata {
 
 pub fn record_of(lap: &LapMetadata) -> LapRecord {
     LapRecord {
-        schema_version: 3,
+        schema_version: 4,
         captured_at: lap.captured_at.clone(),
         lap_time_ms: lap.lap_time_ms,
         lap_time_source: lapcraft_formats::LapTimeSource::Reported,
@@ -122,6 +123,7 @@ pub fn record_of(lap: &LapMetadata) -> LapRecord {
         published: Some(PublishedRef {
             id: lap.id.clone(),
             published_at: lap.published_at.clone(),
+            account_id: None,
         }),
     }
 }
@@ -201,6 +203,7 @@ pub struct AccountBody {
 impl AccountBody {
     pub fn profile(&self) -> AccountProfile {
         AccountProfile {
+            id: self.id.clone(),
             email: self.email.clone(),
             psn: self.psn.clone(),
         }

@@ -256,6 +256,7 @@ fn fetched_lap_blocks_replay_import_save_and_remove() {
     record.published = Some(PublishedRef {
         id: id.to_owned(),
         published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        account_id: None,
     });
     store
         .write_fetched(

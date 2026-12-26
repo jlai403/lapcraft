@@ -56,9 +56,19 @@ pub struct LapSummary {
     pub lap_count: i32,
     pub origin: LapOrigin,
     pub published: Option<PublishedRef>,
+    pub published_here: bool,
+    pub published_elsewhere: bool,
 }
 
 impl LapSummary {
+    pub fn published_here(&self) -> bool {
+        self.published_here
+    }
+
+    pub fn published_elsewhere(&self) -> bool {
+        self.published_elsewhere
+    }
+
     pub fn can_compare_with(&self, primary: &Self) -> bool {
         self.track_key() == primary.track_key()
             && self.event.as_ref().map(|event| event.match_key())
@@ -141,7 +151,7 @@ impl LapStore {
         let dir = self.lap_dir(id)?;
         fs::create_dir_all(&dir)?;
         let mut stored = record.clone();
-        stored.schema_version = 3;
+        stored.schema_version = 4;
         let text = stored
             .to_json_pretty()
             .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
@@ -163,7 +173,7 @@ impl LapStore {
             return Ok(false);
         }
         let mut stored = record.clone();
-        stored.schema_version = 3;
+        stored.schema_version = 4;
         stored.origin = LapOrigin::Fetched;
         if let Some(published) = &stored.published
             && self.is_published_id_retired(&published.id)
@@ -173,20 +183,48 @@ impl LapStore {
         validate_record(&stored).map_err(LapError::InvalidRecord)?;
         lapcraft_formats::validate_telemetry_header(telemetry)
             .map_err(|error| LapError::InvalidTelemetry(error.to_string()))?;
+        self.write_lap_files(&dir, &stored, telemetry)?;
+        Ok(true)
+    }
+
+    pub fn write_restored(
+        &self,
+        id: &str,
+        record: &LapRecord,
+        telemetry: &[u8],
+    ) -> Result<bool, LapError> {
+        let dir = self.lap_dir(id)?;
+        if self.has_lap(id) {
+            return Ok(false);
+        }
+        let mut stored = record.clone();
+        stored.schema_version = 4;
+        stored.origin = LapOrigin::Captured;
+        validate_record(&stored).map_err(LapError::InvalidRecord)?;
+        self.write_lap_files(&dir, &stored, telemetry)?;
+        Ok(true)
+    }
+
+    fn write_lap_files(
+        &self,
+        dir: &Path,
+        record: &LapRecord,
+        telemetry: &[u8],
+    ) -> Result<(), LapError> {
         let existed = dir.exists();
-        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(dir)?;
         let result = (|| -> Result<(), LapError> {
             write_atomic(&dir.join("lap.gt7lap"), telemetry)?;
-            let text = stored
+            let text = record
                 .to_json_pretty()
                 .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
             write_atomic(&dir.join("lap.json"), text.as_bytes())?;
             Ok(())
         })();
         if result.is_err() && !existed {
-            let _ = fs::remove_dir_all(&dir);
+            let _ = fs::remove_dir_all(dir);
         }
-        result.map(|()| true)
+        result
     }
 
     pub fn update_fetched(
@@ -205,7 +243,7 @@ impl LapStore {
             return Err(LapError::ReadOnly);
         }
         let mut stored = record.clone();
-        stored.schema_version = 3;
+        stored.schema_version = 4;
         stored.origin = LapOrigin::Fetched;
         if let Some(published) = &stored.published
             && self.is_published_id_retired(&published.id)
@@ -215,7 +253,7 @@ impl LapStore {
         validate_record(&stored).map_err(LapError::InvalidRecord)?;
         self.save(id, &stored)?;
         Ok(Some(LapRecord {
-            schema_version: 3,
+            schema_version: 4,
             ..stored
         }))
     }
@@ -268,7 +306,7 @@ impl LapStore {
         record.published = published;
         self.save(id, &record)?;
         Ok(Some(LapRecord {
-            schema_version: 3,
+            schema_version: 4,
             ..record
         }))
     }
@@ -405,7 +443,7 @@ impl LapStore {
         validate_record(&record).map_err(LapError::InvalidRecord)?;
         self.save(id, &record)?;
         Ok(Some(LapRecord {
-            schema_version: 3,
+            schema_version: 4,
             ..record
         }))
     }
@@ -567,13 +605,13 @@ impl LapStore {
         Ok(had_clip)
     }
 
-    pub fn summaries(&self) -> Vec<LapSummary> {
+    pub fn summaries(&self, account_id: Option<&str>) -> Vec<LapSummary> {
         let mut summaries: Vec<LapSummary> = self
             .list_ids()
             .into_iter()
             .filter_map(|id| {
                 let _ = self.recover_replay_artifacts(&id);
-                self.summary(&id)
+                self.summary_with_account(&id, account_id)
             })
             .collect();
         summaries.sort_by(|left, right| {
@@ -585,7 +623,15 @@ impl LapStore {
         summaries
     }
 
+    pub fn summaries_for(&self, account_id: Option<&str>) -> Vec<LapSummary> {
+        self.summaries(account_id)
+    }
+
     pub fn summary(&self, id: &str) -> Option<LapSummary> {
+        self.summary_with_account(id, None)
+    }
+
+    pub fn summary_with_account(&self, id: &str, account_id: Option<&str>) -> Option<LapSummary> {
         let record = self.load(id)?;
         let dir = self.lap_dir(id).ok()?;
         let size = |name: &str| {
@@ -596,6 +642,15 @@ impl LapStore {
         };
         let replay = dir.join("replay.mp4");
         let pending = dir.join("source.mp4");
+        let published_here = record.origin == LapOrigin::Captured
+            && record
+                .published
+                .as_ref()
+                .is_some_and(|published| published.is_active_for(account_id));
+        let published_elsewhere = record.origin == LapOrigin::Captured
+            && record.published.is_some()
+            && account_id.is_some()
+            && !published_here;
         Some(LapSummary {
             lap_id: id.to_owned(),
             lap_time_ms: record.lap_time_ms,
@@ -618,6 +673,8 @@ impl LapStore {
             lap_count: record.lap_count,
             origin: record.origin,
             published: record.published,
+            published_here,
+            published_elsewhere,
         })
     }
 
@@ -635,7 +692,7 @@ impl LapStore {
         update(&mut record);
         self.save(id, &record)?;
         Ok(Some(LapRecord {
-            schema_version: 3,
+            schema_version: 4,
             ..record
         }))
     }

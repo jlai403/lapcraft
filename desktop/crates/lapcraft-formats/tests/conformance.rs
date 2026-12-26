@@ -123,3 +123,25 @@ fn android_telemetry_fixture_decodes_to_recorded_samples() {
         );
     }
 }
+
+#[test]
+fn android_lap_record_v4_fixture_matches_account_scoped_fields() {
+    let value = fixture("records/lap-record-v4");
+    let record = LapRecord::from_json(&value.to_string()).expect("record");
+    assert_eq!(record.schema_version, 4);
+    let published = record.published.as_ref().expect("published");
+    assert_eq!(published.id, "lap-public-1");
+    assert_eq!(published.account_id.as_deref(), Some("account-1"));
+    assert!(published.is_active_for(Some("account-1")));
+    assert!(!published.is_active_for(Some("account-2")));
+}
+
+#[test]
+fn android_lap_record_v3_fixture_stays_readable_without_account_id() {
+    let value = fixture("records/lap-record-v3");
+    let record = LapRecord::from_json(&value.to_string()).expect("record");
+    assert_eq!(record.schema_version, 3);
+    let published = record.published.as_ref().expect("published");
+    assert_eq!(published.account_id, None);
+    assert!(!published.is_active_for(Some("account-1")));
+}
