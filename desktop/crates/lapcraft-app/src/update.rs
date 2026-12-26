@@ -15,6 +15,7 @@ pub const UPDATE_CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 pub enum UpdateUnavailableReason {
     MissingSigningKey,
     MissingFeed,
+    InsecureFeed,
 }
 
 impl UpdateUnavailableReason {
@@ -26,6 +27,9 @@ impl UpdateUnavailableReason {
             Self::MissingFeed => format!(
                 "Updates are unavailable in this {channel} build because no update feed is configured"
             ),
+            Self::InsecureFeed => format!(
+                "Updates are unavailable in this {channel} build because the update feed must use HTTPS"
+            ),
         }
     }
 }
@@ -34,8 +38,11 @@ pub fn update_unavailable_reason(build: &BuildInfo) -> Option<UpdateUnavailableR
     if build.public_key_b64.trim().is_empty() {
         return Some(UpdateUnavailableReason::MissingSigningKey);
     }
-    if build.update_feed_url.trim().is_empty() || !is_https_url(build.update_feed_url) {
+    if build.update_feed_url.trim().is_empty() {
         return Some(UpdateUnavailableReason::MissingFeed);
+    }
+    if !is_https_url(build.update_feed_url) {
+        return Some(UpdateUnavailableReason::InsecureFeed);
     }
     None
 }
@@ -75,22 +82,16 @@ pub enum UpdateCheckCompletion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateCoordinator {
-    last_checked_ms: i64,
     status: UpdateStatus,
     offer: Option<VerifiedUpdate>,
 }
 
 impl UpdateCoordinator {
-    pub fn new(last_checked_ms: i64) -> Self {
+    pub fn new() -> Self {
         Self {
-            last_checked_ms,
             status: UpdateStatus::Idle,
             offer: None,
         }
-    }
-
-    pub fn last_checked_ms(&self) -> i64 {
-        self.last_checked_ms
     }
 
     pub fn status(&self) -> &UpdateStatus {
@@ -111,10 +112,8 @@ impl UpdateCoordinator {
 
     pub fn finish_check(
         &mut self,
-        now_ms: i64,
         result: Result<Option<VerifiedUpdate>, String>,
     ) -> UpdateCheckCompletion {
-        self.last_checked_ms = now_ms;
         let manual = matches!(self.status, UpdateStatus::Checking { manual: true });
         match result {
             Ok(Some(update)) => {
@@ -224,6 +223,12 @@ impl UpdateCoordinator {
             self.status = UpdateStatus::Installed { version };
             self.offer = None;
         }
+    }
+}
+
+impl Default for UpdateCoordinator {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

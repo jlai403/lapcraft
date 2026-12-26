@@ -367,12 +367,151 @@ fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
     fs::copy(from, to).map(|_| ())
 }
 
+pub trait MacBundleExtractor {
+    fn extract(&self, artifact: &Path, staged_app: &Path) -> Result<(), InstallError>;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemMacBundleExtractor;
+
+impl MacBundleExtractor for SystemMacBundleExtractor {
+    fn extract(&self, artifact: &Path, staged_app: &Path) -> Result<(), InstallError> {
+        extract_mac_bundle_with_hdiutil(artifact, staged_app)
+    }
+}
+
+fn extract_mac_bundle_with_hdiutil(artifact: &Path, staged_app: &Path) -> Result<(), InstallError> {
+    let parent = staged_app
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(io_error("create update staging directory", parent))?;
+    let bundle_name = staged_app
+        .file_name()
+        .ok_or_else(|| InstallError::InvalidTarget(staged_app.to_path_buf()))?;
+    let mount_name = format!(
+        ".{}.update-mount",
+        bundle_name.to_string_lossy().trim_start_matches('.')
+    );
+    let mount_point = parent.join(mount_name);
+    let _ = remove_existing_path(&mount_point);
+    fs::create_dir_all(&mount_point)
+        .map_err(io_error("create update mount point", &mount_point))?;
+    let attach = Command::new("/usr/bin/hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+        .arg(&mount_point)
+        .arg(artifact)
+        .output();
+    match attach {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let _ = fs::remove_dir_all(&mount_point);
+            return Err(InstallError::Io {
+                operation: "attach update image",
+                path: artifact.to_path_buf(),
+                message: output_message(&output),
+            });
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&mount_point);
+            return Err(io_error("attach update image", artifact)(error));
+        }
+    }
+    let extract_result = (|| -> Result<(), InstallError> {
+        let source = locate_app_bundle(&mount_point, bundle_name)?;
+        remove_existing_path(staged_app)?;
+        if let Err(error) = copy_dir_recursive(&source, staged_app) {
+            let _ = remove_existing_path(staged_app);
+            return Err(io_error("copy staged app bundle", staged_app)(error));
+        }
+        Ok(())
+    })();
+    let detach = Command::new("/usr/bin/hdiutil")
+        .args(["detach", "-quiet"])
+        .arg(&mount_point)
+        .output();
+    let _ = fs::remove_dir_all(&mount_point);
+    extract_result?;
+    match detach {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(InstallError::Io {
+            operation: "detach update image",
+            path: artifact.to_path_buf(),
+            message: output_message(&output),
+        }),
+        Err(error) => Err(io_error("detach update image", artifact)(error)),
+    }
+}
+
+fn locate_app_bundle(
+    mount_point: &Path,
+    expected_name: &std::ffi::OsStr,
+) -> Result<PathBuf, InstallError> {
+    let expected = mount_point.join(expected_name);
+    if expected.is_dir() {
+        return Ok(expected);
+    }
+    let entries =
+        fs::read_dir(mount_point).map_err(io_error("inspect mounted update image", mount_point))?;
+    for entry in entries {
+        let entry = entry.map_err(io_error("inspect mounted update image", mount_point))?;
+        let path = entry.path();
+        if path.is_dir()
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+        {
+            return Ok(path);
+        }
+    }
+    Err(InstallError::Io {
+        operation: "locate app bundle in update image",
+        path: mount_point.to_path_buf(),
+        message: format!("no {} bundle found", expected_name.to_string_lossy()),
+    })
+}
+
+fn output_message(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        format!("hdiutil exited with {}", output.status)
+    } else {
+        stderr.to_owned()
+    }
+}
+
+fn remove_existing_path(path: &Path) -> Result<(), InstallError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {
+            fs::remove_dir_all(path).map_err(io_error("remove old update staging", path))
+        }
+        Ok(_) => fs::remove_file(path).map_err(io_error("remove old update staging", path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error("inspect update staging", path)(error)),
+    }
+}
+
+pub fn clear_staged_update(plan: &InstallPlan) -> Result<(), InstallError> {
+    match plan {
+        InstallPlan::MacOsAppBundle { staged_app, .. } => remove_existing_path(staged_app),
+        InstallPlan::LinuxAppImage { .. } | InstallPlan::PackageManagerOwned { .. } => Ok(()),
+    }
+}
+
 pub fn install_verified_update(
     plan: &InstallPlan,
     downloaded_path: &Path,
     update: &VerifiedUpdate,
 ) -> Result<InstallOutcome, InstallError> {
-    install_verified_update_with(plan, downloaded_path, update, &SystemInstallFileOps)
+    install_verified_update_with_extractor(
+        plan,
+        downloaded_path,
+        update,
+        &SystemInstallFileOps,
+        &SystemMacBundleExtractor,
+    )
 }
 
 pub fn install_verified_update_with(
@@ -380,6 +519,22 @@ pub fn install_verified_update_with(
     downloaded_path: &Path,
     update: &VerifiedUpdate,
     ops: &dyn InstallFileOps,
+) -> Result<InstallOutcome, InstallError> {
+    install_verified_update_with_extractor(
+        plan,
+        downloaded_path,
+        update,
+        ops,
+        &SystemMacBundleExtractor,
+    )
+}
+
+pub fn install_verified_update_with_extractor(
+    plan: &InstallPlan,
+    downloaded_path: &Path,
+    update: &VerifiedUpdate,
+    ops: &dyn InstallFileOps,
+    extractor: &dyn MacBundleExtractor,
 ) -> Result<InstallOutcome, InstallError> {
     match plan {
         InstallPlan::PackageManagerOwned { manager } => Ok(InstallOutcome::PackageManagerOwned {
@@ -403,6 +558,13 @@ pub fn install_verified_update_with(
                 .staged_sha256
                 .as_deref()
                 .ok_or_else(|| InstallError::StagedDigestMissing(staged_app.clone()))?;
+            match fs::symlink_metadata(staged_app) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    extractor.extract(downloaded_path, staged_app)?;
+                }
+                Err(error) => return Err(io_error("inspect staged app bundle", staged_app)(error)),
+            }
             install_app_bundle(installed_app, staged_app, staged_sha256, ops)?;
             Ok(InstallOutcome::Installed {
                 installed_path: installed_app.clone(),

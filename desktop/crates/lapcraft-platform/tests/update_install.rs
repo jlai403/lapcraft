@@ -11,10 +11,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use lapcraft_app::{BuildChannel, UpdateError, UpdateManifest, VerifiedUpdate};
 use lapcraft_platform::{
-    InstallError, InstallFileOps, InstallOutcome, InstallPlan, InstallPlatform, UpdateAssetError,
-    UpdateDownloadError, UpdateDownloadEvent, UpdateFeed, UpdateRequest, UpdateResponse,
-    UpdateTransport, download_update_asset, fetch_and_verify_update, install_verified_update,
-    install_verified_update_with, parse_update_feed, recover_interrupted_update,
+    InstallError, InstallFileOps, InstallOutcome, InstallPlan, InstallPlatform, MacBundleExtractor,
+    UpdateAssetError, UpdateDownloadError, UpdateDownloadEvent, UpdateFeed, UpdateRequest,
+    UpdateResponse, UpdateTransport, clear_staged_update, download_update_asset,
+    fetch_and_verify_update, install_verified_update, install_verified_update_with,
+    install_verified_update_with_extractor, parse_update_feed, recover_interrupted_update,
     staged_bundle_sha256, start_update_download, verify_update_asset_file, verify_update_feed,
 };
 use ring::digest::{Context, SHA256};
@@ -1088,6 +1089,145 @@ fn mac_bundle_rejects_tampered_staged_bundle_and_missing_digest() {
         fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
         b"old-binary"
     );
+}
+
+#[test]
+fn mac_plan_stages_verified_dmg_and_installs_with_staged_digest() {
+    let dir = TempDir::new("mac-stage-dmg");
+    let installed = dir.path.join("LapCraft Preview.app");
+    fs::create_dir_all(installed.join("Contents/MacOS")).unwrap();
+    fs::write(installed.join("Contents/MacOS/lapcraft"), b"old-binary").unwrap();
+    fs::write(installed.join("Contents/old-only"), b"old").unwrap();
+    let source_bundle = dir.path.join("image/LapCraft Preview.app");
+    fs::create_dir_all(source_bundle.join("Contents/MacOS")).unwrap();
+    fs::write(source_bundle.join("Contents/MacOS/lapcraft"), b"new-binary").unwrap();
+    fs::write(source_bundle.join("Contents/new-only"), b"new").unwrap();
+    let staged_root = dir.path.join("staged");
+    let staged = staged_root.join("LapCraft Preview.app");
+    assert!(!staged.exists());
+    let artifact = dir.path.join("LapCraft-Preview.dmg");
+    let artifact_bytes = b"verified-dmg-artifact";
+    fs::write(&artifact, artifact_bytes).unwrap();
+    let staged_sha256 = staged_bundle_sha256(&source_bundle).unwrap().sha256;
+    let (update, _) = signed_update_with(artifact_bytes, Some(staged_sha256));
+    let plan = InstallPlan::MacOsAppBundle {
+        installed_app: installed.clone(),
+        staged_app: staged.clone(),
+    };
+    let extractor = FakeMacExtractor {
+        source: source_bundle,
+        calls: AtomicUsize::new(0),
+    };
+    let outcome = install_verified_update_with_extractor(
+        &plan,
+        &artifact,
+        &update,
+        &lapcraft_platform::SystemInstallFileOps,
+        &extractor,
+    )
+    .unwrap();
+    assert_eq!(extractor.calls.load(Ordering::SeqCst), 1);
+    let InstallOutcome::Installed {
+        installed_path,
+        relaunch,
+    } = outcome
+    else {
+        panic!("expected installed outcome");
+    };
+    assert_eq!(installed_path, installed);
+    assert_eq!(relaunch.program, PathBuf::from("/usr/bin/open"));
+    assert_eq!(
+        fs::read(staged.join("Contents/MacOS/lapcraft")).unwrap(),
+        b"new-binary"
+    );
+    assert_eq!(
+        fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
+        b"new-binary"
+    );
+    assert!(installed.join("Contents/new-only").is_file());
+    assert!(!installed.join("Contents/old-only").exists());
+    assert!(!sibling(&installed, ".update-new").exists());
+    assert!(!sibling(&installed, ".update-backup").exists());
+    clear_staged_update(&plan).unwrap();
+    assert!(!staged.exists());
+    assert!(installed.join("Contents/MacOS/lapcraft").is_file());
+}
+
+#[test]
+fn mac_plan_rejects_tampered_extracted_bundle_and_leaves_installed_app() {
+    let dir = TempDir::new("mac-stage-tampered");
+    let installed = dir.path.join("LapCraft Preview.app");
+    fs::create_dir_all(installed.join("Contents/MacOS")).unwrap();
+    fs::write(installed.join("Contents/MacOS/lapcraft"), b"old-binary").unwrap();
+    let expected_bundle = dir.path.join("expected/LapCraft Preview.app");
+    fs::create_dir_all(expected_bundle.join("Contents/MacOS")).unwrap();
+    fs::write(
+        expected_bundle.join("Contents/MacOS/lapcraft"),
+        b"new-binary",
+    )
+    .unwrap();
+    let tampered_bundle = dir.path.join("tampered/LapCraft Preview.app");
+    fs::create_dir_all(tampered_bundle.join("Contents/MacOS")).unwrap();
+    fs::write(
+        tampered_bundle.join("Contents/MacOS/lapcraft"),
+        b"tampered-binary",
+    )
+    .unwrap();
+    let staged = dir.path.join("staged/LapCraft Preview.app");
+    let artifact = dir.path.join("LapCraft-Preview.dmg");
+    let artifact_bytes = b"verified-dmg-artifact";
+    fs::write(&artifact, artifact_bytes).unwrap();
+    let staged_sha256 = staged_bundle_sha256(&expected_bundle).unwrap().sha256;
+    let (update, _) = signed_update_with(artifact_bytes, Some(staged_sha256));
+    let plan = InstallPlan::MacOsAppBundle {
+        installed_app: installed.clone(),
+        staged_app: staged,
+    };
+    let extractor = FakeMacExtractor {
+        source: tampered_bundle,
+        calls: AtomicUsize::new(0),
+    };
+    let error = install_verified_update_with_extractor(
+        &plan,
+        &artifact,
+        &update,
+        &lapcraft_platform::SystemInstallFileOps,
+        &extractor,
+    )
+    .unwrap_err();
+    assert!(matches!(error, InstallError::StagedDigestMismatch { .. }));
+    assert_eq!(extractor.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
+        b"old-binary"
+    );
+    assert!(!sibling(&installed, ".update-new").exists());
+    assert!(!sibling(&installed, ".update-backup").exists());
+}
+
+struct FakeMacExtractor {
+    source: PathBuf,
+    calls: AtomicUsize,
+}
+
+impl MacBundleExtractor for FakeMacExtractor {
+    fn extract(&self, artifact: &Path, staged_app: &Path) -> Result<(), InstallError> {
+        assert!(artifact.is_file());
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if staged_app.exists() {
+            fs::remove_dir_all(staged_app).unwrap();
+        }
+        if let Some(parent) = staged_app.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        lapcraft_platform::SystemInstallFileOps
+            .copy_dir_all(&self.source, staged_app)
+            .map_err(|error| InstallError::Io {
+                operation: "fake extract",
+                path: staged_app.to_path_buf(),
+                message: error.to_string(),
+            })
+    }
 }
 
 #[test]

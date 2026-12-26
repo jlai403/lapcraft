@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowOptions, px, size,
@@ -15,8 +15,7 @@ use lapcraft_app::{
 use lapcraft_platform::{
     ActivationPolicy, ConnectionMenuState, InstallError, InstallPlan, InstanceBridge,
     InstanceCommand, MenuAction, MenuState, RelaunchCommand, SingleInstance, StatusItem,
-    SystemActivationPolicy, UpdateTransport, UreqUpdateTransport, recover_interrupted_update,
-    system_status_item,
+    SystemActivationPolicy, UpdateTransport, recover_interrupted_update, system_status_item,
 };
 use lapcraft_storage::{AppPaths, DriverProfileStore, Settings};
 
@@ -52,21 +51,61 @@ pub(crate) use lapcraft_platform::UnavailableStatusItem as NoopStatusItem;
 
 pub(crate) type UpdatePlanResolver =
     Arc<dyn Fn(&Path) -> Result<InstallPlan, InstallError> + Send + Sync>;
+pub(crate) type UpdateClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct UpdateEnvironment {
     pub(crate) build: BuildInfo,
     pub(crate) transport: Arc<dyn UpdateTransport>,
     pub(crate) resolve_plan: UpdatePlanResolver,
+    pub(crate) now_ms: UpdateClock,
 }
 
 impl UpdateEnvironment {
+    #[cfg(not(test))]
     pub(crate) fn system() -> Self {
         Self {
             build: BuildInfo::current(),
-            transport: Arc::new(UreqUpdateTransport::new()),
+            transport: Arc::new(lapcraft_platform::UreqUpdateTransport::new()),
             resolve_plan: Arc::new(InstallPlan::for_current_app),
+            now_ms: Arc::new(unix_time_ms),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disabled_for_tests() -> Self {
+        let mut build = BuildInfo::current();
+        build.public_key_b64 = "";
+        build.update_feed_url = "";
+        Self {
+            build,
+            transport: Arc::new(TestUpdateTransport),
+            resolve_plan: Arc::new(|_| {
+                Ok(InstallPlan::PackageManagerOwned {
+                    manager: "test".to_owned(),
+                })
+            }),
+            now_ms: Arc::new(unix_time_ms),
+        }
+    }
+}
+
+fn unix_time_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as i64)
+}
+
+#[cfg(test)]
+struct TestUpdateTransport;
+
+#[cfg(test)]
+impl lapcraft_platform::UpdateTransport for TestUpdateTransport {
+    fn get(
+        &self,
+        _request: &lapcraft_platform::UpdateRequest,
+    ) -> Result<lapcraft_platform::UpdateResponse, String> {
+        Err("update transport is disabled in tests".to_owned())
     }
 }
 
@@ -119,7 +158,16 @@ impl AppServices {
             analytics: None,
             commands,
             command_rx: Mutex::new(command_rx),
-            update: UpdateEnvironment::system(),
+            update: {
+                #[cfg(test)]
+                {
+                    UpdateEnvironment::disabled_for_tests()
+                }
+                #[cfg(not(test))]
+                {
+                    UpdateEnvironment::system()
+                }
+            },
         }
     }
 
@@ -159,11 +207,19 @@ impl AppServices {
 
 pub(crate) trait InstanceSource {
     fn try_recv(&self) -> Option<InstanceCommand>;
+
+    fn owns_bridge(&self) -> bool {
+        false
+    }
 }
 
 impl InstanceSource for InstanceBridge {
     fn try_recv(&self) -> Option<InstanceCommand> {
         InstanceBridge::try_recv(self)
+    }
+
+    fn owns_bridge(&self) -> bool {
+        true
     }
 }
 
@@ -554,16 +610,32 @@ impl Shell {
 
     fn relaunch(&mut self, command: RelaunchCommand, cx: &mut App) {
         let build = BuildInfo::current();
+        let owns_bridge = self
+            .instance
+            .as_deref()
+            .is_some_and(InstanceSource::owns_bridge);
+        let _ = self.instance.take();
         let _ = self._lock.take();
         match command.spawn() {
             Ok(_) => cx.quit(),
             Err(error) => {
-                self._lock =
-                    SingleInstance::acquire(&self.services.paths.cache_dir, build.app_id).ok();
-                self.queue_notice(
-                    format!("Could not relaunch LapCraft after update: {error}"),
-                    NoticeKind::Error,
-                );
+                let mut failures =
+                    vec![format!("Could not relaunch LapCraft after update: {error}")];
+                match SingleInstance::acquire(&self.services.paths.cache_dir, build.app_id) {
+                    Ok(lock) => self._lock = Some(lock),
+                    Err(lock_error) => failures.push(format!(
+                        "could not reacquire the single-instance lock: {lock_error}"
+                    )),
+                }
+                if owns_bridge {
+                    match InstanceBridge::bind(instance_bridge_path(&self.services.paths)) {
+                        Ok(bridge) => self.instance = Some(Box::new(bridge)),
+                        Err(bridge_error) => failures.push(format!(
+                            "could not restore the instance bridge: {bridge_error}"
+                        )),
+                    }
+                }
+                self.queue_notice(failures.join("; "), NoticeKind::Error);
                 self.flush_pending_notice(cx);
             }
         }
@@ -757,7 +829,7 @@ mod tests {
     use lapcraft_app::secrets::MemorySecretStore;
     use lapcraft_app::{CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState};
     use lapcraft_formats::LapRecord;
-    use lapcraft_platform::StatusHandler;
+    use lapcraft_platform::{InstanceError, StatusHandler};
     use lapcraft_storage::LapStore;
     use std::collections::VecDeque;
     use std::fs;
@@ -1679,5 +1751,146 @@ mod tests {
         assert!(runtime.is_running());
         app.update(|cx| cx.shutdown());
         assert!(!runtime.is_running());
+    }
+
+    #[test]
+    fn relaunch_spawn_failure_restores_bridge_and_lock() {
+        let paths = temp_paths("relaunch-spawn-failure");
+        let build = BuildInfo::current();
+        let lock = SingleInstance::acquire(&paths.cache_dir, build.app_id).unwrap();
+        let bridge_path = instance_bridge_path(&paths);
+        let bridge = InstanceBridge::bind(&bridge_path).unwrap();
+        assert!(bridge_path.exists());
+        let services = services_with(
+            paths.clone(),
+            Arc::new(CaptureRuntime::new()),
+            Arc::new(RecordingStatus::default()),
+        );
+        let mut shell = Shell::new(
+            services.clone(),
+            Some(Box::new(bridge)),
+            ShellOs::Linux,
+            Some(lock),
+        );
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| shell.open_window(cx));
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+
+        services
+            .commands
+            .send(ShellCommand::Relaunch(RelaunchCommand::new(
+                "/definitely/missing/lapcraft",
+                Vec::<std::ffi::OsString>::new(),
+            )))
+            .unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+
+        assert!(bridge_path.exists());
+        InstanceBridge::send(&bridge_path, &InstanceCommand::Focus).unwrap();
+        assert!(matches!(
+            SingleInstance::acquire(&paths.cache_dir, build.app_id),
+            Err(InstanceError::AlreadyRunning)
+        ));
+        let notice = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                state.read(app).notice_text().map(str::to_owned)
+            })
+            .unwrap()
+            .expect("relaunch error notice");
+        assert!(notice.contains("Could not relaunch LapCraft after update"));
+    }
+
+    #[test]
+    fn relaunch_spawn_failure_reports_lock_reacquire_failure() {
+        let paths = temp_paths("relaunch-lock-failure");
+        let build = BuildInfo::current();
+        let lock = SingleInstance::acquire(&paths.cache_dir, build.app_id).unwrap();
+        let lock_path = paths.cache_dir.join(format!("{}.lock", build.app_id));
+        let services = services_with(
+            paths.clone(),
+            Arc::new(CaptureRuntime::new()),
+            Arc::new(RecordingStatus::default()),
+        );
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, Some(lock));
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| shell.open_window(cx));
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        fs::remove_file(&lock_path).unwrap();
+        fs::create_dir(&lock_path).unwrap();
+
+        services
+            .commands
+            .send(ShellCommand::Relaunch(RelaunchCommand::new(
+                "/definitely/missing/lapcraft",
+                Vec::<std::ffi::OsString>::new(),
+            )))
+            .unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+
+        let notice = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                state.read(app).notice_text().map(str::to_owned)
+            })
+            .unwrap()
+            .expect("relaunch error notice");
+        assert!(notice.contains("Could not relaunch LapCraft after update"));
+        assert!(notice.contains("could not reacquire the single-instance lock"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relaunch_drops_bridge_and_lock_before_spawning() {
+        let paths = temp_paths("relaunch-order");
+        let build = BuildInfo::current();
+        let lock = SingleInstance::acquire(&paths.cache_dir, build.app_id).unwrap();
+        let lock_path = paths.cache_dir.join(format!("{}.lock", build.app_id));
+        let bridge_path = instance_bridge_path(&paths);
+        let bridge = InstanceBridge::bind(&bridge_path).unwrap();
+        let marker = paths.cache_dir.join("relaunch-marker");
+        let services = services_with(
+            paths.clone(),
+            Arc::new(CaptureRuntime::new()),
+            Arc::new(RecordingStatus::default()),
+        );
+        let mut shell = Shell::new(
+            services.clone(),
+            Some(Box::new(bridge)),
+            ShellOs::Linux,
+            Some(lock),
+        );
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| shell.open_window(cx));
+        app.run_until_parked();
+        let script = format!(
+            "test ! -e '{socket}' && {{ ! command -v flock >/dev/null 2>&1 || flock -n '{lock}' true; }} && printf ok > '{marker}'",
+            socket = bridge_path.display(),
+            lock = lock_path.display(),
+            marker = marker.display(),
+        );
+        services
+            .commands
+            .send(ShellCommand::Relaunch(RelaunchCommand::new(
+                "/bin/sh",
+                ["-c", script.as_str()],
+            )))
+            .unwrap();
+        app.update(|cx| shell.poll(cx));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !marker.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "relaunch script did not run"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "ok");
+        assert!(!bridge_path.exists());
     }
 }

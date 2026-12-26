@@ -26,9 +26,11 @@ pub use update_feed::{
     verify_update_feed,
 };
 pub use update_install::{
-    InstallError, InstallFileOps, InstallOutcome, InstallPlan, InstallPlatform,
-    PACKAGE_MANAGER_ENV, RelaunchCommand, SystemInstallFileOps, install_verified_update,
-    install_verified_update_with, recover_interrupted_update, recover_interrupted_update_with,
+    InstallError, InstallFileOps, InstallOutcome, InstallPlan, InstallPlatform, MacBundleExtractor,
+    PACKAGE_MANAGER_ENV, RelaunchCommand, SystemInstallFileOps, SystemMacBundleExtractor,
+    clear_staged_update, install_verified_update, install_verified_update_with,
+    install_verified_update_with_extractor, recover_interrupted_update,
+    recover_interrupted_update_with,
 };
 
 pub trait ActivationPolicy: Send + Sync {
