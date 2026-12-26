@@ -73,11 +73,16 @@ import io.github.jlai403.lapcraft.core.session.LapSummary
 import io.github.jlai403.lapcraft.core.session.trackGroups
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapStore
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.account.resolveAccountId
 import io.github.jlai403.lapcraft.app.catalog.lapStore
-import io.github.jlai403.lapcraft.app.community.PublishFlow
+import io.github.jlai403.lapcraft.app.publish.PublishKind
+import io.github.jlai403.lapcraft.app.publish.PublishOrigin
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
+import io.github.jlai403.lapcraft.app.publish.PublishStatus
+import io.github.jlai403.lapcraft.app.publish.statusLabel
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.displayMessage
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
@@ -134,7 +139,22 @@ fun LibraryScreen(
     var reencodeResult by remember { mutableStateOf<Boolean?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var identityError by remember { mutableStateOf<String?>(null) }
-    var publishing by remember { mutableStateOf<String?>(null) }
+    var statusNote by remember { mutableStateOf<String?>(null) }
+    val publishJobs by PublishRuntime.jobs.collectAsStateWithLifecycle()
+    val latestPublish = publishJobs.lastOrNull()
+    val publishing = publishJobs.lastOrNull { it.active }?.statusLabel()
+        ?: latestPublish?.takeIf { it.status == PublishStatus.Succeeded }?.statusLabel()
+        ?: statusNote
+
+    LaunchedEffect(latestPublish?.id, latestPublish?.status) {
+        val job = latestPublish ?: return@LaunchedEffect
+        if (job.active) return@LaunchedEffect
+        when (job.status) {
+            PublishStatus.Succeeded -> reload++
+            PublishStatus.Failed -> message = job.statusLabel()
+            else -> Unit
+        }
+    }
     var trackMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var viewMenu by remember { mutableStateOf(false) }
@@ -245,6 +265,7 @@ fun LibraryScreen(
     }
 
     fun publish(lap: LapSummary) {
+        message = null
         scope.launch {
             val identity = resolveAccountId(communityApi, tokens)
             val accountId = (identity as? AccountIdentity.Resolved)?.accountId
@@ -257,18 +278,8 @@ fun LibraryScreen(
                 return@launch
             }
             identityError = null
-            publishing = "Publishing…"
-            message = null
-            val outcome = PublishFlow(store, communityApi, accountId) { psn ->
-                psn?.let { profileStore.profile(it)?.countryCode }
-            }.publish(lap.lapId) { publishing = it }
-            if (outcome.published) {
-                publishing = outcome.message
-            } else {
-                publishing = null
-                message = outcome.message
-            }
-            reload++
+            statusNote = null
+            PublishRuntime.enqueue(context, lap.lapId.value, PublishOrigin.Manual, PublishKind.Lap)
         }
     }
 
@@ -283,12 +294,14 @@ fun LibraryScreen(
             message = "Sign in from Settings to unpublish."
             return
         }
+        PublishRuntime.cancelForLap(context, lap.lapId.value)
+        PublishRuntime.forgetServerId(context, lap.lapId.value)
         scope.launch {
             val api = HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
             when (val result = api.unpublish(published.id)) {
                 is CommunityOutcome.Ok -> {
                     store.markPublished(lap.lapId, null)
-                    publishing = "Unpublished. The lap stays on this device."
+                    statusNote = "Unpublished. The lap stays on this device."
                 }
                 else -> message = result.displayMessage
             }
@@ -981,6 +994,8 @@ fun LibraryScreen(
                 TextButton(onClick = {
                     val target = deleting ?: return@TextButton
                     deleting = null
+                    PublishRuntime.cancelForLap(context, target.lapId.value)
+                    PublishRuntime.forgetServerId(context, target.lapId.value)
                     scope.launch {
                         val deleted = withContext(Dispatchers.IO) {
                             store.delete(target.lapId)

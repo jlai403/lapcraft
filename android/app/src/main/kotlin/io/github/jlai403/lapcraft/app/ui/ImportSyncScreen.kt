@@ -76,6 +76,7 @@ import io.github.jlai403.lapcraft.app.replay.HudProbe
 import io.github.jlai403.lapcraft.app.replay.HudSyncResult
 import io.github.jlai403.lapcraft.app.replay.HudTimerReader
 import io.github.jlai403.lapcraft.app.replay.PlayStationApp
+import io.github.jlai403.lapcraft.app.publish.AutoPublish
 import io.github.jlai403.lapcraft.app.replay.ReplayStore
 import io.github.jlai403.lapcraft.app.replay.TrimFailureReason
 import io.github.jlai403.lapcraft.app.replay.TrimOutcome
@@ -487,6 +488,7 @@ fun ImportSyncScreen(
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     }
+                                    AutoPublish.replaySaved(context, lapId)
                                     onDone()
                                 }
                             }

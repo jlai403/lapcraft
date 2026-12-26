@@ -36,6 +36,14 @@ data class PublishedLap(
     val publishedAt: String?,
 )
 
+data class RemoteLap(
+    val id: String,
+    val state: String,
+    val publishedAt: String?,
+)
+
+val RemoteLap.isPublished: Boolean get() = state == "published"
+
 data class FetchedLap(
     val id: String,
     val record: LapRecord,
@@ -96,6 +104,8 @@ interface CommunityApi {
     suspend fun createDraft(record: LapRecord, serverId: String): CommunityOutcome<Unit>
     suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray): CommunityOutcome<Unit>
     suspend fun publish(serverId: String): CommunityOutcome<PublishedLap>
+    suspend fun publishStatus(serverId: String): CommunityOutcome<RemoteLap> =
+        CommunityOutcome.Failed("Status check is not supported.")
     suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket>
     suspend fun putClipPart(
         serverId: String,

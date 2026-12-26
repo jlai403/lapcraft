@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -74,7 +75,11 @@ import io.github.jlai403.lapcraft.app.events.EventRefresh
 import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.account.resolveAccountId
-import io.github.jlai403.lapcraft.app.community.PublishFlow
+import io.github.jlai403.lapcraft.app.publish.PublishKind
+import io.github.jlai403.lapcraft.app.publish.PublishOrigin
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
+import io.github.jlai403.lapcraft.app.publish.PublishStatus
+import io.github.jlai403.lapcraft.app.publish.statusLabel
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
@@ -230,7 +235,10 @@ fun LapPlayerScreen(
     var frameDurationUs by remember { mutableLongStateOf(if (hasClip) 33_000L else 16_667L) }
     var frameTimeline by remember { mutableStateOf<FrameTimeline?>(null) }
     var scrubBaseUs by remember { mutableLongStateOf(0L) }
-    var publishing by remember { mutableStateOf<String?>(null) }
+    val publishJobs by PublishRuntime.jobs.collectAsStateWithLifecycle()
+    val publishJob = publishJobs.lastOrNull { it.lapId == lapId.value && it.kind == PublishKind.Lap }
+    val activePublish = publishJob?.active == true
+    val publishing = publishJob?.takeIf { it.active || it.status == PublishStatus.Succeeded }?.statusLabel()
     var playing by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableFloatStateOf(settings.defaultPlaybackSpeed) }
     var scrubTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -311,6 +319,7 @@ fun LapPlayerScreen(
     }
 
     fun publish() {
+        message = null
         scope.launch {
             val identity = resolveAccountId(communityApi, tokens)
             val resolved = (identity as? AccountIdentity.Resolved)?.accountId
@@ -323,19 +332,18 @@ fun LapPlayerScreen(
                 return@launch
             }
             accountId = resolved
-            publishing = "Publishing…"
-            message = null
-            val profiles = io.github.jlai403.lapcraft.app.profile.DriverProfileStore(context)
-            val outcome = PublishFlow(store, communityApi, resolved) { psn ->
-                psn?.let { profiles.profile(it)?.countryCode }
-            }.publish(lapId) { publishing = it }
-            if (outcome.published) {
-                publishing = outcome.message
-            } else {
-                publishing = null
-                message = outcome.message
+            PublishRuntime.enqueue(context, lapId.value, PublishOrigin.Manual, PublishKind.Lap)
+        }
+    }
+
+    LaunchedEffect(publishJob?.id, publishJob?.status) {
+        when (publishJob?.status) {
+            PublishStatus.Succeeded -> {
+                message = null
+                sessionReload++
             }
-            sessionReload++
+            PublishStatus.Failed, PublishStatus.Canceled -> message = publishJob.statusLabel()
+            else -> Unit
         }
     }
 
@@ -560,7 +568,7 @@ fun LapPlayerScreen(
                         if (publishable) {
                             DropdownMenuItem(
                                 text = { Text("Publish to community") },
-                                enabled = publishing == null,
+                                enabled = !activePublish,
                                 onClick = {
                                     menuOpen = false
                                     publish()

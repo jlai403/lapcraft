@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
 import io.github.jlai403.lapcraft.app.service.CapturePhase
 import io.github.jlai403.lapcraft.app.service.CaptureStatusService
 import io.github.jlai403.lapcraft.app.service.TelemetryService
@@ -47,6 +48,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val publishNotificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -54,6 +59,7 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         settings = SettingsStore(this)
+        PublishRuntime.resume(this)
         handleShareIntent(intent)
         setContent {
             val serviceState by TelemetryService.state.collectAsStateWithLifecycle()
@@ -64,8 +70,13 @@ class MainActivity : ComponentActivity() {
             val completedLaps by TelemetryService.completedLaps.collectAsStateWithLifecycle()
             val sharedVideo by pendingShare.collectAsStateWithLifecycle()
             val update by UpdateManager.state.collectAsStateWithLifecycle()
+            val publishJobs by PublishRuntime.jobs.collectAsStateWithLifecycle()
+            val anyPublishing = publishJobs.any { it.active }
 
             LaunchedEffect(Unit) { UpdateManager.checkIfStale(applicationContext) }
+            LaunchedEffect(anyPublishing) {
+                if (anyPublishing) requestPublishNotificationPermission()
+            }
 
             LapCraftTheme {
                 App(
@@ -194,6 +205,15 @@ class MainActivity : ComponentActivity() {
             PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun requestPublishNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            publishNotificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

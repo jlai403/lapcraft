@@ -61,6 +61,7 @@ import io.github.jlai403.lapcraft.app.profile.GridStatsProfileClient
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.app.telemetry.Telemetry
 import io.github.jlai403.lapcraft.app.updater.UpdateManager
@@ -92,6 +93,7 @@ fun SettingsScreen(
     var accountDialog by remember { mutableStateOf(false) }
     var driverReconcileKey by remember { mutableLongStateOf(0L) }
     var syncEnabled by remember { mutableStateOf(settings.syncSettings) }
+    var autoPublish by remember { mutableStateOf(settings.autoPublish) }
 
     suspend fun syncAccount() {
         when (val result = api.me()) {
@@ -149,6 +151,7 @@ fun SettingsScreen(
     }
 
     fun signOut() {
+        PublishRuntime.cancelAuto(context)
         tokens.clear()
         token = null
         settings.accountEmail = ""
@@ -223,12 +226,18 @@ fun SettingsScreen(
             signedIn = token != null,
             accountStatus = accountStatus,
             syncSettings = syncEnabled,
+            autoPublish = autoPublish,
             reconcileKey = driverReconcileKey,
             onAccountClick = { openAccount() },
             onSyncSettingsChange = {
                 syncEnabled = it
                 settings.syncSettings = it
                 if (it) scope.launch { settingsSync?.merge() }
+            },
+            onAutoPublishChange = {
+                autoPublish = it
+                settings.autoPublish = it
+                if (!it) PublishRuntime.cancelAuto(context)
             },
             lookupProfile = resolvedLookup,
             onPsnChanged = { pushPsn(it) },

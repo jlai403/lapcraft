@@ -140,6 +140,18 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_SYNC_SETTINGS, true)
         set(value) = prefs.edit().putBoolean(KEY_SYNC_SETTINGS, value).apply()
 
+    var autoPublish: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_PUBLISH, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_PUBLISH, value).apply()
+
+    var autoPublishPromptShown: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_PUBLISH_PROMPT_SHOWN, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_PUBLISH_PROMPT_SHOWN, value).apply()
+
+    var autoPublishPromptPending: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_PUBLISH_PROMPT_PENDING, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_PUBLISH_PROMPT_PENDING, value).apply()
+
     fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
     }
@@ -186,5 +198,8 @@ class SettingsStore(context: Context) {
         const val KEY_CURRENT_BRAKE_BALANCE = "current_brake_balance"
         const val KEY_ACCOUNT_EMAIL = "account_email"
         const val KEY_SYNC_SETTINGS = "sync_settings"
+        const val KEY_AUTO_PUBLISH = "auto_publish"
+        const val KEY_AUTO_PUBLISH_PROMPT_SHOWN = "auto_publish_prompt_shown"
+        const val KEY_AUTO_PUBLISH_PROMPT_PENDING = "auto_publish_prompt_pending"
     }
 }
