@@ -184,6 +184,8 @@ struct FakeState {
     settings_puts: Vec<BTreeMap<String, String>>,
     settings_put_attempts: usize,
     settings_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
+    publish_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
+    unpublish_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
     panic_settings_once: bool,
     fail_put_once: bool,
     sign_out_calls: usize,
@@ -260,6 +262,14 @@ impl FakeApi {
 
     fn set_settings_gate(&self, gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>) {
         self.state.lock().unwrap().settings_gate = gate;
+    }
+
+    fn set_publish_gate(&self, gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>) {
+        self.state.lock().unwrap().publish_gate = gate;
+    }
+
+    fn set_unpublish_gate(&self, gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>) {
+        self.state.lock().unwrap().unpublish_gate = gate;
     }
 
     fn set_panic_settings_once(&self) {
@@ -459,13 +469,22 @@ impl CommunityApi for FakeApi {
     }
 
     fn publish(&self, server_id: &str) -> Result<PublishedLap, CommunityError> {
-        let mut state = self.state.lock().unwrap();
-        state.calls.push(format!("publish:{server_id}"));
-        if let Some(error) = state.publish_fail_once.take() {
-            return Err(error);
+        let (gate, published_id) = {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(format!("publish:{server_id}"));
+            if let Some(error) = state.publish_fail_once.take() {
+                return Err(error);
+            }
+            (state.publish_gate.clone(), state.published_id.clone())
+        };
+        if let Some((lock, condvar)) = gate {
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = condvar.wait(released).unwrap();
+            }
         }
         Ok(PublishedLap {
-            id: state.published_id.clone(),
+            id: published_id,
             published_at: Some("2026-12-12T00:00:00Z".to_owned()),
         })
     }
@@ -577,11 +596,20 @@ impl CommunityApi for FakeApi {
     }
 
     fn unpublish(&self, server_id: &str) -> Result<(), CommunityError> {
-        let mut state = self.state.lock().unwrap();
-        state.unpublish_calls.push(server_id.to_owned());
-        state.calls.push(format!("unpublish:{server_id}"));
-        if let Some(error) = state.unpublish_fail_once.take() {
-            return Err(error);
+        let gate = {
+            let mut state = self.state.lock().unwrap();
+            state.unpublish_calls.push(server_id.to_owned());
+            state.calls.push(format!("unpublish:{server_id}"));
+            if let Some(error) = state.unpublish_fail_once.take() {
+                return Err(error);
+            }
+            state.unpublish_gate.clone()
+        };
+        if let Some((lock, condvar)) = gate {
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = condvar.wait(released).unwrap();
+            }
         }
         Ok(())
     }
@@ -2145,5 +2173,378 @@ fn resend_code_shortcut_clears_code_and_requests_new_code() {
             .filter(|call| call.starts_with("request_code:"))
             .count();
         assert_eq!(code_requests, 2);
+    });
+}
+
+#[test]
+fn completed_unpublish_survives_cancel_after_request_started() {
+    let paths = temp_paths("community-unpublish-cancel");
+    save_lap(
+        &paths,
+        "lap-own",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .mark_published(
+            "lap-own",
+            Some(PublishedRef {
+                id: "lap-server-cancel".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        let lock = Arc::new(Mutex::new(false));
+        let condvar = Arc::new(std::sync::Condvar::new());
+        api.set_unpublish_gate(Some((lock.clone(), condvar.clone())));
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_unpublish_lap("lap-own".to_owned(), window, cx)
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while api.unpublish_calls().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(api.unpublish_calls().len(), 1);
+        entity.update(cx, |app, cx| app.sign_out_community(cx));
+        entity.read_with(cx, |app, _| {
+            assert!(!app.community_signed_in());
+            assert!(app.store.load("lap-own").unwrap().published.is_some());
+        });
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let updated = entity.read_with(cx, |app, _| {
+                app.store
+                    .load("lap-own")
+                    .is_some_and(|record| record.published.is_none())
+            });
+            if updated || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        entity.read_with(cx, |app, _| {
+            assert!(app.store.load("lap-own").unwrap().published.is_none());
+            assert!(app.store.has_lap("lap-own"));
+            assert!(app.store.is_published_id_retired("lap-server-cancel"));
+            assert_eq!(app.notice_text(), Some("Signed out."));
+        });
+    });
+}
+
+#[test]
+fn cancel_download_shortcut_works_while_player_is_open() {
+    let paths = temp_paths("community-download-cancel-player");
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .write_fetched(
+            "lap-fetched-5",
+            &fetched_record("lap-fetched-5"),
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    api.set_download_bytes(fixture_clip());
+    let lock = Arc::new(Mutex::new(false));
+    let condvar = Arc::new(std::sync::Condvar::new());
+    api.set_download_gate(Some((lock.clone(), condvar.clone())));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        entity.update(cx, |app, cx| app.open_lap("lap-fetched-5", cx));
+        entity.update(cx, |app, cx| app.start_download_replay("lap-fetched-5", cx));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while api.download_calls().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(entity.read_with(cx, |app, _| app.player.is_some()));
+        cx.simulate_keystrokes("secondary-shift-q");
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let job = app.fetched_replay_job("lap-fetched-5").unwrap();
+            assert!(job.cancelled);
+            assert!(!job.running);
+            assert!(app.store.has_lap("lap-fetched-5"));
+            assert!(!app.store.summary("lap-fetched-5").unwrap().has_replay);
+            assert!(!app.player.as_ref().unwrap().has_replay);
+        });
+    });
+}
+
+#[test]
+fn in_flight_publish_key_survives_sign_out_and_retry_reuses_key() {
+    let paths = temp_paths("community-publish-signout-key");
+    save_lap(
+        &paths,
+        "lap-pub",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        let lock = Arc::new(Mutex::new(false));
+        let condvar = Arc::new(std::sync::Condvar::new());
+        api.set_publish_gate(Some((lock.clone(), condvar.clone())));
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.request_publish_lap("lap-pub", window, cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !api.calls().iter().any(|call| call.starts_with("publish:"))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let draft_key = api
+            .calls()
+            .into_iter()
+            .find_map(|call| call.strip_prefix("draft:").map(str::to_owned))
+            .unwrap();
+        entity.update(cx, |app, cx| app.sign_out_community(cx));
+        entity.read_with(cx, |app, _| {
+            assert!(!app.community_signed_in());
+            assert!(
+                app.community
+                    .pending_publish_keys
+                    .get("lap-pub")
+                    .is_some_and(|key| key.as_str() == draft_key)
+            );
+        });
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        std::thread::sleep(Duration::from_millis(20));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(app.store.load("lap-pub").unwrap().published.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        api.set_publish_gate(None);
+        sign_in_via_code(&entity, cx, "driver@example.com", "123456");
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.request_publish_lap("lap-pub", window, cx));
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.community.publish.as_ref().unwrap().key.as_str(),
+                draft_key
+            );
+        });
+        entity.update(cx, |app, cx| {
+            app.publish_overlay_continue(cx);
+            app.publish_overlay_confirm(cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.store.load("lap-pub").unwrap().published.unwrap().id,
+                "lap-server-1234"
+            );
+        });
+        let drafts: Vec<String> = api
+            .calls()
+            .into_iter()
+            .filter_map(|call| call.strip_prefix("draft:").map(str::to_owned))
+            .collect();
+        assert_eq!(drafts.len(), 2);
+        assert_eq!(drafts[0], draft_key);
+        assert_eq!(drafts[1], draft_key);
+    });
+}
+
+#[test]
+fn failed_publish_key_survives_session_expiry_and_retry_reuses_key() {
+    let paths = temp_paths("community-publish-expire-key");
+    save_lap(
+        &paths,
+        "lap-expire",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_publish_fail_once(Some(CommunityError::Unavailable("offline".to_owned())));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-expire", window, cx)
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        let draft_key = api
+            .calls()
+            .into_iter()
+            .find_map(|call| call.strip_prefix("draft:").map(str::to_owned))
+            .unwrap();
+        entity.read_with(cx, |app, _| {
+            assert!(
+                app.community
+                    .pending_publish_keys
+                    .get("lap-expire")
+                    .is_some_and(|key| key.as_str() == draft_key)
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        api.set_browse([Err(CommunityError::Unauthorized)]);
+        entity.update(cx, |app, cx| {
+            app.start_community_browse(true, cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(!app.community_signed_in());
+            assert!(
+                app.community
+                    .pending_publish_keys
+                    .get("lap-expire")
+                    .is_some_and(|key| key.as_str() == draft_key)
+            );
+        });
+        sign_in_via_code(&entity, cx, "driver@example.com", "123456");
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-expire", window, cx)
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.community.publish.as_ref().unwrap().key.as_str(),
+                draft_key
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(app.store.load("lap-expire").unwrap().published.is_some());
+        });
+        let drafts: Vec<String> = api
+            .calls()
+            .into_iter()
+            .filter_map(|call| call.strip_prefix("draft:").map(str::to_owned))
+            .collect();
+        assert_eq!(drafts.len(), 2);
+        assert_eq!(drafts[0], draft_key);
+        assert_eq!(drafts[1], draft_key);
+    });
+}
+
+#[test]
+fn auto_publish_reports_missing_telemetry_and_already_running() {
+    let paths = temp_paths("community-auto-notices");
+    save_lap(
+        &paths,
+        "lap-auto-wait",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(
+        &paths,
+        "lap-no-telemetry",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    fs::remove_file(paths.data_dir.join("laps/lap-no-telemetry/lap.gt7lap")).unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        entity.update(cx, |app, _| {
+            app.settings.auto_publish = true;
+        });
+        entity.update(cx, |app, cx| {
+            app.community_auto_publish_saved_lap("lap-no-telemetry", cx)
+        });
+        entity.read_with(cx, |app, _| {
+            assert!(
+                app.notice_text()
+                    .unwrap_or_default()
+                    .contains("no telemetry")
+            );
+            assert!(
+                app.community
+                    .status
+                    .as_deref()
+                    .is_some_and(|status| status.starts_with("Auto-publish failed"))
+            );
+        });
+        assert!(!api.calls().iter().any(|call| call.starts_with("draft:")));
+        let lock = Arc::new(Mutex::new(false));
+        let condvar = Arc::new(std::sync::Condvar::new());
+        api.set_publish_gate(Some((lock.clone(), condvar.clone())));
+        entity.update(cx, |app, cx| {
+            app.community_auto_publish_saved_lap("lap-auto-wait", cx)
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !api.calls().iter().any(|call| call.starts_with("publish:"))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        entity.update(cx, |app, cx| {
+            app.community_auto_publish_saved_lap("lap-auto-wait", cx)
+        });
+        entity.read_with(cx, |app, _| {
+            assert!(
+                app.notice_text()
+                    .unwrap_or_default()
+                    .contains("already running")
+            );
+        });
+        assert_eq!(
+            api.calls()
+                .iter()
+                .filter(|call| call.starts_with("draft:"))
+                .count(),
+            1
+        );
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(app.store.load("lap-auto-wait").unwrap().published.is_some());
+        });
     });
 }

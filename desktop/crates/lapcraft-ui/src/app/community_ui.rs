@@ -340,11 +340,7 @@ impl CommunityApi for CancelableApi<'_> {
         if self.cancel.load(Ordering::SeqCst) {
             return Err(CommunityError::Failed("Unpublish cancelled.".to_owned()));
         }
-        self.inner.unpublish(server_id)?;
-        if self.cancel.load(Ordering::SeqCst) {
-            return Err(CommunityError::Failed("Unpublish cancelled.".to_owned()));
-        }
-        Ok(())
+        self.inner.unpublish(server_id)
     }
 }
 
@@ -377,6 +373,10 @@ impl AppState {
             && self.player.is_none()
             && self.compare.is_none()
             && self.replay_screen.is_none()
+    }
+
+    fn transfer_cancel_available(&self) -> bool {
+        self.overlay.is_none()
     }
 
     fn community_shortcuts_active(&self) -> bool {
@@ -515,6 +515,7 @@ impl AppState {
         self.community.download = None;
         self.community.unpublish_lap = None;
         self.community.remove_fetched = None;
+        self.community.error = None;
         self.community.status = Some("Signed out. Sign in again.".to_owned());
         self.set_notice("Signed out. Sign in again.", NoticeKind::Error);
         self.refresh_diagnostics();
@@ -713,7 +714,7 @@ impl AppState {
         self.community.download = None;
         self.community.unpublish_lap = None;
         self.community.remove_fetched = None;
-        self.community.pending_publish_keys.clear();
+        self.community.error = None;
         self.settings.account_email.clear();
         let _ = self.settings.save(&self.settings_path);
         if let Some(token) = token {
@@ -4016,6 +4017,8 @@ impl AppState {
             return;
         }
         if self.community.publish_task.is_some() {
+            self.set_notice("A publish is already running", NoticeKind::Info);
+            cx.notify();
             return;
         }
         let key = self
@@ -4030,6 +4033,10 @@ impl AppState {
             .ok()
             .and_then(|dir| fs::read(dir.join("lap.gt7lap")).ok());
         let Some(telemetry) = telemetry else {
+            let message = "This lap has no telemetry to publish.";
+            self.set_community_status(format!("Auto-publish failed. {message}"));
+            self.set_notice(message, NoticeKind::Error);
+            cx.notify();
             return;
         };
         self.community.publish = Some(PublishFlow {
@@ -4222,7 +4229,7 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.community_action_available() {
+        if self.transfer_cancel_available() {
             self.cancel_upload_replay(cx);
         }
     }
@@ -4233,7 +4240,7 @@ impl AppState {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.community_action_available() {
+        if self.transfer_cancel_available() {
             self.cancel_download_replay(cx);
         }
     }
