@@ -86,3 +86,13 @@ Run Rust fmt/clippy/workspace tests and Android gates if touched; add unchecked 
 ## Later gates
 
 Actual release signing key, notarization optional, packaging hardware acceptance, public release uploads and website release entries remain release operations, not code parity.
+
+## Reference-machine acceptance
+
+- [ ] M5 Pro: configure a real release update public key, run an older preview build, check manually, confirm the prompt, verified download, staged macOS bundle swap and relaunch.
+- [ ] M5 Pro: reject wrong channel, older version, bad signature, truncated download and tampered staged bundle with the installed app untouched.
+- [ ] M5 Pro: interrupt install between swap steps, relaunch, and confirm startup recovery restores a launchable app.
+- [ ] M5 Pro: confirm 24-hour automatic checks, quiet automatic failures, visible manual failures, prompt lock during download and install, and unavailable state without a configured key.
+- [ ] M5 Pro and Linux T2: first run never signs in, enables analytics, sets a PS5 address or starts capture; every keyboard and palette path completes it.
+- [ ] Linux T2: AppImage self-replacement and relaunch, AUR/package-manager refusal without writes, bundled dependency closure load, and portal behavior.
+- [ ] CI: preview and stable package workflows build matching channel identities and binary markers; Windows stays compile-clean.
