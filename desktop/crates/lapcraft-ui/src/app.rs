@@ -20,9 +20,9 @@ use lapcraft_app::{
     AnalyticsGate, BuildChannel, BuildInfo, CaptureConfig, CaptureEvent, CaptureHandle,
     CaptureRuntime, Catalog, FileRoute, GridStatsClient, HttpTransport, LapEvent, LapEventType,
     LapStats, LibrarySort, PS5_ADDRESS_NOTICE, PlaybackClock, PostHogSender, ProfileError,
-    ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle, SettingsSync,
-    UpdateCheckCompletion, UpdateCoordinator, UpdateError, UpdateStatus, UpdateUnavailableReason,
-    UreqCommunityTransport, UreqTransport, VerifiedUpdate, auto_tag_lap,
+    PublishJob, PublishRuntime, ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle,
+    SettingsSync, UpdateCheckCompletion, UpdateCoordinator, UpdateError, UpdateStatus,
+    UpdateUnavailableReason, UreqCommunityTransport, UreqTransport, VerifiedUpdate, auto_tag_lap,
     capture_config_from_settings, classify_path, classify_urls, event_suggestions,
     fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
     merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
@@ -233,6 +233,7 @@ enum Overlay {
     FetchLap,
     ConfirmUnpublish,
     ConfirmRemoveFetched,
+    AutoPublishPrompt,
     UpdatePrompt,
 }
 
@@ -525,7 +526,7 @@ impl PaletteCommand {
             Self::ToggleAnalyticsConsent => "Toggle usage analytics",
             Self::ToggleAutoPublish => "Toggle auto-publish for laps you own",
             Self::RetrySessionPersistence => "Retry saving sign-in",
-            Self::CancelUpload => "Cancel replay upload",
+            Self::CancelUpload => "Cancel publish or replay job",
             Self::CancelDownload => "Cancel replay download",
             Self::ResendSignInCode => "Send a new community sign in code",
             Self::SyncSettingsNow => "Sync settings now",
@@ -1325,6 +1326,8 @@ pub(crate) struct AppState {
     pending_remove_psn: Option<String>,
     community_api: Arc<dyn CommunityApi>,
     community_session: Arc<CommunitySession>,
+    publish_runtime: Arc<PublishRuntime>,
+    last_publish_jobs: Vec<PublishJob>,
     community: community_ui::CommunityUi,
     settings_sync: SettingsSync,
     analytics: AnalyticsGate,
@@ -1533,6 +1536,8 @@ impl AppState {
             catalog,
             runtime,
             secrets,
+            community_session,
+            publish_runtime: _,
             activation,
             status: _,
             analytics: service_analytics,
@@ -1544,6 +1549,7 @@ impl AppState {
         let catalog = catalog.clone();
         let runtime = runtime.clone();
         let secrets = secrets.clone();
+        let community_session = community_session.clone();
         let service_analytics = service_analytics.clone();
         let commands = commands.clone();
         let update_environment = update_environment.clone();
@@ -1555,7 +1561,6 @@ impl AppState {
         let settings_path = paths.config_dir.join("settings.json");
         let mut settings = Settings::load(&settings_path);
         let update_coordinator = UpdateCoordinator::new();
-        let community_session = Arc::new(CommunitySession::new(secrets.clone()));
         let community_api = community_api.unwrap_or_else(|| {
             let session = community_session.clone();
             Arc::new(HttpCommunityApi::new(
@@ -1564,6 +1569,8 @@ impl AppState {
                 move || session.token(),
             ))
         });
+        let publish_runtime = services.publish_runtime(community_api.clone());
+        let initial_publish_jobs = publish_runtime.jobs();
         let analytics_sender = analytics_sender.or(service_analytics).unwrap_or_else(|| {
             Arc::new(PostHogSender::from_build_env(
                 transport.clone(),
@@ -1576,9 +1583,10 @@ impl AppState {
         let profile_book = profile_store.load();
         let event_cache_store = EventCacheStore::new(&paths.cache_dir);
         let event_cache = event_cache_store.load();
-        let summaries = store.summaries();
+        let initial_account_id = community_session.account_id();
+        let summaries = store.summaries(initial_account_id.as_deref());
         let _ = repair_daily_tags(&store, &summaries);
-        let library = store.summaries();
+        let library = store.summaries(initial_account_id.as_deref());
         if !library.is_empty() && !settings.first_run_complete {
             settings.first_run_complete = true;
             let _ = settings.save(&settings_path);
@@ -1669,6 +1677,8 @@ impl AppState {
             pending_remove_psn: None,
             community_api,
             community_session,
+            publish_runtime,
+            last_publish_jobs: initial_publish_jobs,
             community: community_ui::CommunityUi::default(),
             settings_sync,
             analytics,
@@ -1744,10 +1754,12 @@ impl AppState {
             app.activation.set(app.settings.hide_from_dock);
         }
         app.backfill_library_metadata();
+        app.ensure_account_identity(cx);
         app.start_next_secret_op();
         app.maybe_start_stale_event_refresh(cx);
         app.refresh_diagnostics();
         app.maybe_start_update_check(false, cx);
+        app.poll_publish_jobs(window, cx);
         app
     }
 
@@ -1934,6 +1946,9 @@ impl AppState {
         if self.poll_replay_jobs(cx) {
             changed = true;
         }
+        if self.poll_publish_jobs(window, cx) {
+            changed = true;
+        }
         if self.poll_community_tasks(window, cx) {
             changed = true;
         }
@@ -1968,7 +1983,7 @@ impl AppState {
                     self.open_edit_lap(&lap_id, window, cx);
                 }
                 self.maybe_start_stale_event_refresh(cx);
-                self.community_auto_publish_saved_lap(&lap_id, cx);
+                self.auto_publish_saved_lap(&lap_id, cx);
             }
             CaptureEvent::Error(error) => {
                 self.notice = Some(Notice {
@@ -1999,10 +2014,19 @@ impl AppState {
         );
     }
 
+    fn current_account_id(&self) -> Option<String> {
+        if self.community_signed_in() {
+            self.community_session.account_id()
+        } else {
+            None
+        }
+    }
+
     fn refresh_library(&mut self) {
-        let summaries = self.store.summaries();
+        let account_id = self.current_account_id();
+        let summaries = self.store.summaries(account_id.as_deref());
         if repair_daily_tags(&self.store, &summaries) {
-            self.library = self.store.summaries();
+            self.library = self.store.summaries(account_id.as_deref());
         } else {
             self.library = summaries;
         }
@@ -2061,7 +2085,8 @@ impl AppState {
             }
         }
         if changed {
-            self.library = self.store.summaries();
+            let account_id = self.current_account_id();
+            self.library = self.store.summaries(account_id.as_deref());
         }
     }
 
@@ -2086,6 +2111,7 @@ impl AppState {
             self.on_settings_section_entered(cx);
         }
         if section == Section::Library {
+            self.ensure_account_identity(cx);
             self.refresh_library();
             self.maybe_start_stale_event_refresh(cx);
         }
@@ -2442,6 +2468,7 @@ impl AppState {
     }
 
     fn open_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        self.ensure_account_identity(cx);
         let Some(mut player) = self.build_player(lap_id, true) else {
             self.set_notice("Could not read lap metadata", NoticeKind::Error);
             return;
@@ -2491,6 +2518,8 @@ impl AppState {
         let Some(lap_id) = self.pending_delete.take() else {
             return;
         };
+        self.publish_runtime.cancel_for_lap(&lap_id);
+        self.publish_runtime.forget_server_id(&lap_id);
         let deleted = self.store.delete(&lap_id);
         self.overlay = None;
         self.refresh_library();
@@ -2586,6 +2615,7 @@ impl AppState {
             | Overlay::FetchLap
             | Overlay::ConfirmUnpublish
             | Overlay::ConfirmRemoveFetched
+            | Overlay::AutoPublishPrompt
             | Overlay::UpdatePrompt => {
                 window.focus(&self.overlay_handle, cx);
             }
@@ -2743,6 +2773,11 @@ impl AppState {
         {
             return;
         }
+        if self.overlay == Some(Overlay::AutoPublishPrompt) {
+            self.settings.auto_publish_prompt_shown = true;
+            self.settings.auto_publish_prompt_pending = false;
+            let _ = self.settings.save(&self.settings_path);
+        }
         let was_update_prompt = self.overlay == Some(Overlay::UpdatePrompt);
         self.community_clear_overlay_state();
         let _ = self.overlay.take();
@@ -2779,6 +2814,7 @@ impl AppState {
     }
 
     fn open_edit_lap(&mut self, lap_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_account_identity(cx);
         let Some(summary) = self
             .library
             .iter()
@@ -5309,6 +5345,16 @@ impl AppState {
             }
             return;
         }
+        if self.overlay == Some(Overlay::AutoPublishPrompt) {
+            self.settings.auto_publish = true;
+            self.settings.auto_publish_prompt_shown = true;
+            self.settings.auto_publish_prompt_pending = false;
+            self.save_settings(cx);
+            self.close_overlay(window, cx);
+            self.set_notice("Auto-publish on for laps you own", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
         if matches!(
             self.overlay,
             Some(Overlay::PublishLap)
@@ -6386,6 +6432,7 @@ impl AppState {
     }
 
     fn render_library(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let publish_strip = self.render_publish_status_strip(cx);
         let library_groups = self.library_groups(cx);
         let rows: Vec<LapSummary> = library_groups
             .iter()
@@ -6844,6 +6891,15 @@ impl AppState {
                                 rgb(theme::PANEL_RAISED),
                             ));
                     }
+                    if summary.published_here {
+                        badges = badges.child(pill("Published", theme::CYAN, rgba(0x2638bdf8)));
+                    } else if summary.published_elsewhere {
+                        badges = badges.child(pill(
+                            "Published by another account",
+                            theme::CYAN,
+                            rgba(0x2638bdf8),
+                        ));
+                    }
                     if summary.has_replay {
                         badges = badges.child(pill("Replay", theme::CYAN, rgba(0x2638bdf8)));
                     }
@@ -6961,6 +7017,7 @@ impl AppState {
             .p(px(24.))
             .gap(px(14.))
             .child(toolbar)
+            .children(publish_strip)
             .child(compare_banner)
             .child(body)
             .child(
@@ -8625,13 +8682,26 @@ fn settings_panel(title: &'static str) -> Div {
 }
 
 fn delete_confirmation_text(detail: &str, published: bool) -> String {
-    if published {
+    delete_confirmation_text_for(detail, published, false, published)
+}
+
+fn delete_confirmation_text_for(
+    detail: &str,
+    published_here: bool,
+    published_elsewhere: bool,
+    published: bool,
+) -> String {
+    if published_here {
         format!(
-            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. The published copy stays on the community server; unpublish it first to remove it there."
+            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. It stays in the community until you unpublish it."
+        )
+    } else if published_elsewhere || published {
+        format!(
+            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. It stays in the community under the account that published it."
         )
     } else {
         format!(
-            "{detail}. This removes the telemetry, replay clip and metadata. It cannot be undone."
+            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone."
         )
     }
 }
@@ -9084,6 +9154,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let publish_strip = self.render_publish_status_strip(cx);
         let record = &player.record;
         let current = player.current_sample();
         let imperial = self.settings.imperial_units;
@@ -9124,6 +9195,12 @@ impl AppState {
                 delta.abs() as f32 / 1000.0
             )
         });
+        let summary = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == player.lap_id);
+        let published_here = summary.is_some_and(|summary| summary.published_here);
+        let published_elsewhere = summary.is_some_and(|summary| summary.published_elsewhere);
         let back_button = div()
             .id("back-to-library")
             .flex()
@@ -9181,6 +9258,17 @@ impl AppState {
                 (record.origin == LapOrigin::Fetched)
                     .then(|| pill("Read-only", theme::MUTED_DIM, rgb(theme::PANEL_RAISED))),
             )
+            .children((published_here || published_elsewhere).then(|| {
+                pill(
+                    if published_here {
+                        "Published"
+                    } else {
+                        "Published by another account"
+                    },
+                    theme::CYAN,
+                    rgba(0x2638bdf8),
+                )
+            }))
             .children(
                 player
                     .replay
@@ -9477,7 +9565,8 @@ impl AppState {
             )
             .child(player_ruler(player));
 
-        let fetched_locked = (record.origin == LapOrigin::Fetched && !player.has_replay)
+        let fetched_locked = ((record.origin == LapOrigin::Fetched || published_here)
+            && !player.has_replay)
             .then(|| self.fetch_replay_lock_text(&player.lap_id));
         let video = player_video_panel(player, &self.settings, fetched_locked);
 
@@ -9860,6 +9949,7 @@ impl AppState {
                     .p(px(18.))
                     .overflow_y_scroll()
                     .child(header)
+                    .children(publish_strip)
                     .child(transport)
                     .child(body),
             )
@@ -10079,7 +10169,7 @@ impl AppState {
             ))
             .child(shortcut_row(
                 format!("{modifier}⇧H  ·  {modifier}⇧Z  ·  {modifier}⇧Q"),
-                "Auto-publish, cancel replay upload or download",
+                "Auto-publish, cancel publish or replay job or download",
             ))
             .child(shortcut_row(
                 format!("{modifier}⇧2"),
@@ -10091,6 +10181,56 @@ impl AppState {
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
                     .child("Single-key shortcuts do not fire while typing in a field."),
+            )
+    }
+
+    fn render_auto_publish_prompt(&self, cx: &mut Context<Self>) -> Div {
+        overlay_shell("auto-publish-prompt-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .child("Auto publish?"),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .child(
+                        "Publish new laps you drove and upload their replays automatically while you are signed in. Laps without a track or driver stay local. You can change this in Settings.",
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(6.))
+                    .child(
+                        action_button("auto-publish-prompt-not-now", "Not now", "Esc", false)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settings.auto_publish_prompt_shown = true;
+                                this.settings.auto_publish_prompt_pending = false;
+                                this.save_settings(cx);
+                                this.close_overlay(window, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("auto-publish-prompt-turn-on", "Turn on", "↵", true)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settings.auto_publish = true;
+                                this.settings.auto_publish_prompt_shown = true;
+                                this.settings.auto_publish_prompt_pending = false;
+                                this.save_settings(cx);
+                                this.close_overlay(window, cx);
+                                this.set_notice(
+                                    "Auto-publish on for laps you own",
+                                    NoticeKind::Info,
+                                );
+                            })),
+                    ),
             )
     }
 
@@ -10243,10 +10383,15 @@ impl AppState {
                 )
             })
             .unwrap_or_else(|| "this lap".to_owned());
-        let message = delete_confirmation_text(
-            &detail,
-            summary.is_some_and(|s| s.origin != LapOrigin::Fetched && s.published.is_some()),
-        );
+        let message = match summary {
+            Some(summary) => delete_confirmation_text_for(
+                &detail,
+                summary.published_here,
+                summary.published_elsewhere,
+                summary.published.is_some(),
+            ),
+            None => delete_confirmation_text(&detail, false),
+        };
         overlay_shell("confirm-overlay")
             .track_focus(&self.overlay_handle)
             .child(
@@ -10546,6 +10691,60 @@ impl AppState {
                         ),
                     ),
             )
+            .child({
+                let can_publish =
+                    summary.origin != LapOrigin::Fetched && summary.published.is_none();
+                if summary.published_here || summary.published_elsewhere || can_publish {
+                    let status = if summary.published_here {
+                        "Published."
+                    } else if summary.published_elsewhere {
+                        "Published by another account."
+                    } else {
+                        "Only on this device."
+                    };
+                    let publish_id = lap_id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .font_family(theme::MONO)
+                                        .text_color(rgb(theme::MUTED_DIM))
+                                        .child("PUBLISHED"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(
+                                            if summary.published_here || summary.published_elsewhere
+                                            {
+                                                theme::TEXT
+                                            } else {
+                                                theme::MUTED
+                                            },
+                                        ))
+                                        .child(status),
+                                ),
+                        )
+                        .children(can_publish.then(|| {
+                            action_button("edit-publish", "Publish", "", false).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.request_publish_lap(&publish_id, window, cx)
+                                }),
+                            )
+                        }))
+                } else {
+                    div()
+                }
+            })
             .child(
                 div()
                     .flex()
@@ -10662,6 +10861,9 @@ impl AppState {
                 );
             }
             modal = modal.child(developer);
+        }
+        if let Some(strip) = self.render_publish_status_strip(cx) {
+            modal = modal.child(strip);
         }
         modal
             .child(
@@ -11162,6 +11364,9 @@ impl Render for AppState {
             Some(Overlay::ConfirmUnpublish) => root = root.child(self.render_confirm_unpublish(cx)),
             Some(Overlay::ConfirmRemoveFetched) => {
                 root = root.child(self.render_confirm_remove_fetched(cx))
+            }
+            Some(Overlay::AutoPublishPrompt) => {
+                root = root.child(self.render_auto_publish_prompt(cx))
             }
             Some(Overlay::UpdatePrompt) => root = root.child(self.render_update_prompt(cx)),
             None => {}
@@ -13664,7 +13869,7 @@ mod tests {
                 assert!(app.library.is_empty());
                 assert!(app.library_rows(cx).is_empty());
             });
-            assert!(LapStore::new(&paths.data_dir).summaries().is_empty());
+            assert!(LapStore::new(&paths.data_dir).summaries(None).is_empty());
         });
     }
 

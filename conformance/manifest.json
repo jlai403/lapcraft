@@ -11,7 +11,13 @@
       "id": "records/lap-record-v3",
       "area": "records",
       "path": "records/lap-record-v3.json",
-      "sha256": "57bda2279cd29e7bd8da18e7e798fc478f7209a77feda1bde7b66fbd5903768a"
+      "sha256": "76e58265cc4d55ac8fe909904ce762b4ac256ccb3722f6e039e3a84068d90eaf"
+    },
+    {
+      "id": "records/lap-record-v4",
+      "area": "records",
+      "path": "records/lap-record-v4.json",
+      "sha256": "2f60937862db5d48800b7a34f3dd94d07f9dcdaadf63444527b02868c5d627a3"
     },
     {
       "id": "telemetry/lap-telemetry-v2",
@@ -23,7 +29,7 @@
       "id": "archive/library-format2",
       "area": "archive",
       "path": "archive/library-format2.zip",
-      "sha256": "e42b2051f6fb6ea42dcbb43ec0611c41444ad10c3ad305fd804d88ad09251302"
+      "sha256": "7c8a2ec219a733820c47592160ea54127f91f31b6c3807033116b94e1e3aa2d6"
     },
     {
       "id": "hud/atlas",

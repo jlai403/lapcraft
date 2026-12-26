@@ -15,6 +15,7 @@ use support::{lap_body_json, sample_record};
 
 struct FlowState {
     calls: Vec<String>,
+    create_conflict: bool,
     telemetry_conflict: bool,
     publish_conflict: bool,
     metadata: LapMetadata,
@@ -31,6 +32,7 @@ impl FlowApi {
         Self {
             state: Mutex::new(FlowState {
                 calls: Vec::new(),
+                create_conflict: false,
                 telemetry_conflict: false,
                 publish_conflict: false,
                 metadata,
@@ -59,6 +61,10 @@ impl FlowApi {
 
     fn calls(&self) -> Vec<String> {
         self.state.lock().unwrap().calls.clone()
+    }
+
+    fn set_create_conflict(&self) {
+        self.state.lock().unwrap().create_conflict = true;
     }
 
     fn set_telemetry_conflict(&self) {
@@ -123,11 +129,14 @@ impl CommunityApi for FlowApi {
     }
 
     fn create_draft(&self, _record: &LapRecord, server_id: &str) -> Result<(), CommunityError> {
-        self.state
-            .lock()
-            .unwrap()
-            .calls
-            .push(format!("draft:{server_id}"));
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("draft:{server_id}"));
+        if state.create_conflict {
+            return Err(CommunityError::Refused {
+                code: "conflict".to_owned(),
+                reason: None,
+            });
+        }
         Ok(())
     }
 
@@ -297,6 +306,44 @@ fn publish_key_generates_safe_ids_and_validates_existing_ones() {
 }
 
 #[test]
+fn create_and_telemetry_conflicts_recheck_stored_state_and_continue() {
+    let api = FlowApi::new(telemetry_metadata(b"telemetry"), b"telemetry".to_vec());
+    api.set_create_conflict();
+    api.set_status("stored");
+    let key = PublishKey::from_id("lap-12345678").unwrap();
+    let published = api
+        .publish_lap(&sample_record(), &key, b"telemetry")
+        .unwrap();
+    assert_eq!(published.id, "lap-12345678");
+    assert_eq!(
+        api.calls(),
+        vec![
+            "draft:lap-12345678",
+            "status",
+            "telemetry:lap-12345678:9",
+            "publish:lap-12345678",
+        ]
+    );
+
+    let api = FlowApi::new(telemetry_metadata(b"telemetry"), b"telemetry".to_vec());
+    api.set_telemetry_conflict();
+    api.set_status("stored");
+    let published = api
+        .publish_lap(&sample_record(), &key, b"telemetry")
+        .unwrap();
+    assert_eq!(published.id, "lap-12345678");
+    assert_eq!(
+        api.calls(),
+        vec![
+            "draft:lap-12345678",
+            "telemetry:lap-12345678:9",
+            "status",
+            "publish:lap-12345678",
+        ]
+    );
+}
+
+#[test]
 fn publish_lap_runs_draft_telemetry_and_publish_with_same_key() {
     let api = FlowApi::new(telemetry_metadata(b"telemetry"), b"telemetry".to_vec());
     let key = PublishKey::from_id("lap-12345678").unwrap();
@@ -337,6 +384,7 @@ fn publish_rejects_fetched_and_already_published_laps_before_network() {
     published.published = Some(PublishedRef {
         id: "lap-old".to_owned(),
         published_at: None,
+        account_id: None,
     });
     let error = api.publish_lap(&published, &key, b"telemetry").unwrap_err();
     assert_eq!(error.code(), Some("conflict"));

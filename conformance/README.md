@@ -19,7 +19,7 @@ reference tools, not written by hand. The opt-in Android
 `ReplayConformanceWriteTest`, `CompareConformanceWriteTest`,
 `EventTagsConformanceWriteTest`, `EventMatchingConformanceWriteTest`,
 `EventFeedsConformanceWriteTest` and `ProfileConformanceWriteTest` write
-`protocol/packet-a-basic.json`, `records/lap-record-v3.json`,
+`protocol/packet-a-basic.json`, `records/lap-record-v3.json`, `records/lap-record-v4.json`,
 `telemetry/lap-telemetry-v2.json`, `archive/library-format2.zip`,
 `replay/clip-rules.json`, `replay/hud-sync.json`, `compare/alignment.json`,
 `events/tags.json`, `events/matching.json`, `events/groups.json`,

@@ -234,7 +234,11 @@ pub fn export_archive(
                 files.push((name.to_owned(), fs::read(path)?));
             }
         }
-        let lap_json = serde_json::to_string(&record)
+        let exported = LapRecord {
+            schema_version: 4,
+            ..record
+        };
+        let lap_json = serde_json::to_string(&exported)
             .map_err(|error| ArchiveError::Invalid(error.to_string()))?;
         entries.push(Entry {
             id: id.clone(),

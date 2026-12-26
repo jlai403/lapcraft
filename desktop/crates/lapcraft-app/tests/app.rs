@@ -263,7 +263,7 @@ fn capture_save_writes_record_and_trimmed_telemetry_window() {
             end + 500_000_000
         ]
     );
-    let summary = store.summaries().into_iter().next().unwrap();
+    let summary = store.summaries(None).into_iter().next().unwrap();
     assert_eq!(summary.lap_id, "lap-test");
     assert_eq!(summary.tyre, Some(TyreCompound::RacingSoft));
     assert_eq!(summary.car_name, "Car #0");
@@ -293,6 +293,8 @@ fn library_sorting_and_fastest_marker_follow_android_rules() {
         lap_count: 1,
         origin: lapcraft_formats::LapOrigin::Captured,
         published: None,
+        published_here: false,
+        published_elsewhere: false,
     };
     let second = LapSummary {
         lap_id: "b".to_owned(),

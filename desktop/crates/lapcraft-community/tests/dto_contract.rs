@@ -27,6 +27,7 @@ fn account_dto_round_trips() {
     assert_eq!(
         body.profile(),
         AccountProfile {
+            id: "account-1".to_owned(),
             email: "driver@example.com".to_owned(),
             psn: Some("Skino".to_owned()),
         }
@@ -152,7 +153,7 @@ fn lap_body_maps_to_fetched_record() {
     assert_eq!(metadata.telemetry.as_ref().unwrap().bytes, 512);
     assert_eq!(metadata.event.as_ref().unwrap().kind, EventKind::Daily);
     let record = record_of(&metadata);
-    assert_eq!(record.schema_version, 3);
+    assert_eq!(record.schema_version, 4);
     assert_eq!(record.captured_at, "2026-12-11T20:00:00.000Z");
     assert_eq!(record.track_id, "suzuka");
     assert_eq!(record.track_label, "Suzuka Circuit");
@@ -287,4 +288,15 @@ fn lap_metadata_can_be_built_directly() {
     let record = record_of(&metadata);
     assert_eq!(record.origin, LapOrigin::Fetched);
     assert_eq!(record.end_tick_nanos, 90_000_000_000);
+}
+
+#[test]
+fn account_profile_carries_account_id() {
+    let body: AccountBody =
+        serde_json::from_str(r#"{"id":"account-1","email":"driver@example.com","psn":"Skino"}"#)
+            .unwrap();
+    let profile = body.profile();
+    assert_eq!(profile.id, "account-1");
+    assert_eq!(profile.email, "driver@example.com");
+    assert_eq!(profile.psn.as_deref(), Some("Skino"));
 }

@@ -11,8 +11,8 @@ use crate::auth::{OTP_PATH, SIGN_IN_PATH, SIGN_OUT_PATH, extract_auth_token};
 use crate::download::{ClipDownload, ClipSink};
 use crate::dto::{
     AccountBody, AccountProfile, BoardPage, BoardResponse, BoardSort, ClipCompleteBody, ClipPart,
-    ClipPartBody, ClipReceiptBody, ClipStartBody, ClipTicket, ClipTicketBody, LapBody, LapMetadata,
-    OtpBody, PsnBody, SettingsBody, SettingsResponse, SignInBody, draft_body,
+    ClipPartBody, ClipReceiptBody, ClipStartBody, ClipTicket, ClipTicketBody, FieldIssue, LapBody,
+    LapMetadata, OtpBody, PsnBody, SettingsBody, SettingsResponse, SignInBody, draft_body,
 };
 use crate::error::CommunityError;
 use crate::fetch::{FetchedLap, fetch_lap};
@@ -177,6 +177,20 @@ pub trait CommunityApi: Send + Sync {
         values: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, String>, CommunityError>;
     fn browse(&self, query: &BrowseQuery) -> Result<BoardPage, CommunityError>;
+    fn own_laps(&self, cursor: Option<&str>) -> Result<BoardPage, CommunityError> {
+        let _ = cursor;
+        Err(CommunityError::Failed(
+            "Own laps are not supported.".to_owned(),
+        ))
+    }
+    fn own_laps_with_limit(
+        &self,
+        cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<BoardPage, CommunityError> {
+        let _ = limit;
+        self.own_laps(cursor)
+    }
     fn create_draft(&self, record: &LapRecord, server_id: &str) -> Result<(), CommunityError>;
     fn upload_telemetry(
         &self,
@@ -354,6 +368,21 @@ impl<T: HttpTransport> HttpCommunityApi<T> {
         self.send_request(&request)
     }
 
+    fn own_laps_path(&self, cursor: Option<&str>, limit: Option<u32>) -> String {
+        let mut params = Vec::new();
+        if let Some(cursor) = cursor {
+            params.push(format!("cursor={}", encode_query(cursor)));
+        }
+        if let Some(limit) = limit {
+            params.push(format!("limit={limit}"));
+        }
+        if params.is_empty() {
+            "/v1/me/laps".to_owned()
+        } else {
+            format!("/v1/me/laps?{}", params.join("&"))
+        }
+    }
+
     fn browsed(&self, query: &BrowseQuery) -> String {
         let mut params = Vec::new();
         if !query.q.trim().is_empty() {
@@ -462,6 +491,34 @@ impl<T: HttpTransport> CommunityApi for HttpCommunityApi<T> {
 
     fn browse(&self, query: &BrowseQuery) -> Result<BoardPage, CommunityError> {
         let path = self.browsed(query);
+        let response = self.send_empty(HttpMethod::Get, &path, JSON)?;
+        self.ensure_ok(&response)?;
+        let body: BoardResponse =
+            self.decode(&response, "The server returned an unreadable board.")?;
+        Ok(body.page())
+    }
+
+    fn own_laps(&self, cursor: Option<&str>) -> Result<BoardPage, CommunityError> {
+        self.own_laps_with_limit(cursor, None)
+    }
+
+    fn own_laps_with_limit(
+        &self,
+        cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<BoardPage, CommunityError> {
+        if let Some(limit) = limit
+            && !(1..=50).contains(&limit)
+        {
+            return Err(CommunityError::Validation {
+                fields: vec![FieldIssue {
+                    field: "limit".to_owned(),
+                    code: "invalid".to_owned(),
+                }],
+                reason: None,
+            });
+        }
+        let path = self.own_laps_path(cursor, limit);
         let response = self.send_empty(HttpMethod::Get, &path, JSON)?;
         self.ensure_ok(&response)?;
         let body: BoardResponse =
@@ -808,7 +865,7 @@ fn encode_query(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.as_bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' | b'~' => {
                 encoded.push(*byte as char);
             }
             b' ' => encoded.push('+'),

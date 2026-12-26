@@ -771,8 +771,14 @@ fn gridstats_refresh_repairs_daily_tags() {
         "2026-11-17T07:35:27Z",
         Some(direct_tag),
     );
-    assert!(repair_daily_tags(&direct_store, &direct_store.summaries()));
-    assert!(!repair_daily_tags(&direct_store, &direct_store.summaries()));
+    assert!(repair_daily_tags(
+        &direct_store,
+        &direct_store.summaries(None)
+    ));
+    assert!(!repair_daily_tags(
+        &direct_store,
+        &direct_store.summaries(None)
+    ));
 }
 
 #[test]

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 pub const GRIDSTATS_API_KEY: &str = "gridstats-api-key";
 pub const ACCOUNT_SESSION_TOKEN: &str = "account-session-token";
+pub const ACCOUNT_ID_KEY: &str = "account-id";
 pub const SESSION_NOT_REMEMBERED_NOTICE: &str =
     "Secure storage is unavailable. Sign-in cannot be remembered.";
 pub const SESSION_REMOVE_FAILED_NOTICE: &str =
@@ -133,6 +134,7 @@ impl SessionStatus {
 pub struct CommunitySession {
     secrets: Arc<dyn SecretStore>,
     token: Mutex<Option<String>>,
+    account_id: Mutex<Option<String>>,
     remembered: AtomicBool,
     persistence_failed: AtomicBool,
 }
@@ -143,9 +145,19 @@ impl CommunitySession {
             Ok(Some(token)) if !token.trim().is_empty() => (Some(token), true),
             _ => (None, false),
         };
+        let account_id = if token.is_some() {
+            secrets
+                .get(ACCOUNT_ID_KEY)
+                .ok()
+                .flatten()
+                .filter(|id| !id.trim().is_empty())
+        } else {
+            None
+        };
         Self {
             secrets,
             token: Mutex::new(token),
+            account_id: Mutex::new(account_id),
             remembered: AtomicBool::new(remembered),
             persistence_failed: AtomicBool::new(false),
         }
@@ -158,6 +170,24 @@ impl CommunitySession {
             .clone()
     }
 
+    pub fn account_id(&self) -> Option<String> {
+        self.account_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn save_account_id(&self, id: &str) {
+        if id.trim().is_empty() {
+            return;
+        }
+        *self
+            .account_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(id.to_owned());
+        let _ = self.secrets.set(ACCOUNT_ID_KEY, id);
+    }
+
     pub fn remember(&self, token: &str) -> SessionStatus {
         if token.trim().is_empty() {
             return self.clear();
@@ -166,7 +196,16 @@ impl CommunitySession {
             .token
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(token.to_owned());
-        let persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, token).is_ok();
+        *self
+            .account_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let token_persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, token).is_ok();
+        let id_removed = self.secrets.delete(ACCOUNT_ID_KEY).is_ok();
+        if !id_removed {
+            let _ = self.secrets.set(ACCOUNT_ID_KEY, "");
+        }
+        let persisted = token_persisted && id_removed;
         self.remembered.store(persisted, Ordering::SeqCst);
         self.persistence_failed.store(!persisted, Ordering::SeqCst);
         self.status()
@@ -177,9 +216,15 @@ impl CommunitySession {
             .token
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        let removed = self.secrets.delete(ACCOUNT_SESSION_TOKEN).is_ok();
+        *self
+            .account_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let token_removed = self.secrets.delete(ACCOUNT_SESSION_TOKEN).is_ok();
+        let id_removed = self.secrets.delete(ACCOUNT_ID_KEY).is_ok();
         self.remembered.store(false, Ordering::SeqCst);
-        self.persistence_failed.store(!removed, Ordering::SeqCst);
+        self.persistence_failed
+            .store(!(token_removed && id_removed), Ordering::SeqCst);
         self.status()
     }
 
@@ -187,14 +232,21 @@ impl CommunitySession {
         let token = self.token();
         match token.filter(|value| !value.trim().is_empty()) {
             Some(token) => {
-                let persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, &token).is_ok();
+                let token_persisted = self.secrets.set(ACCOUNT_SESSION_TOKEN, &token).is_ok();
+                let id_persisted = match self.account_id() {
+                    Some(id) => self.secrets.set(ACCOUNT_ID_KEY, &id).is_ok(),
+                    None => self.secrets.delete(ACCOUNT_ID_KEY).is_ok(),
+                };
+                let persisted = token_persisted && id_persisted;
                 self.remembered.store(persisted, Ordering::SeqCst);
                 self.persistence_failed.store(!persisted, Ordering::SeqCst);
             }
             None => {
-                let removed = self.secrets.delete(ACCOUNT_SESSION_TOKEN).is_ok();
+                let token_removed = self.secrets.delete(ACCOUNT_SESSION_TOKEN).is_ok();
+                let id_removed = self.secrets.delete(ACCOUNT_ID_KEY).is_ok();
                 self.remembered.store(false, Ordering::SeqCst);
-                self.persistence_failed.store(!removed, Ordering::SeqCst);
+                self.persistence_failed
+                    .store(!(token_removed && id_removed), Ordering::SeqCst);
             }
         }
         self.status()
