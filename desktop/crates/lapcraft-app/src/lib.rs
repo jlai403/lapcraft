@@ -65,5 +65,6 @@ pub use settings_sync::{
     sync_defaults, sync_excluded_keys, sync_snapshot,
 };
 pub use update::{
-    UpdateError, UpdateManifest, VerifiedUpdate, parse_update_manifest, verify_update_manifest,
+    UpdateError, UpdateManifest, VerifiedUpdate, is_https_url, parse_update_manifest,
+    verify_update_manifest,
 };

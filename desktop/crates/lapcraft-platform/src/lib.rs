@@ -22,12 +22,13 @@ pub use update_feed::{
     UpdateDownloadError, UpdateDownloadEvent, UpdateDownloadHandle, UpdateFeed, UpdateFeedError,
     UpdateProgress, UpdateRequest, UpdateResponse, UpdateTransport, UreqUpdateTransport,
     VerifiedAsset, download_update_asset, fetch_and_verify_update, parse_update_feed,
-    start_update_download, verify_update_asset_file, verify_update_feed,
+    staged_bundle_sha256, start_update_download, verify_staged_bundle, verify_update_asset_file,
+    verify_update_feed,
 };
 pub use update_install::{
     InstallError, InstallFileOps, InstallOutcome, InstallPlan, InstallPlatform,
     PACKAGE_MANAGER_ENV, RelaunchCommand, SystemInstallFileOps, install_verified_update,
-    install_verified_update_with,
+    install_verified_update_with, recover_interrupted_update, recover_interrupted_update_with,
 };
 
 pub trait ActivationPolicy: Send + Sync {

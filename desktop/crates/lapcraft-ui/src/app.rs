@@ -59,7 +59,7 @@ use crate::replay_state::{ReplayImages, ReplayScreenState};
 use crate::shell::NoopStatusItem;
 use crate::shell::{
     ActivationConfig, AppServices, InstanceSource, Shell, ShellCommand, ShellOs,
-    instance_bridge_path, launch_command, register_app_quit,
+    instance_bridge_path, launch_command, recover_update_on_startup, register_app_quit,
 };
 use crate::theme;
 
@@ -11878,6 +11878,11 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
             .into());
         }
     };
+    if let Err(error) =
+        recover_update_on_startup(&paths, lapcraft_platform::InstallPlan::for_current_app)
+    {
+        eprintln!("lapcraft: could not recover interrupted update: {error}");
+    }
     let bridge = match InstanceBridge::bind(instance_bridge_path(&paths)) {
         Ok(bridge) => Some(bridge),
         Err(error) => {

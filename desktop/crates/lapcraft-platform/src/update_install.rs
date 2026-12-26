@@ -1,13 +1,13 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use lapcraft_app::VerifiedUpdate;
 
-use crate::update_feed::{UpdateAssetError, verify_update_asset_file};
+use crate::update_feed::{UpdateAssetError, verify_staged_bundle, verify_update_asset_file};
 
 pub const PACKAGE_MANAGER_ENV: &str = "LAPCRAFT_PACKAGE_MANAGER";
 const APPIMAGE_ENV: &str = "APPIMAGE";
@@ -165,6 +165,11 @@ pub enum InstallError {
     ExpectedFile(PathBuf),
     ExpectedDirectory(PathBuf),
     SamePath(PathBuf),
+    StagedDigestMissing(PathBuf),
+    StagedDigestMismatch {
+        expected: String,
+        actual: String,
+    },
     InvalidTarget(PathBuf),
     Io {
         operation: &'static str,
@@ -208,6 +213,15 @@ impl fmt::Display for InstallError {
                 "update source and installed app share the path {}",
                 path.display()
             ),
+            Self::StagedDigestMissing(path) => write!(
+                formatter,
+                "update manifest has no staged bundle digest for {}",
+                path.display()
+            ),
+            Self::StagedDigestMismatch { expected, actual } => write!(
+                formatter,
+                "staged app bundle checksum mismatch: expected {expected}, got {actual}"
+            ),
             Self::InvalidTarget(path) => {
                 write!(formatter, "cannot replace the app at {}", path.display())
             }
@@ -249,6 +263,7 @@ pub trait InstallFileOps {
     fn copy_file(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn copy_dir_all(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn set_executable(&self, path: &Path) -> io::Result<()>;
+    fn sync_dir(&self, path: &Path) -> io::Result<()>;
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -286,6 +301,21 @@ impl InstallFileOps for SystemInstallFileOps {
     fn set_executable(&self, path: &Path) -> io::Result<()> {
         set_executable_permissions(path)
     }
+
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        sync_directory(path)
+    }
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_directory(path: &Path) -> io::Result<()> {
+    let _ = path;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -302,27 +332,27 @@ fn set_executable_permissions(path: &Path) -> io::Result<()> {
 }
 
 fn copy_dir_recursive(from: &Path, to: &Path) -> io::Result<()> {
-    fs::create_dir_all(to)?;
     let metadata = fs::symlink_metadata(from)?;
-    if let Ok(entries) = fs::read_dir(from) {
-        for entry in entries {
-            let entry = entry?;
-            let source = entry.path();
-            let destination = to.join(entry.file_name());
-            let file_type = entry.file_type()?;
-            if file_type.is_symlink() {
-                copy_symlink(&source, &destination)?;
-            } else if file_type.is_dir() {
-                copy_dir_recursive(&source, &destination)?;
-            } else {
-                fs::copy(&source, &destination)?;
-                if let Ok(permissions) = fs::metadata(&source).map(|meta| meta.permissions()) {
-                    let _ = fs::set_permissions(&destination, permissions);
-                }
-            }
+    fs::create_dir_all(to)?;
+    let entries = fs::read_dir(from)?;
+    for entry in entries {
+        let entry = entry?;
+        let source = entry.path();
+        let destination = to.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            copy_symlink(&source, &destination)?;
+        } else if file_type.is_dir() {
+            copy_dir_recursive(&source, &destination)?;
+        } else if file_type.is_file() {
+            fs::copy(&source, &destination)?;
+            let permissions = fs::metadata(&source)?.permissions();
+            fs::set_permissions(&destination, permissions)?;
+        } else {
+            return Err(io::Error::other("unsupported file type in app bundle"));
         }
     }
-    let _ = fs::set_permissions(to, metadata.permissions());
+    fs::set_permissions(to, metadata.permissions())?;
     Ok(())
 }
 
@@ -368,7 +398,12 @@ pub fn install_verified_update_with(
             staged_app,
         } => {
             verify_update_asset_file(downloaded_path, &update.manifest)?;
-            install_app_bundle(installed_app, staged_app, ops)?;
+            let staged_sha256 = update
+                .manifest
+                .staged_sha256
+                .as_deref()
+                .ok_or_else(|| InstallError::StagedDigestMissing(staged_app.clone()))?;
+            install_app_bundle(installed_app, staged_app, staged_sha256, ops)?;
             Ok(InstallOutcome::Installed {
                 installed_path: installed_app.clone(),
                 relaunch: RelaunchCommand::new(
@@ -405,6 +440,7 @@ fn install_appimage(
 fn install_app_bundle(
     installed_app: &Path,
     staged_app: &Path,
+    expected_sha256: &str,
     ops: &dyn InstallFileOps,
 ) -> Result<(), InstallError> {
     ensure_directory(staged_app)?;
@@ -414,6 +450,15 @@ fn install_app_bundle(
     ensure_existing_directory(installed_app)?;
     ensure_distinct(staged_app, installed_app)?;
     stage_directory(staged_app, &new_path, ops)?;
+    if let Err(error) = verify_staged_bundle(&new_path, expected_sha256) {
+        let _ = remove_kind(&new_path, true, ops);
+        return Err(match error {
+            UpdateAssetError::HashMismatch { expected, actual } => {
+                InstallError::StagedDigestMismatch { expected, actual }
+            }
+            error => InstallError::Verification(error),
+        });
+    }
     swap_staged(&new_path, installed_app, &backup_path, true, ops)
 }
 
@@ -455,40 +500,64 @@ fn swap_staged(
             message: error.to_string(),
         });
     }
-    if let Err(error) = ops.rename(staged, target) {
-        let restored = ops.rename(backup, target);
+    if let Err(error) = sync_parent(target, ops) {
+        let restored = ops
+            .rename(backup, target)
+            .and_then(|_| sync_parent(target, ops));
         let _ = remove_kind(staged, directory, ops);
-        return Err(match restored {
-            Ok(()) => InstallError::SwapFailed {
-                path: target.to_path_buf(),
-                message: error.to_string(),
-            },
-            Err(restore_error) => InstallError::RollbackFailed {
-                path: target.to_path_buf(),
-                message: restore_error.to_string(),
-            },
-        });
+        return Err(swap_failure(target, error.to_string(), restored));
+    }
+    if let Err(error) = ops.rename(staged, target) {
+        let restored = ops
+            .rename(backup, target)
+            .and_then(|_| sync_parent(target, ops));
+        let _ = remove_kind(staged, directory, ops);
+        return Err(swap_failure(target, error.to_string(), restored));
+    }
+    if let Err(error) = sync_parent(target, ops) {
+        let moved_new = ops.rename(target, staged);
+        let restored = if moved_new.is_ok() {
+            ops.rename(backup, target)
+                .and_then(|_| sync_parent(target, ops))
+        } else {
+            Err(io::Error::other("could not move the new app aside"))
+        };
+        let _ = remove_kind(staged, directory, ops);
+        return Err(swap_failure(target, error.to_string(), restored));
     }
     if let Err(error) = remove_kind(backup, directory, ops) {
         let moved_new = ops.rename(target, staged);
         let restored = if moved_new.is_ok() {
             ops.rename(backup, target)
+                .and_then(|_| sync_parent(target, ops))
         } else {
             Err(io::Error::other("could not move the new app aside"))
         };
         let _ = remove_kind(staged, directory, ops);
-        return Err(match restored {
-            Ok(()) => InstallError::SwapFailed {
-                path: target.to_path_buf(),
-                message: error.to_string(),
-            },
-            Err(restore_error) => InstallError::RollbackFailed {
-                path: target.to_path_buf(),
-                message: restore_error.to_string(),
-            },
-        });
+        return Err(swap_failure(target, error.to_string(), restored));
     }
     Ok(())
+}
+
+fn swap_failure(target: &Path, message: String, restored: io::Result<()>) -> InstallError {
+    match restored {
+        Ok(()) => InstallError::SwapFailed {
+            path: target.to_path_buf(),
+            message,
+        },
+        Err(restore_error) => InstallError::RollbackFailed {
+            path: target.to_path_buf(),
+            message: restore_error.to_string(),
+        },
+    }
+}
+
+fn sync_parent(path: &Path, ops: &dyn InstallFileOps) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    ops.sync_dir(parent)
 }
 
 fn recover_interrupted(
@@ -503,6 +572,7 @@ fn recover_interrupted(
     if !target_exists && backup_exists {
         ops.rename(backup, target)
             .map_err(io_error("restore previous app", target))?;
+        sync_parent(target, ops).map_err(io_error("sync app directory", target))?;
     } else if target_exists && backup_exists {
         remove_kind(backup, directory, ops)?;
     }
@@ -510,6 +580,29 @@ fn recover_interrupted(
         remove_kind(staged, directory, ops)?;
     }
     Ok(())
+}
+
+pub fn recover_interrupted_update(plan: &InstallPlan) -> Result<(), InstallError> {
+    recover_interrupted_update_with(plan, &SystemInstallFileOps)
+}
+
+pub fn recover_interrupted_update_with(
+    plan: &InstallPlan,
+    ops: &dyn InstallFileOps,
+) -> Result<(), InstallError> {
+    match plan {
+        InstallPlan::PackageManagerOwned { .. } => Ok(()),
+        InstallPlan::LinuxAppImage { installed_path } => {
+            let staged = sibling_path(installed_path, STAGED_SUFFIX)?;
+            let backup = sibling_path(installed_path, BACKUP_SUFFIX)?;
+            recover_interrupted(installed_path, &staged, &backup, false, ops)
+        }
+        InstallPlan::MacOsAppBundle { installed_app, .. } => {
+            let staged = sibling_path(installed_app, STAGED_SUFFIX)?;
+            let backup = sibling_path(installed_app, BACKUP_SUFFIX)?;
+            recover_interrupted(installed_app, &staged, &backup, true, ops)
+        }
+    }
 }
 
 fn remove_kind(path: &Path, directory: bool, ops: &dyn InstallFileOps) -> Result<(), InstallError> {

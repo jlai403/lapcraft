@@ -2,15 +2,15 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lapcraft_app::net::USER_AGENT;
 use lapcraft_app::{
-    BuildChannel, UpdateError, UpdateManifest, VerifiedUpdate, verify_update_manifest,
+    BuildChannel, UpdateError, UpdateManifest, VerifiedUpdate, is_https_url, verify_update_manifest,
 };
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,10 @@ pub const MAX_UPDATE_FEED_BYTES: u64 = 1024 * 1024;
 pub const MAX_UPDATE_ASSET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL_TIMEOUT: Duration = Duration::from_millis(200);
+const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+static NEXT_DOWNLOAD_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateFeed {
@@ -34,6 +37,7 @@ pub enum UpdateFeedError {
     TooLarge(u64),
     Incomplete { expected: u64, actual: u64 },
     InvalidUtf8,
+    InsecureUrl(String),
     Malformed(String),
     Rejected(UpdateError),
 }
@@ -49,6 +53,7 @@ impl fmt::Display for UpdateFeedError {
                 "update feed ended early: expected {expected} bytes, got {actual}"
             ),
             Self::InvalidUtf8 => formatter.write_str("update feed is not valid UTF-8"),
+            Self::InsecureUrl(url) => write!(formatter, "update feed URL must use HTTPS: {url}"),
             Self::Malformed(message) => write!(formatter, "malformed update feed: {message}"),
             Self::Rejected(error) => write!(formatter, "{error}"),
         }
@@ -87,8 +92,8 @@ impl UreqUpdateTransport {
     pub fn new() -> Self {
         Self {
             agent: ureq::AgentBuilder::new()
-                .timeout_connect(TIMEOUT)
-                .timeout_read(TIMEOUT)
+                .timeout_connect(CONNECT_TIMEOUT)
+                .timeout_read(POLL_TIMEOUT)
                 .user_agent(USER_AGENT)
                 .build(),
         }
@@ -163,6 +168,9 @@ pub fn fetch_and_verify_update(
     current_channel: BuildChannel,
     current_version: &str,
 ) -> Result<VerifiedUpdate, UpdateFeedError> {
+    if !is_https_url(feed_url) {
+        return Err(UpdateFeedError::InsecureUrl(feed_url.to_owned()));
+    }
     let request = UpdateRequest {
         url: feed_url.to_owned(),
         accept: "application/json",
@@ -270,6 +278,7 @@ pub enum UpdateDownloadError {
     TooLarge { limit: u64 },
     SizeMismatch { expected: u64, actual: u64 },
     HashMismatch { expected: String, actual: String },
+    InsecureUrl(String),
     Io { path: PathBuf, message: String },
     InvalidDestination(PathBuf),
 }
@@ -293,6 +302,7 @@ impl fmt::Display for UpdateDownloadError {
                 formatter,
                 "update checksum mismatch: expected {expected}, got {actual}"
             ),
+            Self::InsecureUrl(url) => write!(formatter, "update URL must use HTTPS: {url}"),
             Self::Io { path, message } => {
                 write!(
                     formatter,
@@ -363,6 +373,170 @@ pub fn verify_update_asset_file(
     Ok(VerifiedAsset { bytes, sha256 })
 }
 
+pub fn staged_bundle_sha256(path: &Path) -> Result<VerifiedAsset, UpdateAssetError> {
+    let metadata = fs::metadata(path).map_err(|error| UpdateAssetError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    if !metadata.is_dir() {
+        return Err(UpdateAssetError::Io {
+            path: path.to_path_buf(),
+            message: "not a directory".to_owned(),
+        });
+    }
+    let mut context = Context::new(&SHA256);
+    let mut bytes = 0_u64;
+    let entries = hash_bundle_directory(path, path, &mut context, &mut bytes)?;
+    if entries == 0 {
+        return Err(UpdateAssetError::Empty(path.to_path_buf()));
+    }
+    Ok(VerifiedAsset {
+        bytes,
+        sha256: finalize_hex(context),
+    })
+}
+
+pub fn verify_staged_bundle(
+    path: &Path,
+    expected_sha256: &str,
+) -> Result<VerifiedAsset, UpdateAssetError> {
+    let verified = staged_bundle_sha256(path)?;
+    if !expected_sha256.eq_ignore_ascii_case(&verified.sha256) {
+        return Err(UpdateAssetError::HashMismatch {
+            expected: expected_sha256.to_owned(),
+            actual: verified.sha256,
+        });
+    }
+    Ok(verified)
+}
+
+fn hash_bundle_directory(
+    root: &Path,
+    directory: &Path,
+    context: &mut Context,
+    total_bytes: &mut u64,
+) -> Result<usize, UpdateAssetError> {
+    let read_dir = fs::read_dir(directory).map_err(|error| UpdateAssetError::Io {
+        path: directory.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        entries.push(entry.map_err(|error| UpdateAssetError::Io {
+            path: directory.to_path_buf(),
+            message: error.to_string(),
+        })?);
+    }
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut count = 0_usize;
+    for entry in entries {
+        count += 1;
+        let entry_path = entry.path();
+        let relative = relative_bundle_path(root, &entry_path)?;
+        let file_type = entry.file_type().map_err(|error| UpdateAssetError::Io {
+            path: entry_path.clone(),
+            message: error.to_string(),
+        })?;
+        if file_type.is_symlink() {
+            let target = fs::read_link(&entry_path).map_err(|error| UpdateAssetError::Io {
+                path: entry_path.clone(),
+                message: error.to_string(),
+            })?;
+            context.update(b"link\0");
+            hash_bundle_path(context, relative.as_bytes());
+            let target = path_bytes(&target);
+            context.update(target.len().to_string().as_bytes());
+            context.update(b"\0");
+            context.update(&target);
+        } else if file_type.is_dir() {
+            context.update(b"dir\0");
+            hash_bundle_path(context, relative.as_bytes());
+            count += hash_bundle_directory(root, &entry_path, context, total_bytes)?;
+        } else if file_type.is_file() {
+            context.update(b"file\0");
+            hash_bundle_path(context, relative.as_bytes());
+            let metadata = entry.metadata().map_err(|error| UpdateAssetError::Io {
+                path: entry_path.clone(),
+                message: error.to_string(),
+            })?;
+            let expected_length = metadata.len();
+            context.update(expected_length.to_string().as_bytes());
+            context.update(b"\0");
+            let mut file = File::open(&entry_path).map_err(|error| UpdateAssetError::Io {
+                path: entry_path.clone(),
+                message: error.to_string(),
+            })?;
+            let mut buffer = vec![0_u8; DOWNLOAD_CHUNK_BYTES];
+            let mut read_total = 0_u64;
+            loop {
+                let read = file
+                    .read(&mut buffer)
+                    .map_err(|error| UpdateAssetError::Io {
+                        path: entry_path.clone(),
+                        message: error.to_string(),
+                    })?;
+                if read == 0 {
+                    break;
+                }
+                read_total += read as u64;
+                *total_bytes += read as u64;
+                if *total_bytes > MAX_UPDATE_ASSET_BYTES {
+                    return Err(UpdateAssetError::TooLarge {
+                        path: root.to_path_buf(),
+                        bytes: *total_bytes,
+                        limit: MAX_UPDATE_ASSET_BYTES,
+                    });
+                }
+                context.update(&buffer[..read]);
+            }
+            if read_total != expected_length {
+                return Err(UpdateAssetError::Io {
+                    path: entry_path,
+                    message: "file changed while hashing".to_owned(),
+                });
+            }
+        } else {
+            return Err(UpdateAssetError::Io {
+                path: entry_path,
+                message: "unsupported bundle entry".to_owned(),
+            });
+        }
+    }
+    Ok(count)
+}
+
+fn hash_bundle_path(context: &mut Context, relative: &[u8]) {
+    context.update(relative.len().to_string().as_bytes());
+    context.update(b"\0");
+    context.update(relative);
+}
+
+fn relative_bundle_path(root: &Path, path: &Path) -> Result<String, UpdateAssetError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|error| UpdateAssetError::Io {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })?;
+    Ok(relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/"))
+}
+
+#[cfg(unix)]
+fn path_bytes(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+
+    path.as_os_str().as_bytes().to_vec()
+}
+
+#[cfg(not(unix))]
+fn path_bytes(path: &Path) -> Vec<u8> {
+    path.to_string_lossy().as_bytes().to_vec()
+}
+
 pub fn download_update_asset(
     transport: &dyn UpdateTransport,
     update: &VerifiedUpdate,
@@ -372,6 +546,11 @@ pub fn download_update_asset(
 ) -> Result<DownloadedUpdate, UpdateDownloadError> {
     if is_cancelled() {
         return Err(UpdateDownloadError::Cancelled);
+    }
+    if !is_https_url(&update.manifest.url) {
+        return Err(UpdateDownloadError::InsecureUrl(
+            update.manifest.url.clone(),
+        ));
     }
     let partial = partial_path(destination)?;
     if let Some(parent) = destination.parent()
@@ -415,6 +594,7 @@ pub fn download_update_asset(
             message: error.to_string(),
         }
     })?;
+    sync_parent_directory(destination)?;
     Ok(DownloadedUpdate {
         path: destination.to_path_buf(),
         bytes: verified.bytes,
@@ -436,20 +616,36 @@ fn stream_asset(
     let mut context = Context::new(&SHA256);
     let mut buffer = vec![0_u8; DOWNLOAD_CHUNK_BYTES];
     let mut bytes = 0_u64;
+    let mut last_data = Instant::now();
     loop {
         if is_cancelled() {
             return Err(UpdateDownloadError::Cancelled);
         }
-        let read = response
-            .body
-            .read(&mut buffer)
-            .map_err(|error| UpdateDownloadError::Io {
-                path: partial.to_path_buf(),
-                message: error.to_string(),
-            })?;
+        let read = match response.body.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if is_pollable_read_error(&error) => {
+                if is_cancelled() {
+                    return Err(UpdateDownloadError::Cancelled);
+                }
+                if last_data.elapsed() >= READ_IDLE_TIMEOUT {
+                    return Err(UpdateDownloadError::Io {
+                        path: partial.to_path_buf(),
+                        message: "update download timed out".to_owned(),
+                    });
+                }
+                continue;
+            }
+            Err(error) => {
+                return Err(UpdateDownloadError::Io {
+                    path: partial.to_path_buf(),
+                    message: error.to_string(),
+                });
+            }
+        };
         if read == 0 {
             break;
         }
+        last_data = Instant::now();
         bytes += read as u64;
         if bytes > MAX_UPDATE_ASSET_BYTES {
             return Err(UpdateDownloadError::TooLarge {
@@ -508,8 +704,9 @@ fn partial_path(destination: &Path) -> Result<PathBuf, UpdateDownloadError> {
     let name = destination
         .file_name()
         .ok_or_else(|| UpdateDownloadError::InvalidDestination(destination.to_path_buf()))?;
+    let id = NEXT_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed);
     let mut partial = name.to_os_string();
-    partial.push(".partial");
+    partial.push(format!(".{}.{id}.partial", std::process::id()));
     Ok(destination.with_file_name(partial))
 }
 
@@ -522,21 +719,107 @@ fn finalize_hex(context: Context) -> String {
     hex
 }
 
+fn is_pollable_read_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
+}
+
+#[cfg(unix)]
+fn sync_parent_directory(path: &Path) -> Result<(), UpdateDownloadError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let directory = File::open(parent).map_err(|error| UpdateDownloadError::Io {
+        path: parent.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    directory
+        .sync_all()
+        .map_err(|error| UpdateDownloadError::Io {
+            path: parent.to_path_buf(),
+            message: error.to_string(),
+        })
+}
+
+#[cfg(not(unix))]
+fn sync_parent_directory(path: &Path) -> Result<(), UpdateDownloadError> {
+    let _ = path;
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateDownloadEvent {
     Progress(UpdateProgress),
     Finished(Result<DownloadedUpdate, UpdateDownloadError>),
 }
 
+struct DownloadShared {
+    progress: Option<UpdateProgress>,
+    finished: Option<Result<DownloadedUpdate, UpdateDownloadError>>,
+}
+
 pub struct UpdateDownloadHandle {
     cancel: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
-    pub events: Receiver<UpdateDownloadEvent>,
+    shared: Arc<Mutex<DownloadShared>>,
+    wake: Receiver<()>,
 }
 
 impl UpdateDownloadHandle {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn try_recv(&self) -> Option<UpdateDownloadEvent> {
+        next_download_event(&self.shared)
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .finished
+            .is_some()
+    }
+
+    pub fn recv(&self) -> Result<UpdateDownloadEvent, RecvError> {
+        loop {
+            if let Some(event) = self.try_recv() {
+                return Ok(event);
+            }
+            self.wake.recv()?;
+        }
+    }
+
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<UpdateDownloadEvent, RecvTimeoutError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(event) = self.try_recv() {
+                return Ok(event);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            match self.wake.recv_timeout(remaining) {
+                Ok(()) => continue,
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(event) = self.try_recv() {
+                        return Ok(event);
+                    }
+                    return Err(RecvTimeoutError::Timeout);
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return match self.try_recv() {
+                        Some(event) => Ok(event),
+                        None => Err(RecvTimeoutError::Disconnected),
+                    };
+                }
+            }
+        }
     }
 
     pub fn join(mut self) {
@@ -550,10 +833,22 @@ impl UpdateDownloadHandle {
 impl Drop for UpdateDownloadHandle {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
+        let _ = self.join.take();
     }
+}
+
+fn next_download_event(shared: &Mutex<DownloadShared>) -> Option<UpdateDownloadEvent> {
+    let mut shared = shared
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(progress) = shared.progress.take() {
+        return Some(UpdateDownloadEvent::Progress(progress));
+    }
+    shared.finished.take().map(UpdateDownloadEvent::Finished)
+}
+
+fn signal_download_wake(wake: &std::sync::mpsc::SyncSender<()>) {
+    let _ = wake.try_send(());
 }
 
 pub fn start_update_download(
@@ -563,23 +858,40 @@ pub fn start_update_download(
 ) -> UpdateDownloadHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let thread_cancel = Arc::clone(&cancel);
-    let (sender, events) = channel();
-    let progress_sender = sender.clone();
+    let shared = Arc::new(Mutex::new(DownloadShared {
+        progress: None,
+        finished: None,
+    }));
+    let thread_shared = Arc::clone(&shared);
+    let (wake, wake_rx) = sync_channel(1);
+    let progress_wake = wake.clone();
+    let finish_wake = wake;
     let join = thread::spawn(move || {
         let result = download_update_asset(
             transport.as_ref(),
             &update,
             &destination,
             &mut |progress| {
-                let _ = progress_sender.send(UpdateDownloadEvent::Progress(progress));
+                let mut shared = thread_shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                shared.progress = Some(progress);
+                drop(shared);
+                signal_download_wake(&progress_wake);
             },
             &|| thread_cancel.load(Ordering::SeqCst),
         );
-        let _ = sender.send(UpdateDownloadEvent::Finished(result));
+        let mut shared = thread_shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        shared.finished = Some(result);
+        drop(shared);
+        signal_download_wake(&finish_wake);
     });
     UpdateDownloadHandle {
         cancel,
         join: Some(join),
-        events,
+        shared,
+        wake: wake_rx,
     }
 }

@@ -17,6 +17,8 @@ pub struct UpdateManifest {
     pub url: String,
     pub notes: String,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_sha256: Option<String>,
 }
 
 impl UpdateManifest {
@@ -53,6 +55,7 @@ pub enum UpdateError {
         candidate: String,
     },
     InvalidHash(String),
+    InsecureUrl(String),
     InvalidManifest(String),
 }
 
@@ -73,6 +76,7 @@ impl fmt::Display for UpdateError {
                 "update version {candidate} is not newer than {current}"
             ),
             Self::InvalidHash(hash) => write!(formatter, "malformed update hash: {hash}"),
+            Self::InsecureUrl(url) => write!(formatter, "update URL must use HTTPS: {url}"),
             Self::InvalidManifest(message) => {
                 write!(formatter, "malformed update manifest: {message}")
             }
@@ -105,6 +109,14 @@ pub fn verify_update_manifest(
         .map_err(|_| UpdateError::InvalidSignature)?;
     if !valid_sha256(&manifest.sha256) {
         return Err(UpdateError::InvalidHash(manifest.sha256.clone()));
+    }
+    if let Some(staged_sha256) = &manifest.staged_sha256
+        && !valid_sha256(staged_sha256)
+    {
+        return Err(UpdateError::InvalidHash(staged_sha256.clone()));
+    }
+    if !is_https_url(&manifest.url) {
+        return Err(UpdateError::InsecureUrl(manifest.url.clone()));
     }
     if manifest.channel != current_channel {
         return Err(UpdateError::ChannelMismatch {
@@ -149,4 +161,15 @@ fn valid_sha256(hash: &str) -> bool {
         && hash
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn is_https_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https") || url.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty() && !authority.starts_with(':')
 }

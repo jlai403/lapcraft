@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -14,8 +14,8 @@ use lapcraft_platform::{
     InstallError, InstallFileOps, InstallOutcome, InstallPlan, InstallPlatform, UpdateAssetError,
     UpdateDownloadError, UpdateDownloadEvent, UpdateFeed, UpdateRequest, UpdateResponse,
     UpdateTransport, download_update_asset, fetch_and_verify_update, install_verified_update,
-    install_verified_update_with, parse_update_feed, start_update_download,
-    verify_update_asset_file, verify_update_feed,
+    install_verified_update_with, parse_update_feed, recover_interrupted_update,
+    staged_bundle_sha256, start_update_download, verify_update_asset_file, verify_update_feed,
 };
 use ring::digest::{Context, SHA256};
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -59,26 +59,44 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-fn signed_update(bytes: &[u8]) -> (VerifiedUpdate, String) {
+fn signed_feed_with(
+    bytes: &[u8],
+    staged_sha256: Option<String>,
+    url: &str,
+) -> (UpdateFeed, String) {
     let keypair = Ed25519KeyPair::from_seed_unchecked(&[7_u8; 32]).unwrap();
     let public_key = STANDARD.encode(keypair.public_key().as_ref());
     let manifest = UpdateManifest {
         channel: BuildChannel::Preview,
         version: "0.2.0".to_owned(),
         build: 200,
-        url:
-            "https://github.com/jlai403/lapcraft/releases/download/v0.2.0/LapCraft-Preview.AppImage"
-                .to_owned(),
+        url: url.to_owned(),
         notes: "Test update.".to_owned(),
         sha256: sha256_hex(bytes),
+        staged_sha256,
     };
     let signature = STANDARD.encode(keypair.sign(&manifest.canonical_bytes()).as_ref());
-    let feed = UpdateFeed {
-        manifest,
-        signature,
-    };
+    (
+        UpdateFeed {
+            manifest,
+            signature,
+        },
+        public_key,
+    )
+}
+
+fn signed_update_with(bytes: &[u8], staged_sha256: Option<String>) -> (VerifiedUpdate, String) {
+    let (feed, public_key) = signed_feed_with(
+        bytes,
+        staged_sha256,
+        "https://github.com/jlai403/lapcraft/releases/download/v0.2.0/LapCraft-Preview.AppImage",
+    );
     let verified = verify_update_feed(&feed, &public_key, BuildChannel::Preview, "0.1.0").unwrap();
     (verified, public_key)
+}
+
+fn signed_update(bytes: &[u8]) -> (VerifiedUpdate, String) {
+    signed_update_with(bytes, None)
 }
 
 struct FakeTransport {
@@ -141,9 +159,90 @@ impl UpdateTransport for FakeTransport {
     }
 }
 
+struct PollingTransport {
+    content_length: Option<u64>,
+    first_chunk: Vec<u8>,
+}
+
+impl UpdateTransport for PollingTransport {
+    fn get(&self, _request: &UpdateRequest) -> Result<UpdateResponse, String> {
+        Ok(UpdateResponse {
+            status: 200,
+            content_length: self.content_length,
+            body: Box::new(PollingReader {
+                first_chunk: self.first_chunk.clone(),
+                sent_first: false,
+            }),
+        })
+    }
+}
+
+struct PollingReader {
+    first_chunk: Vec<u8>,
+    sent_first: bool,
+}
+
+impl Read for PollingReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if !self.sent_first {
+            self.sent_first = true;
+            let count = buffer.len().min(self.first_chunk.len());
+            buffer[..count].copy_from_slice(&self.first_chunk[..count]);
+            return Ok(count);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        Err(io::Error::from(io::ErrorKind::WouldBlock))
+    }
+}
+
+struct SlowTransport {
+    content_length: Option<u64>,
+    body: Vec<u8>,
+    delay: Duration,
+}
+
+impl UpdateTransport for SlowTransport {
+    fn get(&self, _request: &UpdateRequest) -> Result<UpdateResponse, String> {
+        Ok(UpdateResponse {
+            status: 200,
+            content_length: self.content_length,
+            body: Box::new(SlowReader {
+                body: self.body.clone(),
+                offset: 0,
+                delay: self.delay,
+                delayed: false,
+            }),
+        })
+    }
+}
+
+struct SlowReader {
+    body: Vec<u8>,
+    offset: usize,
+    delay: Duration,
+    delayed: bool,
+}
+
+impl Read for SlowReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.delayed {
+            return Ok(0);
+        }
+        let count = buffer.len().min(4).min(self.body.len() - self.offset);
+        if count > 0 && self.offset == 0 {
+            self.delayed = true;
+            std::thread::sleep(self.delay);
+        }
+        buffer[..count].copy_from_slice(&self.body[self.offset..self.offset + count]);
+        self.offset += count;
+        Ok(count)
+    }
+}
+
 struct FailingOps {
     fail_rename_call: Option<usize>,
     fail_remove_call: Option<usize>,
+    fail_copy_dir: bool,
     renames: AtomicUsize,
     removes: AtomicUsize,
     inner: lapcraft_platform::SystemInstallFileOps,
@@ -154,6 +253,7 @@ impl FailingOps {
         Self {
             fail_rename_call: Some(call),
             fail_remove_call: None,
+            fail_copy_dir: false,
             renames: AtomicUsize::new(0),
             removes: AtomicUsize::new(0),
             inner: lapcraft_platform::SystemInstallFileOps,
@@ -164,6 +264,18 @@ impl FailingOps {
         Self {
             fail_rename_call: None,
             fail_remove_call: Some(call),
+            fail_copy_dir: false,
+            renames: AtomicUsize::new(0),
+            removes: AtomicUsize::new(0),
+            inner: lapcraft_platform::SystemInstallFileOps,
+        }
+    }
+
+    fn fail_copy_dir() -> Self {
+        Self {
+            fail_rename_call: None,
+            fail_remove_call: None,
+            fail_copy_dir: true,
             renames: AtomicUsize::new(0),
             removes: AtomicUsize::new(0),
             inner: lapcraft_platform::SystemInstallFileOps,
@@ -201,11 +313,18 @@ impl InstallFileOps for FailingOps {
     }
 
     fn copy_dir_all(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.fail_copy_dir {
+            return Err(io::Error::other("injected copy failure"));
+        }
         self.inner.copy_dir_all(from, to)
     }
 
     fn set_executable(&self, path: &Path) -> io::Result<()> {
         self.inner.set_executable(path)
+    }
+
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
     }
 }
 
@@ -222,6 +341,13 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap().to_os_string();
     name.push(suffix);
     path.with_file_name(name)
+}
+
+fn assert_no_partial_files(directory: &Path) {
+    for entry in fs::read_dir(directory).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.ends_with(".partial"), "leftover partial file {name}");
+    }
 }
 
 #[test]
@@ -279,6 +405,67 @@ fn feed_fetch_parses_verifies_and_rejects_wrong_channel_or_status() {
 }
 
 #[test]
+fn insecure_urls_and_malformed_staged_hash_are_rejected() {
+    let transport = FakeTransport::ok(VALID_FEED_JSON.as_bytes());
+    let error = fetch_and_verify_update(
+        &transport,
+        "http://example.invalid/desktop-latest.json",
+        PUBLIC_KEY_B64,
+        BuildChannel::Preview,
+        "0.1.0",
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        lapcraft_platform::UpdateFeedError::InsecureUrl(
+            "http://example.invalid/desktop-latest.json".to_owned()
+        )
+    );
+
+    let (feed, public_key) = signed_feed_with(
+        b"new-binary",
+        None,
+        "http://example.invalid/LapCraft-Preview.AppImage",
+    );
+    let rejected =
+        verify_update_feed(&feed, &public_key, BuildChannel::Preview, "0.1.0").unwrap_err();
+    assert_eq!(
+        rejected,
+        lapcraft_platform::UpdateFeedError::Rejected(UpdateError::InsecureUrl(
+            "http://example.invalid/LapCraft-Preview.AppImage".to_owned()
+        ))
+    );
+
+    let (feed, public_key) = signed_feed_with(
+        b"new-binary",
+        Some("not-a-hash".to_owned()),
+        "https://example.invalid/LapCraft-Preview.AppImage",
+    );
+    let rejected =
+        verify_update_feed(&feed, &public_key, BuildChannel::Preview, "0.1.0").unwrap_err();
+    assert_eq!(
+        rejected,
+        lapcraft_platform::UpdateFeedError::Rejected(UpdateError::InvalidHash(
+            "not-a-hash".to_owned()
+        ))
+    );
+
+    let dir = TempDir::new("download-insecure");
+    let (mut update, _) = signed_update(b"new-binary");
+    update.manifest.url = "http://example.invalid/LapCraft-Preview.AppImage".to_owned();
+    let destination = dir.path.join("update.bin");
+    let error = download_update_asset(&transport, &update, &destination, &mut |_| {}, &|| false)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        UpdateDownloadError::InsecureUrl(
+            "http://example.invalid/LapCraft-Preview.AppImage".to_owned()
+        )
+    );
+    assert!(!destination.exists());
+}
+
+#[test]
 fn download_asset_verifies_hash_reports_progress_and_replaces_destination() {
     let dir = TempDir::new("download-ok");
     let body = b"new-appimage-payload-0123456789";
@@ -300,7 +487,7 @@ fn download_asset_verifies_hash_reports_progress_and_replaces_destination() {
     assert_eq!(downloaded.bytes, body.len() as u64);
     assert_eq!(downloaded.sha256, sha256_hex(body));
     assert_eq!(fs::read(&destination).unwrap(), body);
-    assert!(!sibling(&destination, ".partial").exists());
+    assert_no_partial_files(destination.parent().unwrap());
     assert!(progress.len() > 1);
     assert!(
         progress
@@ -328,7 +515,7 @@ fn download_asset_rejects_bad_hash_and_keeps_destination() {
         }
     );
     assert_eq!(fs::read(&destination).unwrap(), b"old-content");
-    assert!(!sibling(&destination, ".partial").exists());
+    assert_no_partial_files(&dir.path);
 }
 
 #[test]
@@ -354,7 +541,7 @@ fn download_asset_rejects_truncated_body_and_keeps_destination() {
         }
     );
     assert_eq!(fs::read(&destination).unwrap(), b"old-content");
-    assert!(!sibling(&destination, ".partial").exists());
+    assert_no_partial_files(&dir.path);
 }
 
 #[test]
@@ -381,7 +568,7 @@ fn download_asset_cancel_removes_partial_and_keeps_destination() {
     assert_eq!(error, UpdateDownloadError::Cancelled);
     assert_eq!(calls, 1);
     assert_eq!(fs::read(&destination).unwrap(), b"old-content");
-    assert!(!sibling(&destination, ".partial").exists());
+    assert_no_partial_files(&dir.path);
 }
 
 #[test]
@@ -395,7 +582,6 @@ fn background_download_reports_progress_and_finishes() {
     let mut progress_calls = 0;
     let result = loop {
         match handle
-            .events
             .recv_timeout(Duration::from_secs(5))
             .expect("download event")
         {
@@ -408,9 +594,119 @@ fn background_download_reports_progress_and_finishes() {
     };
     handle.join();
     let downloaded = result.unwrap();
-    assert!(progress_calls > 1);
+    assert!(progress_calls > 0);
     assert_eq!(downloaded.bytes, body.len() as u64);
     assert_eq!(fs::read(&destination).unwrap(), body);
+    assert_no_partial_files(&dir.path);
+}
+
+#[test]
+fn background_download_coalesces_progress_and_preserves_completion() {
+    let dir = TempDir::new("download-coalesced");
+    let body = vec![b'a'; 2000];
+    let (update, _) = signed_update(&body);
+    let destination = dir.path.join("update.bin");
+    let transport: Arc<dyn UpdateTransport> = Arc::new(FakeTransport::chunked(&body, 1));
+    let handle = start_update_download(transport, update, destination.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.is_finished() {
+        assert!(Instant::now() < deadline, "download did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut progress_calls = 0;
+    let mut finished = None;
+    while let Some(event) = handle.try_recv() {
+        match event {
+            UpdateDownloadEvent::Progress(_) => progress_calls += 1,
+            UpdateDownloadEvent::Finished(result) => finished = Some(result),
+        }
+    }
+    handle.join();
+    assert_eq!(progress_calls, 1);
+    assert_eq!(finished.unwrap().unwrap().bytes, 2000);
+    assert_eq!(fs::read(&destination).unwrap(), body);
+}
+
+#[test]
+fn background_cancel_polling_read_completes_promptly_and_cleans_partial() {
+    let dir = TempDir::new("download-poll-cancel");
+    let body = b"0123456789abcdef";
+    let (update, _) = signed_update(body);
+    let destination = dir.path.join("update.bin");
+    fs::write(&destination, b"old-content").unwrap();
+    let transport: Arc<dyn UpdateTransport> = Arc::new(PollingTransport {
+        content_length: Some(body.len() as u64),
+        first_chunk: b"0123".to_vec(),
+    });
+    let handle = start_update_download(transport, update, destination.clone());
+    match handle
+        .recv_timeout(Duration::from_secs(5))
+        .expect("progress event")
+    {
+        UpdateDownloadEvent::Progress(progress) => assert_eq!(progress.downloaded, 4),
+        UpdateDownloadEvent::Finished(result) => panic!("finished early: {result:?}"),
+    }
+    let cancel_started = Instant::now();
+    handle.cancel();
+    assert!(cancel_started.elapsed() < Duration::from_millis(50));
+    let result = loop {
+        match handle
+            .recv_timeout(Duration::from_secs(1))
+            .expect("cancel completion")
+        {
+            UpdateDownloadEvent::Progress(_) => continue,
+            UpdateDownloadEvent::Finished(result) => break result,
+        }
+    };
+    assert!(cancel_started.elapsed() < Duration::from_millis(500));
+    assert_eq!(result, Err(UpdateDownloadError::Cancelled));
+    handle.join();
+    assert_eq!(fs::read(&destination).unwrap(), b"old-content");
+    assert_no_partial_files(&dir.path);
+}
+
+#[test]
+fn background_drop_cancels_without_joining_reader_and_cleans_partial() {
+    let dir = TempDir::new("download-drop-cancel");
+    let body = b"slow-update-payload";
+    let (update, _) = signed_update(body);
+    let destination = dir.path.join("update.bin");
+    fs::write(&destination, b"old-content").unwrap();
+    let transport: Arc<dyn UpdateTransport> = Arc::new(SlowTransport {
+        content_length: Some(body.len() as u64),
+        body: body.to_vec(),
+        delay: Duration::from_millis(300),
+    });
+    let handle = start_update_download(transport, update, destination.clone());
+    match handle
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first progress")
+    {
+        UpdateDownloadEvent::Progress(_) => {}
+        UpdateDownloadEvent::Finished(result) => panic!("finished early: {result:?}"),
+    }
+    let drop_started = Instant::now();
+    drop(handle);
+    assert!(drop_started.elapsed() < Duration::from_millis(100));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let leftover = fs::read_dir(&dir.path).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".partial")
+        });
+        if !leftover {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "partial file not cleaned after drop"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(&destination).unwrap(), b"old-content");
 }
 
 #[test]
@@ -569,7 +865,8 @@ fn install_mac_bundle_replaces_bundle_and_returns_open_relaunch() {
     let artifact = dir.path.join("update.dmg");
     let artifact_bytes = b"verified-dmg-artifact";
     fs::write(&artifact, artifact_bytes).unwrap();
-    let (update, _) = signed_update(artifact_bytes);
+    let staged_sha256 = staged_bundle_sha256(&staged).unwrap().sha256;
+    let (update, _) = signed_update_with(artifact_bytes, Some(staged_sha256));
     let plan = InstallPlan::MacOsAppBundle {
         installed_app: installed.clone(),
         staged_app: staged.clone(),
@@ -611,7 +908,8 @@ fn install_mac_bundle_rolls_back_when_swap_fails() {
     let artifact = dir.path.join("update.dmg");
     let artifact_bytes = b"verified-dmg-artifact";
     fs::write(&artifact, artifact_bytes).unwrap();
-    let (update, _) = signed_update(artifact_bytes);
+    let staged_sha256 = staged_bundle_sha256(&staged).unwrap().sha256;
+    let (update, _) = signed_update_with(artifact_bytes, Some(staged_sha256));
     let plan = InstallPlan::MacOsAppBundle {
         installed_app: installed.clone(),
         staged_app: staged,
@@ -623,6 +921,94 @@ fn install_mac_bundle_rolls_back_when_swap_fails() {
         fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
         b"old-binary"
     );
+    assert!(!sibling(&installed, ".update-new").exists());
+    assert!(!sibling(&installed, ".update-backup").exists());
+}
+
+#[test]
+fn mac_bundle_rejects_tampered_staged_bundle_and_missing_digest() {
+    let dir = TempDir::new("mac-tampered");
+    let installed = dir.path.join("LapCraft Preview.app");
+    fs::create_dir_all(installed.join("Contents/MacOS")).unwrap();
+    fs::write(installed.join("Contents/MacOS/lapcraft"), b"old-binary").unwrap();
+    let staged = dir.path.join("staged").join("LapCraft Preview.app");
+    fs::create_dir_all(staged.join("Contents/MacOS")).unwrap();
+    fs::write(staged.join("Contents/MacOS/lapcraft"), b"new-binary").unwrap();
+    let artifact = dir.path.join("update.dmg");
+    let artifact_bytes = b"verified-dmg-artifact";
+    fs::write(&artifact, artifact_bytes).unwrap();
+    let expected_digest = staged_bundle_sha256(&staged).unwrap().sha256;
+    let (update, _) = signed_update_with(artifact_bytes, Some(expected_digest.clone()));
+    fs::write(staged.join("Contents/MacOS/lapcraft"), b"tampered-binary").unwrap();
+    let actual_digest = staged_bundle_sha256(&staged).unwrap().sha256;
+    let plan = InstallPlan::MacOsAppBundle {
+        installed_app: installed.clone(),
+        staged_app: staged.clone(),
+    };
+    let error = install_verified_update(&plan, &artifact, &update).unwrap_err();
+    assert_eq!(
+        error,
+        InstallError::StagedDigestMismatch {
+            expected: expected_digest,
+            actual: actual_digest,
+        }
+    );
+    assert_eq!(
+        fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
+        b"old-binary"
+    );
+    assert!(!sibling(&installed, ".update-new").exists());
+    assert!(!sibling(&installed, ".update-backup").exists());
+
+    let (update_without_digest, _) = signed_update(artifact_bytes);
+    let error = install_verified_update(&plan, &artifact, &update_without_digest).unwrap_err();
+    assert_eq!(error, InstallError::StagedDigestMissing(staged));
+    assert_eq!(
+        fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
+        b"old-binary"
+    );
+}
+
+#[test]
+fn mac_bundle_staging_failure_does_not_swap() {
+    let dir = TempDir::new("mac-stage-fail");
+    let installed = dir.path.join("LapCraft Preview.app");
+    fs::create_dir_all(installed.join("Contents/MacOS")).unwrap();
+    fs::write(installed.join("Contents/MacOS/lapcraft"), b"old-binary").unwrap();
+    let staged = dir.path.join("staged").join("LapCraft Preview.app");
+    fs::create_dir_all(staged.join("Contents/MacOS")).unwrap();
+    fs::write(staged.join("Contents/MacOS/lapcraft"), b"new-binary").unwrap();
+    let artifact = dir.path.join("update.dmg");
+    let artifact_bytes = b"verified-dmg-artifact";
+    fs::write(&artifact, artifact_bytes).unwrap();
+    let staged_sha256 = staged_bundle_sha256(&staged).unwrap().sha256;
+    let (update, _) = signed_update_with(artifact_bytes, Some(staged_sha256));
+    let plan = InstallPlan::MacOsAppBundle {
+        installed_app: installed.clone(),
+        staged_app: staged,
+    };
+    let ops = FailingOps::fail_copy_dir();
+    let error = install_verified_update_with(&plan, &artifact, &update, &ops).unwrap_err();
+    assert!(matches!(error, InstallError::Io { .. }));
+    assert_eq!(
+        fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
+        b"old-binary"
+    );
+    assert!(!sibling(&installed, ".update-new").exists());
+    assert!(!sibling(&installed, ".update-backup").exists());
+}
+
+#[test]
+fn recover_interrupted_update_restores_target_and_cleans_staging() {
+    let dir = TempDir::new("recover-public");
+    let installed = dir.path.join("LapCraft-Preview-x86_64.AppImage");
+    fs::write(sibling(&installed, ".update-backup"), b"old-binary").unwrap();
+    fs::write(sibling(&installed, ".update-new"), b"partial-new").unwrap();
+    let plan = InstallPlan::LinuxAppImage {
+        installed_path: installed.clone(),
+    };
+    recover_interrupted_update(&plan).unwrap();
+    assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
     assert!(!sibling(&installed, ".update-new").exists());
     assert!(!sibling(&installed, ".update-backup").exists());
 }

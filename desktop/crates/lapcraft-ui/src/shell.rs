@@ -13,8 +13,9 @@ use lapcraft_app::{
     TelemetryUiState, UreqTransport, capture_config_from_settings, ps5_configured,
 };
 use lapcraft_platform::{
-    ActivationPolicy, ConnectionMenuState, InstanceBridge, InstanceCommand, MenuAction, MenuState,
-    SingleInstance, StatusItem, SystemActivationPolicy, system_status_item,
+    ActivationPolicy, ConnectionMenuState, InstallError, InstallPlan, InstanceBridge,
+    InstanceCommand, MenuAction, MenuState, SingleInstance, StatusItem, SystemActivationPolicy,
+    recover_interrupted_update, system_status_item,
 };
 use lapcraft_storage::{AppPaths, DriverProfileStore, Settings};
 
@@ -178,6 +179,18 @@ pub(crate) fn capture_active(runtime: &CaptureRuntime) -> bool {
 
 pub(crate) fn instance_bridge_path(paths: &AppPaths) -> PathBuf {
     paths.cache_dir.join("instance.sock")
+}
+
+pub(crate) fn update_staging_root(paths: &AppPaths) -> PathBuf {
+    paths.data_dir.join("updates")
+}
+
+pub(crate) fn recover_update_on_startup(
+    paths: &AppPaths,
+    resolve: impl FnOnce(&Path) -> Result<InstallPlan, InstallError>,
+) -> Result<(), String> {
+    let plan = resolve(&update_staging_root(paths)).map_err(|error| error.to_string())?;
+    recover_interrupted_update(&plan).map_err(|error| error.to_string())
 }
 
 pub(crate) fn launch_command(args: Vec<PathBuf>) -> InstanceCommand {
@@ -717,6 +730,27 @@ mod tests {
             config_dir: root.join("config"),
             cache_dir: root.join("cache"),
         }
+    }
+
+    #[test]
+    fn startup_recovery_restores_interrupted_swap_before_app_use() {
+        let paths = temp_paths("startup-recovery");
+        let installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
+        let backup = installed.with_file_name("LapCraft-Preview-x86_64.AppImage.update-backup");
+        let staged = installed.with_file_name("LapCraft-Preview-x86_64.AppImage.update-new");
+        fs::write(&backup, b"old-binary").unwrap();
+        fs::write(&staged, b"partial-new").unwrap();
+        let expected_staging = paths.data_dir.join("updates");
+        recover_update_on_startup(&paths, |staging_root| {
+            assert_eq!(staging_root, expected_staging);
+            Ok(InstallPlan::LinuxAppImage {
+                installed_path: installed.clone(),
+            })
+        })
+        .unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
+        assert!(!backup.exists());
+        assert!(!staged.exists());
     }
 
     #[derive(Default)]
