@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,16 +8,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb, rgba};
 use lapcraft_app::{
-    FetchReport, SettingsSync, SyncReport, apply_syncable_fields, download_replay_staging_path,
-    fetch_clip, fetch_lap_to_library_cancelable, local_remove_lap, reconcile_published_refs,
-    restore_own_lap, unpublish_lap,
+    FetchReport, PublishJob, PublishKind, PublishOrigin, PublishStatus, SettingsSync, SyncReport,
+    apply_syncable_fields, download_replay_staging_path, fetch_clip,
+    fetch_lap_to_library_cancelable, local_remove_lap, reconcile_published_refs, restore_own_lap,
+    unpublish_lap,
 };
 use lapcraft_community::{
     AccountProfile, BoardLap, BoardPage, BoardSort, BrowseQuery, ClipDownload, ClipPart, ClipSink,
-    ClipTicket, ClipUploadState, CommunityApi, CommunityError, FetchedLap, LapMetadata, PublishKey,
-    PublishedLap, parse_community_link, upload_clip_file,
+    ClipTicket, CommunityApi, CommunityError, FetchedLap, LapMetadata, PublishedLap,
+    parse_community_link,
 };
-use lapcraft_formats::{EventKind, LapOrigin, LapRecord, PublishedRef, validate_record};
+use lapcraft_formats::{EventKind, LapOrigin, LapRecord, validate_record};
 use lapcraft_storage::{LapStore, LapSummary, LibraryGrouping};
 
 use super::{
@@ -44,23 +45,7 @@ pub(crate) enum PublishStep {
 pub(crate) struct PublishFlow {
     pub lap_id: String,
     pub step: PublishStep,
-    pub key: PublishKey,
-    pub account_id: String,
-    pub busy: bool,
-    pub auto: bool,
     pub error: Option<String>,
-}
-
-pub(crate) struct UploadJob {
-    pub lap_id: String,
-    pub running: bool,
-    pub done: u64,
-    pub total: u64,
-    pub state: Option<ClipUploadState>,
-    pub error: Option<String>,
-    pub cancelled: bool,
-    pub uploaded: bool,
-    pub cancel_flag: Arc<AtomicBool>,
 }
 
 pub(crate) struct DownloadJob {
@@ -71,11 +56,6 @@ pub(crate) struct DownloadJob {
     pub error: Option<String>,
     pub cancelled: bool,
     pub cancel_flag: Arc<AtomicBool>,
-}
-
-pub(crate) enum UploadMessage {
-    Progress(u64, u64),
-    Finished(Result<u64, lapcraft_community::UploadFailure>),
 }
 
 pub(crate) enum DownloadMessage {
@@ -93,7 +73,6 @@ type BrowseTask = (
     u64,
     Receiver<(u64, u64, Result<BoardPage, CommunityError>)>,
 );
-type PublishTask = Receiver<(u64, String, Result<PublishedLap, CommunityError>)>;
 type UnpublishTask = Receiver<(u64, String, Result<String, CommunityError>)>;
 type YoursTask = (u64, String, Receiver<Result<Vec<BoardLap>, CommunityError>>);
 type RestoreTask = Receiver<(u64, String, Result<String, CommunityError>)>;
@@ -134,10 +113,6 @@ pub(crate) struct CommunityUi {
     pub fetch_task: Option<Receiver<(u64, Result<FetchReport, CommunityError>)>>,
     pub fetch_cancel: Option<Arc<AtomicBool>>,
     pub publish: Option<PublishFlow>,
-    pub publish_task: Option<PublishTask>,
-    pub pending_publish_keys: HashMap<String, PublishKey>,
-    pub upload: Option<UploadJob>,
-    pub upload_task: Option<Receiver<UploadMessage>>,
     pub download: Option<DownloadJob>,
     pub download_task: Option<Receiver<DownloadMessage>>,
     pub unpublish_lap: Option<String>,
@@ -190,10 +165,6 @@ impl Default for CommunityUi {
             fetch_task: None,
             fetch_cancel: None,
             publish: None,
-            publish_task: None,
-            pending_publish_keys: HashMap::new(),
-            upload: None,
-            upload_task: None,
             download: None,
             download_task: None,
             unpublish_lap: None,
@@ -396,11 +367,10 @@ impl AppState {
             || community.yours_task.is_some()
             || community.restore_task.is_some()
             || community.fetch_task.is_some()
-            || community.publish_task.is_some()
-            || community.upload_task.is_some()
             || community.download_task.is_some()
             || community.unpublish_task.is_some()
             || community.sync_task.is_some()
+            || self.publish_runtime.is_busy()
     }
 
     fn signed_in(&self) -> bool {
@@ -425,9 +395,6 @@ impl AppState {
     fn invalidate_community_tasks(&mut self) {
         self.community.generation = self.community.generation.wrapping_add(1);
         self.community.browse_request = self.community.browse_request.wrapping_add(1);
-        if let Some(job) = self.community.upload.as_ref() {
-            job.cancel_flag.store(true, Ordering::SeqCst);
-        }
         if let Some(job) = self.community.download.as_ref() {
             job.cancel_flag.store(true, Ordering::SeqCst);
         }
@@ -450,8 +417,6 @@ impl AppState {
         self.community.restore_running = None;
         self.community.fetch_task = None;
         self.community.fetch_running = false;
-        self.community.publish_task = None;
-        self.community.upload_task = None;
         self.community.download_task = None;
         self.community.unpublish_task = None;
         self.community.unpublish_running = false;
@@ -618,6 +583,7 @@ impl AppState {
 
     fn expire_community_session(&mut self, cx: &mut Context<Self>) {
         self.invalidate_community_tasks();
+        self.publish_runtime.cancel_auto();
         self.community_session.clear();
         self.settings.account_email.clear();
         let _ = self.settings.save(&self.settings_path);
@@ -633,7 +599,6 @@ impl AppState {
         self.community.restore_error = None;
         self.community.fetch = None;
         self.community.publish = None;
-        self.community.upload = None;
         self.community.download = None;
         self.community.unpublish_lap = None;
         self.community.remove_fetched = None;
@@ -833,6 +798,7 @@ impl AppState {
         let api = self.community_api.clone();
         let token = self.community_session.token();
         self.invalidate_community_tasks();
+        self.publish_runtime.cancel_auto();
         let status = self.community_session.clear();
         self.community.account_profile = None;
         self.community.email_sent = false;
@@ -846,7 +812,6 @@ impl AppState {
         self.community.restore_error = None;
         self.community.fetch = None;
         self.community.publish = None;
-        self.community.upload = None;
         self.community.download = None;
         self.community.unpublish_lap = None;
         self.community.remove_fetched = None;
@@ -1282,31 +1247,21 @@ impl AppState {
             cx.notify();
             return;
         }
-        let Some(account_id) = self.current_account_id() else {
+        if self.current_account_id().is_none() {
             self.ensure_account_identity(cx);
             self.set_notice("Checking your account. Try again.", NoticeKind::Info);
             cx.notify();
             return;
-        };
+        }
         let Some(record) = self.store.load(lap_id) else {
             self.set_notice("Could not read lap metadata", NoticeKind::Error);
             cx.notify();
             return;
         };
         let gate = publish_issues(&record);
-        let key = self
-            .community
-            .pending_publish_keys
-            .entry(lap_id.to_owned())
-            .or_insert_with(PublishKey::generate)
-            .clone();
         self.community.publish = Some(PublishFlow {
             lap_id: lap_id.to_owned(),
             step: PublishStep::Metadata,
-            key,
-            account_id,
-            busy: false,
-            auto: false,
             error: if gate.is_empty() {
                 None
             } else {
@@ -1367,13 +1322,10 @@ impl AppState {
         cx.notify();
     }
 
-    pub(crate) fn publish_overlay_confirm(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn publish_overlay_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = self.community.publish.as_ref() else {
             return;
         };
-        if flow.busy || self.community.publish_task.is_some() {
-            return;
-        }
         if !self.signed_in() {
             if let Some(flow) = self.community.publish.as_mut() {
                 flow.error = Some("Sign in to publish laps.".to_owned());
@@ -1382,7 +1334,6 @@ impl AppState {
             return;
         }
         let lap_id = flow.lap_id.clone();
-        let key = flow.key.clone();
         let Some(record) = self.store.load(&lap_id) else {
             if let Some(flow) = self.community.publish.as_mut() {
                 flow.error = Some("This lap is no longer on the device.".to_owned());
@@ -1398,31 +1349,21 @@ impl AppState {
             cx.notify();
             return;
         }
-        let telemetry = self
-            .store
-            .lap_dir(&lap_id)
-            .ok()
-            .and_then(|dir| fs::read(dir.join("lap.gt7lap")).ok());
-        let Some(telemetry) = telemetry else {
+        let has_telemetry = self.store.lap_dir(&lap_id).ok().is_some_and(|dir| {
+            fs::metadata(dir.join("lap.gt7lap")).is_ok_and(|meta| meta.len() > 0)
+        });
+        if !has_telemetry {
             if let Some(flow) = self.community.publish.as_mut() {
                 flow.error = Some("This lap has no telemetry to publish.".to_owned());
             }
             cx.notify();
             return;
-        };
-        if let Some(flow) = self.community.publish.as_mut() {
-            flow.busy = true;
-            flow.error = None;
         }
-        let api = self.community_api.clone();
-        let generation = self.community.generation;
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let thread_lap = lap_id.clone();
-        std::thread::spawn(move || {
-            let result = api.publish_lap(&record, &key, &telemetry);
-            let _ = sender.send((generation, thread_lap, result));
-        });
-        self.community.publish_task = Some(receiver);
+        self.close_overlay(window, cx);
+        let job = self
+            .publish_runtime
+            .enqueue(&lap_id, PublishOrigin::Manual, PublishKind::Lap);
+        self.set_community_status(job.status_label());
         cx.notify();
     }
 
@@ -1455,22 +1396,11 @@ impl AppState {
     pub(crate) fn start_upload_replay(
         &mut self,
         lap_id: &str,
-        server_id: Option<String>,
+        _server_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if !self.signed_in() {
             self.set_notice("Sign in to upload replays", NoticeKind::Error);
-            cx.notify();
-            return;
-        }
-        if self
-            .community
-            .upload
-            .as_ref()
-            .is_some_and(|job| job.running)
-            || self.community.upload_task.is_some()
-        {
-            self.set_notice("A replay upload is already running", NoticeKind::Info);
             cx.notify();
             return;
         }
@@ -1484,6 +1414,16 @@ impl AppState {
                 ),
             };
             self.set_notice(message, kind);
+            cx.notify();
+            return;
+        }
+        if self
+            .publish_runtime
+            .jobs()
+            .iter()
+            .any(|job| job.lap_id == lap_id && job.kind == PublishKind::Replay && job.active())
+        {
+            self.set_notice("A replay upload is already running", NoticeKind::Info);
             cx.notify();
             return;
         }
@@ -1510,15 +1450,14 @@ impl AppState {
             cx.notify();
             return;
         }
-        let Some(published) = summary.published.as_ref() else {
+        if summary.published.is_none() {
             self.set_notice(
                 "Publish the lap before uploading its replay",
                 NoticeKind::Error,
             );
             cx.notify();
             return;
-        };
-        let server_id = server_id.unwrap_or_else(|| published.id.clone());
+        }
         let Some(path) = self
             .store
             .lap_dir(lap_id)
@@ -1535,63 +1474,83 @@ impl AppState {
             cx.notify();
             return;
         }
-        let previous = self
-            .community
-            .upload
-            .as_ref()
-            .filter(|job| job.lap_id == lap_id)
-            .and_then(|job| job.state.clone());
-        let job_state = previous.clone();
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        let thread_cancel = cancel_flag.clone();
-        let api = self.community_api.clone();
-        let thread_path = path.clone();
-        let thread_server = server_id.clone();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let progress_sender = sender.clone();
-        std::thread::spawn(move || {
-            let cancel_api = CancelableApi {
-                inner: api.as_ref(),
-                cancel: thread_cancel,
-            };
-            let result = upload_clip_file(
-                &cancel_api,
-                &thread_server,
-                &thread_path,
-                previous,
-                &mut |done, total| {
-                    let _ = progress_sender.send(UploadMessage::Progress(done, total));
-                },
-            )
-            .map(|(bytes, _)| bytes);
-            let _ = sender.send(UploadMessage::Finished(result));
-        });
-        let total = fs::metadata(&path).map_or(0, |meta| meta.len());
-        let start_done = self
-            .community
-            .upload
-            .as_ref()
-            .filter(|job| job.lap_id == lap_id)
-            .and_then(|job| job.state.as_ref())
-            .map_or(0, |state| state.offset);
-        self.community.upload = Some(UploadJob {
-            lap_id: lap_id.to_owned(),
-            running: true,
-            done: start_done,
-            total,
-            state: job_state,
-            error: None,
-            cancelled: false,
-            uploaded: false,
-            cancel_flag,
-        });
-        self.community.upload_task = Some(receiver);
+        let job = {
+            let current_account = self.current_account_id();
+            let should_retry = self.publish_runtime.jobs().iter().any(|job| {
+                job.lap_id == lap_id
+                    && job.kind == PublishKind::Replay
+                    && matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled)
+                    && job.account_id == current_account
+            });
+            if should_retry
+                && let Some(job) = self
+                    .publish_runtime
+                    .retry(lap_id, Some(PublishKind::Replay))
+            {
+                job
+            } else {
+                self.publish_runtime
+                    .enqueue(lap_id, PublishOrigin::Manual, PublishKind::Replay)
+            }
+        };
+        self.set_community_status(job.status_label());
         cx.notify();
     }
 
     pub(crate) fn cancel_upload_replay(&mut self, cx: &mut Context<Self>) {
-        if let Some(job) = self.community.upload.as_ref() {
-            job.cancel_flag.store(true, Ordering::SeqCst);
+        let jobs = self.publish_runtime.jobs();
+        let active = jobs
+            .iter()
+            .filter(|job| job.kind == PublishKind::Replay && job.active())
+            .collect::<Vec<_>>();
+        let active = if active.is_empty() {
+            jobs.iter().filter(|job| job.active()).collect::<Vec<_>>()
+        } else {
+            active
+        };
+        if active.is_empty() {
+            cx.notify();
+            return;
+        }
+        let target = self
+            .player
+            .as_ref()
+            .map(|player| player.lap_id.clone())
+            .or_else(|| {
+                self.community
+                    .yours_rows
+                    .get(self.community.yours_selected)
+                    .and_then(|row| self.yours_local_for(&row.id))
+                    .map(|summary| summary.lap_id.clone())
+            })
+            .and_then(|lap_id| {
+                active
+                    .iter()
+                    .find(|job| job.lap_id == lap_id)
+                    .map(|job| job.id.clone())
+            })
+            .or_else(|| active.last().map(|job| job.id.clone()));
+        if let Some(id) = target {
+            self.publish_runtime.request_cancel(&id);
+            self.set_community_status("Publish cancelled.");
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_publish_job(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.publish_runtime.request_cancel(id);
+        self.set_community_status("Publish cancelled.");
+        cx.notify();
+    }
+
+    pub(crate) fn retry_publish_job(
+        &mut self,
+        lap_id: &str,
+        kind: Option<PublishKind>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(job) = self.publish_runtime.retry(lap_id, kind) {
+            self.set_community_status(job.status_label());
         }
         cx.notify();
     }
@@ -1674,6 +1633,8 @@ impl AppState {
             cx.notify();
             return;
         }
+        self.publish_runtime.cancel_for_lap(&lap_id);
+        self.publish_runtime.forget_server_id(&lap_id);
         self.community.unpublish_running = true;
         self.community.unpublish_error = None;
         let api = self.community_api.clone();
@@ -1732,6 +1693,8 @@ impl AppState {
         };
         self.close_overlay(window, cx);
         self.cancel_download_for_lap(&lap_id);
+        self.publish_runtime.cancel_for_lap(&lap_id);
+        self.publish_runtime.forget_server_id(&lap_id);
         if local_remove_lap(&self.store, &lap_id) {
             if self
                 .player
@@ -1936,6 +1899,11 @@ impl AppState {
 
     pub(crate) fn toggle_auto_publish(&mut self, cx: &mut Context<Self>) {
         self.settings.auto_publish = !self.settings.auto_publish;
+        if self.settings.auto_publish {
+            self.settings.auto_publish_prompt_pending = false;
+        } else {
+            self.publish_runtime.cancel_auto();
+        }
         self.save_settings(cx);
         self.set_notice(
             if self.settings.auto_publish {
@@ -2470,226 +2438,6 @@ impl AppState {
                 }
             }
         }
-        let publish_outcome = match self.community.publish_task.as_ref() {
-            Some(task) => match task.try_recv() {
-                Ok((generation, lap_id, result)) => Some((generation, lap_id, result)),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some((
-                    self.community.generation,
-                    self.community
-                        .publish
-                        .as_ref()
-                        .map_or_else(String::new, |flow| flow.lap_id.clone()),
-                    Err(CommunityError::Failed(
-                        "Publishing did not finish.".to_owned(),
-                    )),
-                )),
-            },
-            None => None,
-        };
-        if let Some((generation, lap_id, result)) = publish_outcome {
-            self.community.publish_task = None;
-            changed = true;
-            if generation == self.community.generation {
-                match result {
-                    Ok(published) => {
-                        let account_id = self
-                            .community
-                            .publish
-                            .as_ref()
-                            .map(|flow| flow.account_id.clone())
-                            .or_else(|| self.community_session.account_id())
-                            .unwrap_or_default();
-                        let saved = self
-                            .store
-                            .load(&lap_id)
-                            .map(|_| {
-                                self.store.mark_published(
-                                    &lap_id,
-                                    Some(PublishedRef {
-                                        id: published.id.clone(),
-                                        published_at: published.published_at.clone(),
-                                        account_id: Some(account_id),
-                                    }),
-                                )
-                            })
-                            .unwrap_or(Ok(None));
-                        match saved {
-                            Ok(_) => {
-                                self.community.pending_publish_keys.remove(&lap_id);
-                                let was_auto = self
-                                    .community
-                                    .publish
-                                    .as_ref()
-                                    .is_some_and(|flow| flow.auto);
-                                self.community.publish = None;
-                                if self.overlay == Some(Overlay::PublishLap) {
-                                    self.close_overlay(window, cx);
-                                }
-                                self.refresh_library();
-                                let has_replay = self
-                                    .library
-                                    .iter()
-                                    .find(|summary| summary.lap_id == lap_id)
-                                    .is_some_and(|summary| summary.has_replay);
-                                if has_replay {
-                                    self.set_community_status("Published. Uploading replay.");
-                                    self.set_notice(
-                                        if was_auto {
-                                            "Published automatically. Uploading replay."
-                                        } else {
-                                            "Published. Uploading replay."
-                                        },
-                                        NoticeKind::Success,
-                                    );
-                                    self.start_upload_replay(&lap_id, Some(published.id), cx);
-                                } else {
-                                    self.community.without_clip.insert(lap_id.clone());
-                                    self.set_community_status(
-                                        "Published without a replay. Add a replay to upload it.",
-                                    );
-                                    self.set_notice(
-                                        if was_auto {
-                                            "Published automatically."
-                                        } else {
-                                            "Published."
-                                        },
-                                        NoticeKind::Success,
-                                    );
-                                }
-                                self.analytics
-                                    .capture("lap_published", Vec::<(String, String)>::new());
-                            }
-                            Err(error) => {
-                                let message = format!(
-                                    "Published, but the local lap could not be updated: {error}"
-                                );
-                                if let Some(flow) = self.community.publish.as_mut() {
-                                    flow.busy = false;
-                                    flow.error = Some(message.clone());
-                                }
-                                self.set_notice(message, NoticeKind::Error);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        if matches!(error, CommunityError::Unauthorized) {
-                            if let Some(flow) = self.community.publish.as_mut() {
-                                flow.busy = false;
-                            }
-                            self.expire_community_session(cx);
-                        } else {
-                            let message = Self::community_error_text(&error);
-                            let is_auto = self
-                                .community
-                                .publish
-                                .as_ref()
-                                .is_some_and(|flow| flow.auto);
-                            if is_auto {
-                                self.community.publish = None;
-                                self.set_community_status(format!(
-                                    "Auto-publish failed. {message}"
-                                ));
-                                self.set_notice(message, NoticeKind::Error);
-                            } else if let Some(flow) = self.community.publish.as_mut() {
-                                flow.busy = false;
-                                flow.error = Some(message);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let upload_outcome = match self.community.upload_task.as_ref() {
-            Some(task) => {
-                let mut outcome = None;
-                loop {
-                    match task.try_recv() {
-                        Ok(UploadMessage::Progress(done, total)) => {
-                            if let Some(job) = self.community.upload.as_mut() {
-                                job.done = done;
-                                if total > 0 {
-                                    job.total = total;
-                                }
-                            }
-                            changed = true;
-                        }
-                        Ok(UploadMessage::Finished(result)) => {
-                            outcome = Some(result);
-                            break;
-                        }
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            outcome = Some(Err(lapcraft_community::UploadFailure {
-                                error: CommunityError::Failed(
-                                    "Replay upload stopped unexpectedly.".to_owned(),
-                                ),
-                                state: self
-                                    .community
-                                    .upload
-                                    .as_ref()
-                                    .and_then(|job| job.state.clone().map(Box::new)),
-                            }));
-                            break;
-                        }
-                    }
-                }
-                outcome
-            }
-            None => None,
-        };
-        if let Some(result) = upload_outcome {
-            self.community.upload_task = None;
-            changed = true;
-            let lap_id = self.community.upload.as_ref().map(|job| job.lap_id.clone());
-            match result {
-                Ok(_) => {
-                    if let Some(job) = self.community.upload.as_mut() {
-                        job.running = false;
-                        job.uploaded = true;
-                        job.done = job.total;
-                        job.error = None;
-                        job.cancelled = false;
-                    }
-                    if let Some(lap_id) = lap_id {
-                        self.community.without_clip.remove(&lap_id);
-                    }
-                    self.set_community_status("Replay uploaded.");
-                    self.set_notice("Replay uploaded", NoticeKind::Success);
-                    if self.section == Section::Community
-                        && self.community.tab == CommunityTab::Yours
-                    {
-                        self.start_yours_load(true, cx);
-                    }
-                    self.analytics
-                        .capture("replay_uploaded", Vec::<(String, String)>::new());
-                }
-                Err(failure) => {
-                    let cancelled = failure.error.display_message().contains("cancelled");
-                    let message = failure.error.display_message();
-                    if let Some(job) = self.community.upload.as_mut() {
-                        job.running = false;
-                        job.state = failure.state.map(|state| *state);
-                        job.cancelled = cancelled;
-                        job.error = Some(message.clone());
-                        job.uploaded = false;
-                    }
-                    if let Some(lap_id) = lap_id {
-                        self.community.without_clip.insert(lap_id);
-                    }
-                    if matches!(failure.error, CommunityError::Unauthorized) {
-                        self.expire_community_session(cx);
-                    } else {
-                        self.set_community_status(if cancelled {
-                            "Replay upload cancelled."
-                        } else {
-                            "Published without a replay. Retry the upload."
-                        });
-                        self.set_notice(message, NoticeKind::Error);
-                    }
-                }
-            }
-        }
         let download_outcome = match self.community.download_task.as_ref() {
             Some(task) => {
                 let mut outcome = None;
@@ -2862,6 +2610,7 @@ impl AppState {
 
     pub(crate) fn render_community(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let signed_in = self.signed_in();
+        let publish_strip = self.render_publish_status_strip(cx);
         let status_line = self
             .community
             .status
@@ -3094,6 +2843,7 @@ impl AppState {
                 .gap(px(14.))
                 .child(header)
                 .child(status_view)
+                .children(publish_strip)
                 .child(account);
         }
         let browse_selected = self.community.browse_selected;
@@ -3134,6 +2884,7 @@ impl AppState {
             .child(header)
             .child(tabs)
             .child(status_view)
+            .children(publish_strip)
             .child(body)
             .child(
                 div()
@@ -3557,22 +3308,32 @@ impl AppState {
     pub(crate) fn yours_row_status(&self, row: &BoardLap, local: Option<&LapSummary>) -> String {
         let restoring = self.community.restore_running.as_deref() == Some(row.id.as_str());
         if let Some(local) = local {
-            let upload = self
-                .community
-                .upload
-                .as_ref()
-                .filter(|job| job.lap_id == local.lap_id);
-            if let Some(job) = upload {
-                if let Some(error) = job.error.as_ref().filter(|_| !job.running) {
-                    format!("Published without a replay. {error}")
-                } else if job.running {
-                    "Uploading replay.".to_owned()
-                } else if job.uploaded {
-                    "Published with its replay.".to_owned()
-                } else {
-                    "Published.".to_owned()
+            if let Some(job) = self.latest_job_for_lap(&local.lap_id, Some(PublishKind::Replay)) {
+                match job.status {
+                    PublishStatus::Queued | PublishStatus::Running => {
+                        return job.status_label();
+                    }
+                    PublishStatus::Failed | PublishStatus::Canceled => {
+                        return job.status_label();
+                    }
+                    PublishStatus::Succeeded => {
+                        if job
+                            .message
+                            .as_deref()
+                            .is_some_and(|message| message.contains("without a replay"))
+                        {
+                            return job.status_label();
+                        }
+                        return "Published with its replay.".to_owned();
+                    }
                 }
-            } else if self.community.without_clip.contains(&local.lap_id) {
+            }
+            if let Some(job) = self.latest_job_for_lap(&local.lap_id, Some(PublishKind::Lap))
+                && matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled)
+            {
+                return job.status_label();
+            }
+            if self.community.without_clip.contains(&local.lap_id) {
                 "Published without a replay.".to_owned()
             } else if local.has_replay {
                 "Replay not uploaded yet.".to_owned()
@@ -3657,50 +3418,52 @@ impl AppState {
             let local = self.yours_local_for(&row.id).cloned();
             let restoring = self.community.restore_running.as_deref() == Some(row.id.as_str());
             let upload = local.as_ref().and_then(|summary| {
-                self.community
-                    .upload
-                    .as_ref()
-                    .filter(|job| job.lap_id == summary.lap_id)
+                self.latest_job_for_lap(&summary.lap_id, Some(PublishKind::Replay))
             });
             let mut actions = div().flex().items_center().gap(px(6.));
             if let Some(local) = local.as_ref() {
                 let upload_id = local.lap_id.clone();
                 if let Some(job) = upload {
-                    if job.running {
-                        let percent = progress_percent(job.done, job.total);
+                    let job_id = job.id.clone();
+                    let upload_failed =
+                        matches!(job.status, PublishStatus::Failed | PublishStatus::Canceled)
+                            || job
+                                .message
+                                .as_deref()
+                                .is_some_and(|message| message.contains("without a replay"));
+                    if job.active() {
                         actions = actions
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .font_family(theme::MONO)
                                     .text_color(rgb(theme::AMBER))
-                                    .child(format!("Uploading replay {percent}%")),
+                                    .child(job.status_label()),
                             )
                             .child(
                                 action_button(("yours-cancel-upload", index), "Cancel", "", false)
-                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                        this.cancel_upload_replay(cx)
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.cancel_publish_job(&job_id, cx)
                                     })),
                             );
-                    } else if job.error.is_some() || job.cancelled {
-                        let label = if job.cancelled {
+                    } else if upload_failed {
+                        let label = if job.status == PublishStatus::Canceled {
                             "Upload replay"
                         } else {
                             "Retry upload"
                         };
-                        let server_id = row.id.clone();
                         actions = actions.child(
                             action_button(("yours-upload", index), label, "", false).on_click(
                                 cx.listener(move |this, _, _window, cx| {
-                                    this.start_upload_replay(
+                                    this.retry_publish_job(
                                         &upload_id,
-                                        Some(server_id.clone()),
+                                        Some(PublishKind::Replay),
                                         cx,
                                     )
                                 }),
                             ),
                         );
-                    } else if job.uploaded {
+                    } else if job.status == PublishStatus::Succeeded {
                         actions = actions.child(
                             div()
                                 .text_size(px(11.))
@@ -3708,24 +3471,18 @@ impl AppState {
                                 .child("Replay uploaded."),
                         );
                     } else if local.has_replay {
-                        let server_id = row.id.clone();
                         actions = actions.child(
                             action_button(("yours-upload", index), "Upload replay", "", false)
                                 .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.start_upload_replay(
-                                        &upload_id,
-                                        Some(server_id.clone()),
-                                        cx,
-                                    )
+                                    this.start_upload_replay(&upload_id, None, cx)
                                 })),
                         );
                     }
                 } else if local.has_replay {
-                    let server_id = row.id.clone();
                     actions = actions.child(
                         action_button(("yours-upload", index), "Upload replay", "", false)
                             .on_click(cx.listener(move |this, _, _window, cx| {
-                                this.start_upload_replay(&upload_id, Some(server_id.clone()), cx)
+                                this.start_upload_replay(&upload_id, None, cx)
                             })),
                     );
                 }
@@ -3963,7 +3720,7 @@ impl AppState {
                 .child(
                     settings_row(
                         "Auto-publish",
-                        "Publish new captured laps you own automatically. Off unless you turn it on.",
+                        "Publish new laps you drove and upload replays for published laps while signed in. Fetched laps stay local.",
                     )
                     .child(
                         div()
@@ -4041,6 +3798,9 @@ impl AppState {
                     ))),
                 );
         }
+        if let Some(strip) = self.render_publish_status_strip(cx) {
+            panel = panel.child(strip);
+        }
         panel
     }
 }
@@ -4098,7 +3858,6 @@ impl AppState {
         };
         let issues = publish_issues(&record);
         let step = flow.step;
-        let busy = flow.busy;
         let title = match step {
             PublishStep::Metadata => "Publish lap · Details",
             PublishStep::Telemetry => "Publish lap · Telemetry",
@@ -4206,6 +3965,9 @@ impl AppState {
                     .child(error.clone()),
             );
         }
+        if let Some(strip) = self.render_publish_status_strip(cx) {
+            modal = modal.child(strip);
+        }
         modal = modal.child(
             div()
                 .flex()
@@ -4251,47 +4013,48 @@ impl AppState {
                         }),
                 ),
         );
-        let buttons = match step {
-            PublishStep::Metadata => div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .pt(px(4.))
-                .child(
-                    action_button("publish-cancel", "Cancel", "Esc", false).on_click(
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                    ),
-                )
-                .child(
-                    action_button("publish-continue", "Continue", "Enter", true).on_click(
-                        cx.listener(|this, _, _window, cx| this.publish_overlay_continue(cx)),
-                    ),
-                ),
-            PublishStep::Telemetry => div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
-                .pt(px(4.))
-                .child(
-                    action_button("publish-back", "Back", "", false).on_click(
-                        cx.listener(|this, _, _window, cx| this.publish_overlay_back(cx)),
-                    ),
-                )
-                .child(
-                    action_button("publish-cancel", "Cancel", "Esc", false).on_click(
-                        cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
-                    ),
-                )
-                .child(
-                    action_button(
-                        "publish-confirm",
-                        if busy { "Publishing…" } else { "Publish lap" },
-                        "Enter",
-                        !busy && issues_empty(&record),
+        let buttons =
+            match step {
+                PublishStep::Metadata => div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(4.))
+                    .child(
+                        action_button("publish-cancel", "Cancel", "Esc", false).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
                     )
-                    .on_click(cx.listener(|this, _, _window, cx| this.publish_overlay_confirm(cx))),
-                ),
-        };
+                    .child(
+                        action_button("publish-continue", "Continue", "Enter", true).on_click(
+                            cx.listener(|this, _, _window, cx| this.publish_overlay_continue(cx)),
+                        ),
+                    ),
+                PublishStep::Telemetry => div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(4.))
+                    .child(action_button("publish-back", "Back", "", false).on_click(
+                        cx.listener(|this, _, _window, cx| this.publish_overlay_back(cx)),
+                    ))
+                    .child(
+                        action_button("publish-cancel", "Cancel", "Esc", false).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
+                    )
+                    .child(
+                        action_button(
+                            "publish-confirm",
+                            "Publish lap",
+                            "Enter",
+                            issues_empty(&record),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.publish_overlay_confirm(window, cx)
+                        })),
+                    ),
+            };
         modal.child(buttons)
     }
 
@@ -4520,17 +4283,9 @@ impl AppState {
         match self.overlay {
             Some(Overlay::PublishLap) => {
                 let step = self.community.publish.as_ref().map(|flow| flow.step);
-                let busy = self
-                    .community
-                    .publish
-                    .as_ref()
-                    .is_some_and(|flow| flow.busy);
-                if busy {
-                    return;
-                }
                 match step {
                     Some(PublishStep::Metadata) => self.publish_overlay_continue(cx),
-                    Some(PublishStep::Telemetry) => self.publish_overlay_confirm(cx),
+                    Some(PublishStep::Telemetry) => self.publish_overlay_confirm(window, cx),
                     None => {}
                 }
             }
@@ -4572,68 +4327,234 @@ impl AppState {
         cx.notify();
     }
 
-    pub(crate) fn community_auto_publish_saved_lap(
+    pub(crate) fn auto_publish_saved_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        let owner = self.profile_book.owner_psn.clone();
+        if let Some(job) = self.publish_runtime.auto_publish_lap_saved(
+            &self.settings,
+            &self.store,
+            owner.as_deref(),
+            lap_id,
+        ) {
+            self.set_community_status(job.status_label());
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn auto_publish_saved_replay(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        if let Some(job) =
+            self.publish_runtime
+                .auto_publish_replay_saved(&self.settings, &self.store, lap_id)
+        {
+            self.set_community_status(job.status_label());
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn poll_publish_jobs(
         &mut self,
-        lap_id: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if !self.settings.auto_publish || !self.signed_in() {
-            return;
+    ) -> bool {
+        let jobs = self.publish_runtime.jobs();
+        let mut changed = jobs != self.last_publish_jobs;
+        for job in &jobs {
+            let previous = self.publish_statuses.insert(job.id.clone(), job.status);
+            if previous == Some(job.status) {
+                continue;
+            }
+            if !matches!(
+                job.status,
+                PublishStatus::Succeeded | PublishStatus::Failed | PublishStatus::Canceled
+            ) {
+                continue;
+            }
+            changed = true;
+            match job.status {
+                PublishStatus::Succeeded => {
+                    self.refresh_library();
+                    let label = job.status_label();
+                    match job.kind {
+                        PublishKind::Lap => {
+                            let has_replay = self
+                                .store
+                                .lap_dir(&job.lap_id)
+                                .ok()
+                                .is_some_and(|dir| dir.join("replay.mp4").is_file());
+                            let uploaded = job
+                                .message
+                                .as_deref()
+                                .is_some_and(|message| message.contains("with its replay"));
+                            if !has_replay || !uploaded {
+                                self.community.without_clip.insert(job.lap_id.clone());
+                            } else {
+                                self.community.without_clip.remove(&job.lap_id);
+                            }
+                            if job.origin == PublishOrigin::Manual {
+                                self.analytics
+                                    .capture("lap_published", Vec::<(String, String)>::new());
+                            }
+                            if self.section == Section::Community {
+                                self.set_community_status(label.clone());
+                            }
+                            let notice = match (job.origin, uploaded) {
+                                (PublishOrigin::Auto, _) if label == "Published." => {
+                                    "Published automatically.".to_owned()
+                                }
+                                (PublishOrigin::Auto, true) => {
+                                    "Published automatically with its replay.".to_owned()
+                                }
+                                (PublishOrigin::Auto, false) => {
+                                    format!("Published automatically. {label}")
+                                }
+                                (PublishOrigin::Manual, _) => label.clone(),
+                            };
+                            self.set_notice(notice, NoticeKind::Success);
+                        }
+                        PublishKind::Replay => {
+                            let failed_upload = job
+                                .message
+                                .as_deref()
+                                .is_some_and(|message| message.contains("without a replay"));
+                            if failed_upload {
+                                self.community.without_clip.insert(job.lap_id.clone());
+                            } else {
+                                self.community.without_clip.remove(&job.lap_id);
+                            }
+                            if job.origin == PublishOrigin::Manual {
+                                self.analytics
+                                    .capture("replay_uploaded", Vec::<(String, String)>::new());
+                            }
+                            if self.section == Section::Community {
+                                self.set_community_status("Replay uploaded.");
+                            }
+                            let notice = if job.origin == PublishOrigin::Auto {
+                                "Replay uploaded automatically."
+                            } else {
+                                "Replay uploaded."
+                            };
+                            self.set_notice(notice, NoticeKind::Success);
+                        }
+                    }
+                    if self.section == Section::Community
+                        && self.community.tab == CommunityTab::Yours
+                    {
+                        self.start_yours_load(true, cx);
+                    }
+                }
+                PublishStatus::Failed => {
+                    self.refresh_library();
+                    let message = job
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "Publish failed.".to_owned());
+                    if job.origin == PublishOrigin::Auto {
+                        self.set_community_status(format!("Auto-publish failed. {message}"));
+                    } else if self.section == Section::Community {
+                        self.set_community_status(message.clone());
+                    }
+                    self.set_notice(message, NoticeKind::Error);
+                }
+                PublishStatus::Canceled => {
+                    let published_with_replay = if job.kind == PublishKind::Replay {
+                        true
+                    } else {
+                        self.store
+                            .load(&job.lap_id)
+                            .is_some_and(|record| record.published.is_some())
+                            && self
+                                .store
+                                .lap_dir(&job.lap_id)
+                                .ok()
+                                .is_some_and(|dir| dir.join("replay.mp4").is_file())
+                    };
+                    if published_with_replay {
+                        self.community.without_clip.insert(job.lap_id.clone());
+                    }
+                    if self.section == Section::Community {
+                        self.set_community_status("Publish cancelled.");
+                    }
+                    self.set_notice("Publish cancelled.", NoticeKind::Info);
+                }
+                PublishStatus::Queued | PublishStatus::Running => {}
+            }
         }
-        let Some(record) = self.store.load(lap_id) else {
-            return;
-        };
-        if !auto_publish_eligible(&record, self.profile_book.owner_psn.as_deref()) {
-            return;
+        self.last_publish_jobs = jobs;
+        if self.publish_runtime.take_auto_publish_prompt()
+            && !self.settings.auto_publish
+            && !self.settings.auto_publish_prompt_shown
+        {
+            self.settings.auto_publish_prompt_pending = true;
+            let _ = self.settings.save(&self.settings_path);
+            changed = true;
         }
-        if self.community.publish_task.is_some() {
-            self.set_notice("A publish is already running", NoticeKind::Info);
-            cx.notify();
-            return;
+        if self.settings.auto_publish_prompt_pending
+            && !self.settings.auto_publish_prompt_shown
+            && self.overlay.is_none()
+        {
+            self.open_overlay(Overlay::AutoPublishPrompt, window, cx);
+            changed = true;
         }
-        let Some(account_id) = self.current_account_id() else {
-            self.ensure_account_identity(cx);
-            self.set_community_status("Auto-publish failed. Checking your account.");
-            cx.notify();
-            return;
-        };
-        let key = self
-            .community
-            .pending_publish_keys
-            .entry(lap_id.to_owned())
-            .or_insert_with(PublishKey::generate)
-            .clone();
-        let telemetry = self
-            .store
-            .lap_dir(lap_id)
-            .ok()
-            .and_then(|dir| fs::read(dir.join("lap.gt7lap")).ok());
-        let Some(telemetry) = telemetry else {
-            let message = "This lap has no telemetry to publish.";
-            self.set_community_status(format!("Auto-publish failed. {message}"));
-            self.set_notice(message, NoticeKind::Error);
-            cx.notify();
-            return;
-        };
-        self.community.publish = Some(PublishFlow {
-            lap_id: lap_id.to_owned(),
-            step: PublishStep::Telemetry,
-            key: key.clone(),
-            account_id,
-            busy: true,
-            auto: true,
-            error: None,
-        });
-        let api = self.community_api.clone();
-        let generation = self.community.generation;
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let thread_lap = lap_id.to_owned();
-        std::thread::spawn(move || {
-            let result = api.publish_lap(&record, &key, &telemetry);
-            let _ = sender.send((generation, thread_lap, result));
-        });
-        self.community.publish_task = Some(receiver);
-        let _ = cx;
+        changed
+    }
+
+    pub(crate) fn latest_job_for_lap(
+        &self,
+        lap_id: &str,
+        kind: Option<PublishKind>,
+    ) -> Option<PublishJob> {
+        self.publish_runtime
+            .jobs()
+            .into_iter()
+            .filter(|job| job.lap_id == lap_id && kind.is_none_or(|kind| job.kind == kind))
+            .max_by_key(|job| job.created_at)
+    }
+
+    pub(crate) fn render_publish_status_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let active = self
+            .publish_runtime
+            .jobs()
+            .into_iter()
+            .filter(PublishJob::active)
+            .collect::<Vec<_>>();
+        if active.is_empty() {
+            return None;
+        }
+        let mut strip = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(8.))
+            .rounded_md()
+            .bg(rgb(theme::PANEL_RAISED))
+            .border_1()
+            .border_color(rgb(theme::HAIRLINE));
+        for (index, job) in active.into_iter().enumerate() {
+            let label = job.status_label();
+            let id = job.id;
+            strip = strip.child(
+                div()
+                    .id(("publish-status", index))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::AMBER))
+                            .child(label),
+                    )
+                    .child(
+                        action_button(("cancel-publish-job", index), "Cancel", "", false).on_click(
+                            cx.listener(move |this, _, _window, cx| {
+                                this.cancel_publish_job(&id, cx)
+                            }),
+                        ),
+                    ),
+            );
+        }
+        Some(strip)
     }
 
     pub(crate) fn on_select_community(
@@ -4865,27 +4786,6 @@ fn progress_percent(done: u64, total: u64) -> u64 {
         .checked_div(total)
         .unwrap_or(0)
         .min(100)
-}
-
-fn auto_publish_eligible(record: &LapRecord, owner_psn: Option<&str>) -> bool {
-    if record.origin == LapOrigin::Fetched
-        || record.published.is_some()
-        || record.track_id.trim().is_empty()
-        || validate_record(record).is_err()
-    {
-        return false;
-    }
-    let Some(driver) = record
-        .driver_psn_id
-        .as_deref()
-        .filter(|driver| !driver.trim().is_empty())
-    else {
-        return false;
-    };
-    let Some(owner) = owner_psn.filter(|owner| !owner.trim().is_empty()) else {
-        return false;
-    };
-    driver.eq_ignore_ascii_case(owner)
 }
 
 pub(crate) fn run_community_palette(

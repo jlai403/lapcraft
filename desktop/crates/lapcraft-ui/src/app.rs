@@ -20,10 +20,10 @@ use lapcraft_app::{
     AnalyticsGate, BuildChannel, BuildInfo, CaptureConfig, CaptureEvent, CaptureHandle,
     CaptureRuntime, Catalog, FileRoute, GridStatsClient, HttpTransport, LapEvent, LapEventType,
     LapStats, LibrarySort, PS5_ADDRESS_NOTICE, PlaybackClock, PostHogSender, ProfileError,
-    ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle, SettingsSync,
-    UpdateCheckCompletion, UpdateCoordinator, UpdateError, UpdateStatus, UpdateUnavailableReason,
-    UreqCommunityTransport, UreqTransport, VerifiedUpdate, auto_tag_lap,
-    capture_config_from_settings, classify_path, classify_urls, event_suggestions,
+    PublishJob, PublishRuntime, PublishStatus, ReencodeEvent, ReencodeHandle, RefreshResult,
+    ReplayHandle, SettingsSync, UpdateCheckCompletion, UpdateCoordinator, UpdateError,
+    UpdateStatus, UpdateUnavailableReason, UreqCommunityTransport, UreqTransport, VerifiedUpdate,
+    auto_tag_lap, capture_config_from_settings, classify_path, classify_urls, event_suggestions,
     fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
     merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
     speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode, stats_at,
@@ -233,6 +233,7 @@ enum Overlay {
     FetchLap,
     ConfirmUnpublish,
     ConfirmRemoveFetched,
+    AutoPublishPrompt,
     UpdatePrompt,
 }
 
@@ -525,7 +526,7 @@ impl PaletteCommand {
             Self::ToggleAnalyticsConsent => "Toggle usage analytics",
             Self::ToggleAutoPublish => "Toggle auto-publish for laps you own",
             Self::RetrySessionPersistence => "Retry saving sign-in",
-            Self::CancelUpload => "Cancel replay upload",
+            Self::CancelUpload => "Cancel publish or replay job",
             Self::CancelDownload => "Cancel replay download",
             Self::ResendSignInCode => "Send a new community sign in code",
             Self::SyncSettingsNow => "Sync settings now",
@@ -1325,6 +1326,9 @@ pub(crate) struct AppState {
     pending_remove_psn: Option<String>,
     community_api: Arc<dyn CommunityApi>,
     community_session: Arc<CommunitySession>,
+    publish_runtime: Arc<PublishRuntime>,
+    last_publish_jobs: Vec<PublishJob>,
+    publish_statuses: HashMap<String, PublishStatus>,
     community: community_ui::CommunityUi,
     settings_sync: SettingsSync,
     analytics: AnalyticsGate,
@@ -1533,6 +1537,8 @@ impl AppState {
             catalog,
             runtime,
             secrets,
+            community_session,
+            publish_runtime: _,
             activation,
             status: _,
             analytics: service_analytics,
@@ -1544,6 +1550,7 @@ impl AppState {
         let catalog = catalog.clone();
         let runtime = runtime.clone();
         let secrets = secrets.clone();
+        let community_session = community_session.clone();
         let service_analytics = service_analytics.clone();
         let commands = commands.clone();
         let update_environment = update_environment.clone();
@@ -1555,7 +1562,6 @@ impl AppState {
         let settings_path = paths.config_dir.join("settings.json");
         let mut settings = Settings::load(&settings_path);
         let update_coordinator = UpdateCoordinator::new();
-        let community_session = Arc::new(CommunitySession::new(secrets.clone()));
         let community_api = community_api.unwrap_or_else(|| {
             let session = community_session.clone();
             Arc::new(HttpCommunityApi::new(
@@ -1564,6 +1570,7 @@ impl AppState {
                 move || session.token(),
             ))
         });
+        let publish_runtime = services.publish_runtime(community_api.clone());
         let analytics_sender = analytics_sender.or(service_analytics).unwrap_or_else(|| {
             Arc::new(PostHogSender::from_build_env(
                 transport.clone(),
@@ -1670,6 +1677,9 @@ impl AppState {
             pending_remove_psn: None,
             community_api,
             community_session,
+            publish_runtime,
+            last_publish_jobs: Vec::new(),
+            publish_statuses: HashMap::new(),
             community: community_ui::CommunityUi::default(),
             settings_sync,
             analytics,
@@ -1750,6 +1760,7 @@ impl AppState {
         app.maybe_start_stale_event_refresh(cx);
         app.refresh_diagnostics();
         app.maybe_start_update_check(false, cx);
+        app.poll_publish_jobs(window, cx);
         app
     }
 
@@ -1936,6 +1947,9 @@ impl AppState {
         if self.poll_replay_jobs(cx) {
             changed = true;
         }
+        if self.poll_publish_jobs(window, cx) {
+            changed = true;
+        }
         if self.poll_community_tasks(window, cx) {
             changed = true;
         }
@@ -1970,7 +1984,7 @@ impl AppState {
                     self.open_edit_lap(&lap_id, window, cx);
                 }
                 self.maybe_start_stale_event_refresh(cx);
-                self.community_auto_publish_saved_lap(&lap_id, cx);
+                self.auto_publish_saved_lap(&lap_id, cx);
             }
             CaptureEvent::Error(error) => {
                 self.notice = Some(Notice {
@@ -2505,6 +2519,8 @@ impl AppState {
         let Some(lap_id) = self.pending_delete.take() else {
             return;
         };
+        self.publish_runtime.cancel_for_lap(&lap_id);
+        self.publish_runtime.forget_server_id(&lap_id);
         let deleted = self.store.delete(&lap_id);
         self.overlay = None;
         self.refresh_library();
@@ -2600,6 +2616,7 @@ impl AppState {
             | Overlay::FetchLap
             | Overlay::ConfirmUnpublish
             | Overlay::ConfirmRemoveFetched
+            | Overlay::AutoPublishPrompt
             | Overlay::UpdatePrompt => {
                 window.focus(&self.overlay_handle, cx);
             }
@@ -2756,6 +2773,11 @@ impl AppState {
             && matches!(self.update_coordinator.status(), UpdateStatus::Installing)
         {
             return;
+        }
+        if self.overlay == Some(Overlay::AutoPublishPrompt) {
+            self.settings.auto_publish_prompt_shown = true;
+            self.settings.auto_publish_prompt_pending = false;
+            let _ = self.settings.save(&self.settings_path);
         }
         let was_update_prompt = self.overlay == Some(Overlay::UpdatePrompt);
         self.community_clear_overlay_state();
@@ -5324,6 +5346,16 @@ impl AppState {
             }
             return;
         }
+        if self.overlay == Some(Overlay::AutoPublishPrompt) {
+            self.settings.auto_publish = true;
+            self.settings.auto_publish_prompt_shown = true;
+            self.settings.auto_publish_prompt_pending = false;
+            self.save_settings(cx);
+            self.close_overlay(window, cx);
+            self.set_notice("Auto-publish on for laps you own", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
         if matches!(
             self.overlay,
             Some(Overlay::PublishLap)
@@ -6401,6 +6433,7 @@ impl AppState {
     }
 
     fn render_library(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let publish_strip = self.render_publish_status_strip(cx);
         let library_groups = self.library_groups(cx);
         let rows: Vec<LapSummary> = library_groups
             .iter()
@@ -6985,6 +7018,7 @@ impl AppState {
             .p(px(24.))
             .gap(px(14.))
             .child(toolbar)
+            .children(publish_strip)
             .child(compare_banner)
             .child(body)
             .child(
@@ -9124,6 +9158,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let publish_strip = self.render_publish_status_strip(cx);
         let record = &player.record;
         let current = player.current_sample();
         let imperial = self.settings.imperial_units;
@@ -9918,6 +9953,7 @@ impl AppState {
                     .p(px(18.))
                     .overflow_y_scroll()
                     .child(header)
+                    .children(publish_strip)
                     .child(transport)
                     .child(body),
             )
@@ -10137,7 +10173,7 @@ impl AppState {
             ))
             .child(shortcut_row(
                 format!("{modifier}⇧H  ·  {modifier}⇧Z  ·  {modifier}⇧Q"),
-                "Auto-publish, cancel replay upload or download",
+                "Auto-publish, cancel publish or replay job or download",
             ))
             .child(shortcut_row(
                 format!("{modifier}⇧2"),
@@ -10149,6 +10185,56 @@ impl AppState {
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
                     .child("Single-key shortcuts do not fire while typing in a field."),
+            )
+    }
+
+    fn render_auto_publish_prompt(&self, cx: &mut Context<Self>) -> Div {
+        overlay_shell("auto-publish-prompt-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .child("Auto publish?"),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .child(
+                        "Publish new laps you drove and upload their replays automatically while you are signed in. Laps without a track or driver stay local. You can change this in Settings.",
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(6.))
+                    .child(
+                        action_button("auto-publish-prompt-not-now", "Not now", "Esc", false)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settings.auto_publish_prompt_shown = true;
+                                this.settings.auto_publish_prompt_pending = false;
+                                this.save_settings(cx);
+                                this.close_overlay(window, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("auto-publish-prompt-turn-on", "Turn on", "↵", true)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.settings.auto_publish = true;
+                                this.settings.auto_publish_prompt_shown = true;
+                                this.settings.auto_publish_prompt_pending = false;
+                                this.save_settings(cx);
+                                this.close_overlay(window, cx);
+                                this.set_notice(
+                                    "Auto-publish on for laps you own",
+                                    NoticeKind::Info,
+                                );
+                            })),
+                    ),
             )
     }
 
@@ -10780,6 +10866,9 @@ impl AppState {
             }
             modal = modal.child(developer);
         }
+        if let Some(strip) = self.render_publish_status_strip(cx) {
+            modal = modal.child(strip);
+        }
         modal
             .child(
                 div()
@@ -11279,6 +11368,9 @@ impl Render for AppState {
             Some(Overlay::ConfirmUnpublish) => root = root.child(self.render_confirm_unpublish(cx)),
             Some(Overlay::ConfirmRemoveFetched) => {
                 root = root.child(self.render_confirm_remove_fetched(cx))
+            }
+            Some(Overlay::AutoPublishPrompt) => {
+                root = root.child(self.render_auto_publish_prompt(cx))
             }
             Some(Overlay::UpdatePrompt) => root = root.child(self.render_update_prompt(cx)),
             None => {}

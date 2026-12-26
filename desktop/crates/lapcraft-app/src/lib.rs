@@ -11,6 +11,7 @@ mod library;
 pub mod net;
 mod player;
 pub mod profiles;
+mod publish;
 mod reencode;
 mod replay;
 pub mod secrets;
@@ -53,6 +54,10 @@ pub use player::{
 pub use profiles::{
     GridStatsClient, ProfileError, merge_imported_profiles, parse_api_profile, parse_api_profiles,
     parse_gridstats_profile, refresh_profiles, stale_driver_psns,
+};
+pub use publish::{
+    PublishJob, PublishKind, PublishOrigin, PublishRuntime, PublishStage, PublishStatus,
+    auto_publish_lap_eligible, auto_publish_replay_eligible,
 };
 pub use reencode::{ReencodeEvent, ReencodeHandle, start_reencode};
 pub use replay::{

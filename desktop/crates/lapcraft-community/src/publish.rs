@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::api::CommunityApi;
-use crate::dto::FieldIssue;
+use crate::dto::{FieldIssue, LapMetadata};
 use crate::error::CommunityError;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,22 +101,40 @@ pub fn publish_lap<A: CommunityApi + ?Sized>(
         });
     }
 
-    api.create_draft(record, key.as_str())?;
+    match api.create_draft(record, key.as_str()) {
+        Ok(()) => {}
+        Err(error) if is_conflict(&error) => match api.publish_status(key.as_str()) {
+            Ok(status) if status.state == "published" => {
+                return Ok(published_from_metadata(status));
+            }
+            Ok(status) if status.state == "draft" || status.state == "stored" => {}
+            Ok(_) => return Err(error),
+            Err(status_error) => return Err(status_error),
+        },
+        Err(error) => return Err(error),
+    }
 
     if let Err(error) = api.upload_telemetry(record, key.as_str(), telemetry) {
-        if is_conflict(&error)
-            && let Some(published) = published_from_status(api, key.as_str())?
-        {
-            return Ok(published);
+        if is_conflict(&error) {
+            match api.publish_status(key.as_str()) {
+                Ok(status) if status.state == "published" => {
+                    return Ok(published_from_metadata(status));
+                }
+                Ok(status) if status.state == "stored" => {}
+                Ok(_) => return Err(error),
+                Err(status_error) => return Err(status_error),
+            }
+        } else {
+            return Err(error);
         }
-        return Err(error);
     }
 
     match api.publish(key.as_str()) {
         Ok(published) => Ok(published),
-        Err(error) if is_conflict(&error) => match published_from_status(api, key.as_str())? {
-            Some(published) => Ok(published),
-            None => Err(error),
+        Err(error) if is_conflict(&error) => match api.publish_status(key.as_str()) {
+            Ok(status) if status.state == "published" => Ok(published_from_metadata(status)),
+            Ok(_) => Err(error),
+            Err(status_error) => Err(status_error),
         },
         Err(error) => Err(error),
     }
@@ -126,16 +144,9 @@ fn is_conflict(error: &CommunityError) -> bool {
     error.code() == Some("conflict")
 }
 
-fn published_from_status<A: CommunityApi + ?Sized>(
-    api: &A,
-    server_id: &str,
-) -> Result<Option<PublishedLap>, CommunityError> {
-    let status = api.publish_status(server_id)?;
-    if status.state == "published" {
-        return Ok(Some(PublishedLap {
-            id: status.id,
-            published_at: status.published_at,
-        }));
+fn published_from_metadata(status: LapMetadata) -> PublishedLap {
+    PublishedLap {
+        id: status.id,
+        published_at: status.published_at,
     }
-    Ok(None)
 }

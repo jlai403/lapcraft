@@ -40,7 +40,7 @@ const SYNCABLE_KEYS: [&str; 13] = [
     LIBRARY_GROUPING,
 ];
 
-const EXCLUDED_KEYS: [&str; 19] = [
+const EXCLUDED_KEYS: [&str; 22] = [
     "ps5_ip",
     "first_run_complete",
     "analytics_enabled",
@@ -48,6 +48,9 @@ const EXCLUDED_KEYS: [&str; 19] = [
     "analytics_internal",
     "account_email",
     "sync_settings",
+    "auto_publish",
+    "auto_publish_prompt_shown",
+    "auto_publish_prompt_pending",
     "developer_tools",
     "hide_from_dock",
     "preview_empty_library",

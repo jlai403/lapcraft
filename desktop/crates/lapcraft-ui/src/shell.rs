@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
@@ -9,8 +9,9 @@ use gpui::{
 use lapcraft_app::analytics::{AnalyticsSender, PostHogSender, install_crash_reporter};
 use lapcraft_app::secrets::SecretStore;
 use lapcraft_app::{
-    BuildInfo, CaptureConfig, CaptureRuntime, Catalog, HttpTransport, PS5_ADDRESS_NOTICE,
-    TelemetryUiState, UreqTransport, capture_config_from_settings, ps5_configured,
+    BuildInfo, CaptureConfig, CaptureRuntime, Catalog, CommunitySession, HttpTransport,
+    PS5_ADDRESS_NOTICE, PublishRuntime, TelemetryUiState, UreqTransport,
+    capture_config_from_settings, ps5_configured,
 };
 use lapcraft_platform::{
     ActivationPolicy, ConnectionMenuState, InstallError, InstallPlan, InstanceBridge,
@@ -131,6 +132,8 @@ pub(crate) struct AppServices {
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) runtime: Arc<CaptureRuntime>,
     pub(crate) secrets: Arc<dyn SecretStore>,
+    pub(crate) community_session: Arc<CommunitySession>,
+    pub(crate) publish_runtime: OnceLock<Arc<PublishRuntime>>,
     pub(crate) activation: ActivationConfig,
     pub(crate) status: Arc<dyn StatusItem>,
     pub(crate) analytics: Option<Arc<dyn AnalyticsSender>>,
@@ -148,11 +151,14 @@ impl AppServices {
         status: Arc<dyn StatusItem>,
     ) -> Self {
         let (commands, command_rx) = mpsc::channel();
+        let community_session = Arc::new(CommunitySession::new(secrets.clone()));
         Self {
             paths,
             catalog: Arc::new(Catalog::new()),
             runtime,
             secrets,
+            community_session,
+            publish_runtime: OnceLock::new(),
             activation,
             status,
             analytics: None,
@@ -169,6 +175,21 @@ impl AppServices {
                 }
             },
         }
+    }
+
+    pub(crate) fn publish_runtime(
+        &self,
+        api: Arc<dyn lapcraft_community::CommunityApi>,
+    ) -> Arc<PublishRuntime> {
+        self.publish_runtime
+            .get_or_init(|| {
+                Arc::new(PublishRuntime::new(
+                    self.paths.clone(),
+                    api,
+                    self.community_session.clone(),
+                ))
+            })
+            .clone()
     }
 
     #[cfg(test)]

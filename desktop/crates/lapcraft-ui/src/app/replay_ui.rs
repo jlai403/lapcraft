@@ -697,6 +697,7 @@ impl AppState {
                         } else {
                             self.set_notice("Replay saved", NoticeKind::Success);
                         }
+                        self.auto_publish_saved_replay(&lap_id, cx);
                     }
                     ReplaySaveOutcome::Failed { message } => {
                         if let Some(screen) = self.replay_screen.as_mut()
