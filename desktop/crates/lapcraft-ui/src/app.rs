@@ -9408,8 +9408,10 @@ impl AppState {
                 )
             })
             .unwrap_or_else(|| "this lap".to_owned());
-        let message =
-            delete_confirmation_text(&detail, summary.is_some_and(|s| s.published.is_some()));
+        let message = delete_confirmation_text(
+            &detail,
+            summary.is_some_and(|s| s.origin != LapOrigin::Fetched && s.published.is_some()),
+        );
         overlay_shell("confirm-overlay")
             .track_focus(&self.overlay_handle)
             .child(
