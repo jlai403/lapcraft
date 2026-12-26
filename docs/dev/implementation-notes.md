@@ -196,3 +196,8 @@ Long-form implementation details behind `AGENTS.md`. `DESIGN.md`, `docs/specs/` 
 - Analytics and crash reporting are opt-in, off by default, revocable and silent before consent. PostHog delivery is configured by `PUBLIC_POSTHOG_KEY` and `PUBLIC_POSTHOG_HOST`; the internal marker excludes the install from product reporting, and payloads drop paths, clips, telemetry, email, PSN address, IPv4 addresses, bearer tokens and secrets. Crash reports send only a stable panic kind and fixed message, never the raw panic payload.
 - The Community screen covers signed-out and signed-in states, search-first browse with kind, sort and pagination, two-step publish, replay upload progress, cancel and retry, Yours with Upload replay and Unpublish, fetched lap locked replay and download, error states, settings sync toggle and analytics consent. A new browse filter supersedes the in-flight request and only the latest query result is applied. Cancelling a fetch sets its cancel flag, drops the task and ignores its completion. Every action has a palette command and keyboard shortcut, and community links open in the browser without anonymous API requests.
 - Reference-machine acceptance and preview API integration remain open until the M5 Pro and Linux T2 passes run.
+
+## Desktop package size
+
+- Release builds use one codegen unit, fat LTO and symbol stripping. The macOS package script copies one real FFmpeg dylib per library family and creates symlinks for the other soname aliases, then prints app, binary, framework, resource and DMG sizes in the packaging log.
+- The preview DMG is ad-hoc signed and compressed with `hdiutil`; measure the printed sizes on a package run before changing FFmpeg codec flags further.
