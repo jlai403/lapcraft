@@ -72,6 +72,7 @@ impl From<UpdateError> for UpdateFeedError {
 pub struct UpdateRequest {
     pub url: String,
     pub accept: &'static str,
+    pub poll_reads: bool,
 }
 
 pub struct UpdateResponse {
@@ -85,19 +86,25 @@ pub trait UpdateTransport: Send + Sync {
 }
 
 pub struct UreqUpdateTransport {
-    agent: ureq::Agent,
+    feed_agent: ureq::Agent,
+    asset_agent: ureq::Agent,
 }
 
 impl UreqUpdateTransport {
     pub fn new() -> Self {
         Self {
-            agent: ureq::AgentBuilder::new()
-                .timeout_connect(CONNECT_TIMEOUT)
-                .timeout_read(POLL_TIMEOUT)
-                .user_agent(USER_AGENT)
-                .build(),
+            feed_agent: ureq_agent(CONNECT_TIMEOUT),
+            asset_agent: ureq_agent(POLL_TIMEOUT),
         }
     }
+}
+
+fn ureq_agent(read_timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(CONNECT_TIMEOUT)
+        .timeout_read(read_timeout)
+        .user_agent(USER_AGENT)
+        .build()
 }
 
 impl Default for UreqUpdateTransport {
@@ -108,11 +115,12 @@ impl Default for UreqUpdateTransport {
 
 impl UpdateTransport for UreqUpdateTransport {
     fn get(&self, request: &UpdateRequest) -> Result<UpdateResponse, String> {
-        let result = self
-            .agent
-            .get(&request.url)
-            .set("Accept", request.accept)
-            .call();
+        let agent = if request.poll_reads {
+            &self.asset_agent
+        } else {
+            &self.feed_agent
+        };
+        let result = agent.get(&request.url).set("Accept", request.accept).call();
         let response = match result {
             Ok(response) => response,
             Err(ureq::Error::Status(_, response)) => response,
@@ -174,6 +182,7 @@ pub fn fetch_and_verify_update(
     let request = UpdateRequest {
         url: feed_url.to_owned(),
         accept: "application/json",
+        poll_reads: false,
     };
     let mut response = transport
         .get(&request)
@@ -186,13 +195,7 @@ pub fn fetch_and_verify_update(
     {
         return Err(UpdateFeedError::TooLarge(length));
     }
-    let mut bytes = Vec::new();
-    response
-        .body
-        .by_ref()
-        .take(MAX_UPDATE_FEED_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| UpdateFeedError::Transport(error.to_string()))?;
+    let bytes = read_feed_body(&mut response)?;
     let actual = bytes.len() as u64;
     if actual > MAX_UPDATE_FEED_BYTES {
         return Err(UpdateFeedError::TooLarge(actual));
@@ -205,6 +208,34 @@ pub fn fetch_and_verify_update(
     let text = String::from_utf8(bytes).map_err(|_| UpdateFeedError::InvalidUtf8)?;
     let feed = parse_update_feed(&text)?;
     verify_update_feed(&feed, pinned_key_b64, current_channel, current_version)
+}
+
+fn read_feed_body(response: &mut UpdateResponse) -> Result<Vec<u8>, UpdateFeedError> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 8192];
+    let mut last_data = Instant::now();
+    loop {
+        match response.body.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                last_data = Instant::now();
+                if bytes.len() as u64 + read as u64 > MAX_UPDATE_FEED_BYTES {
+                    return Err(UpdateFeedError::TooLarge(bytes.len() as u64 + read as u64));
+                }
+                bytes.extend_from_slice(&buffer[..read]);
+            }
+            Err(error) if is_pollable_read_error(&error) => {
+                if last_data.elapsed() >= READ_IDLE_TIMEOUT {
+                    return Err(UpdateFeedError::Transport(
+                        "update feed timed out".to_owned(),
+                    ));
+                }
+                continue;
+            }
+            Err(error) => return Err(UpdateFeedError::Transport(error.to_string())),
+        }
+    }
+    Ok(bytes)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -565,6 +596,7 @@ pub fn download_update_asset(
     let request = UpdateRequest {
         url: update.manifest.url.clone(),
         accept: "application/octet-stream",
+        poll_reads: true,
     };
     let mut response = transport
         .get(&request)

@@ -159,6 +159,75 @@ impl UpdateTransport for FakeTransport {
     }
 }
 
+struct RecordingTransport {
+    body: Arc<Vec<u8>>,
+    requests: std::sync::Mutex<Vec<UpdateRequest>>,
+}
+
+impl RecordingTransport {
+    fn new(body: &[u8]) -> Self {
+        Self {
+            body: Arc::new(body.to_vec()),
+            requests: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl UpdateTransport for RecordingTransport {
+    fn get(&self, request: &UpdateRequest) -> Result<UpdateResponse, String> {
+        self.requests.lock().unwrap().push(request.clone());
+        Ok(UpdateResponse {
+            status: 200,
+            content_length: Some(self.body.len() as u64),
+            body: Box::new(ChunkReader {
+                data: Arc::clone(&self.body),
+                offset: 0,
+                chunk_size: 1024,
+            }),
+        })
+    }
+}
+
+struct FlakyFeedTransport {
+    body: Vec<u8>,
+}
+
+impl UpdateTransport for FlakyFeedTransport {
+    fn get(&self, _request: &UpdateRequest) -> Result<UpdateResponse, String> {
+        Ok(UpdateResponse {
+            status: 200,
+            content_length: Some(self.body.len() as u64),
+            body: Box::new(FlakyFeedReader {
+                body: self.body.clone(),
+                offset: 0,
+                stalled: false,
+            }),
+        })
+    }
+}
+
+struct FlakyFeedReader {
+    body: Vec<u8>,
+    offset: usize,
+    stalled: bool,
+}
+
+impl Read for FlakyFeedReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if !self.stalled {
+            self.stalled = true;
+            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+        }
+        if self.offset >= self.body.len() {
+            return Ok(0);
+        }
+        let count = buffer.len().min(7).min(self.body.len() - self.offset);
+        buffer[..count].copy_from_slice(&self.body[self.offset..self.offset + count]);
+        self.offset += count;
+        Ok(count)
+    }
+}
+
 struct PollingTransport {
     content_length: Option<u64>,
     first_chunk: Vec<u8>,
@@ -402,6 +471,58 @@ fn feed_fetch_parses_verifies_and_rejects_wrong_channel_or_status() {
         malformed,
         lapcraft_platform::UpdateFeedError::Malformed(_)
     ));
+}
+
+#[test]
+fn feed_and_asset_requests_select_separate_timeout_modes() {
+    let feed_transport = RecordingTransport::new(VALID_FEED_JSON.as_bytes());
+    fetch_and_verify_update(
+        &feed_transport,
+        "https://example.invalid/desktop-latest.json",
+        PUBLIC_KEY_B64,
+        BuildChannel::Preview,
+        "0.1.0",
+    )
+    .unwrap();
+    let feed_requests = feed_transport.requests.lock().unwrap();
+    assert_eq!(feed_requests.len(), 1);
+    assert!(!feed_requests[0].poll_reads);
+    assert_eq!(feed_requests[0].accept, "application/json");
+    drop(feed_requests);
+
+    let dir = TempDir::new("request-modes");
+    let body = b"new-binary";
+    let (update, _) = signed_update(body);
+    let destination = dir.path.join("update.bin");
+    let asset_transport = RecordingTransport::new(body);
+    download_update_asset(
+        &asset_transport,
+        &update,
+        &destination,
+        &mut |_| {},
+        &|| false,
+    )
+    .unwrap();
+    let asset_requests = asset_transport.requests.lock().unwrap();
+    assert_eq!(asset_requests.len(), 1);
+    assert!(asset_requests[0].poll_reads);
+    assert_eq!(asset_requests[0].accept, "application/octet-stream");
+}
+
+#[test]
+fn feed_read_retries_pollable_reads() {
+    let transport = FlakyFeedTransport {
+        body: VALID_FEED_JSON.as_bytes().to_vec(),
+    };
+    let verified = fetch_and_verify_update(
+        &transport,
+        "https://example.invalid/desktop-latest.json",
+        PUBLIC_KEY_B64,
+        BuildChannel::Preview,
+        "0.1.0",
+    )
+    .unwrap();
+    assert_eq!(verified.version, "0.2.0");
 }
 
 #[test]
