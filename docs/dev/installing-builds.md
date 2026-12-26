@@ -94,7 +94,7 @@ chmod +x LapCraft-x86_64.AppImage
 
 The AppImage replaces its own file atomically only after verification. The AUR package is stable-only and package-manager owned. When LapCraft runs from an AUR install (no `APPIMAGE` environment variable, or `LAPCRAFT_PACKAGE_MANAGER=AUR`), it reports that updates come from AUR and never replaces its own files. Update through the package manager.
 
-The AppImage packaging script accepts the channel and pinned update public key and can mark a package-managed build for acceptance. Build and package preview and stable separately; the scripts check the binary's embedded `LAPCRAFT_BUILD_CHANNEL` marker and reject a mismatched channel:
+The AppImage packaging script accepts the channel and pinned update public key and can mark a package-managed build for acceptance. Build and package preview and stable separately; the scripts read the binary's build info and reject a mismatched channel, version, build number or update public key:
 
 ```sh
 cd desktop
