@@ -100,7 +100,7 @@ Reviewed on the virtualized Debian host:
 - [x] Single-key shortcuts are scoped to `Shell && !TextInput`; text fields own `TextInput` bindings, so typing in Settings, Edit lap, search and palette fields does not trigger global shortcuts.
 - [x] Help shows the platform command modifier on macOS and Linux and lists the first-run, update, edit, replay, compare, settings and community shortcuts.
 - [x] First-run intro has Open Record and Import backup actions; Enter and `C` open Record, `I` opens Import backup, palette Go to Record and Import library backup and sidebar navigation complete the intro without signing in, enabling analytics or requesting a PS5 address.
-- [x] Package script syntax checks cover `package-macos.sh`, `package-linux-appimage.sh` and `build-ffmpeg-macos.sh`; behavior checks cover channel marker rejection, base64 32-byte key decoding and AppImage dependency closure.
+- [x] Package script syntax checks cover `package-macos.sh`, `package-linux-appimage.sh` and `build-ffmpeg-macos.sh`; behavior checks cover compiled build info rejection for channel, version, build and key, cross-compiled record fallback, base64 32-byte key decoding and AppImage dependency closure.
 - [x] Package script docs and help copy use the actual build identity and Gatekeeper Open Anyway instructions without telling users to disable Gatekeeper globally.
 
 Manual keyboard-only pass, pointer unused, on M5 Pro and T2 Omarchy:

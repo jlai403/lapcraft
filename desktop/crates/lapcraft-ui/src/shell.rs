@@ -275,8 +275,30 @@ pub(crate) fn recover_update_on_startup(
     paths: &AppPaths,
     resolve: impl FnOnce(&Path) -> Result<InstallPlan, InstallError>,
 ) -> Result<(), String> {
-    let plan = resolve(&update_staging_root(paths)).map_err(|error| error.to_string())?;
+    let staging_root = update_staging_root(paths);
+    clean_partial_downloads(&staging_root).map_err(|error| error.to_string())?;
+    let plan = resolve(&staging_root).map_err(|error| error.to_string())?;
     recover_interrupted_update(&plan).map_err(|error| error.to_string())
+}
+
+fn clean_partial_downloads(staging_root: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(staging_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().ends_with(".partial") {
+            continue;
+        }
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn launch_command(args: Vec<PathBuf>) -> InstanceCommand {
@@ -853,7 +875,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_recovery_restores_interrupted_swap_before_app_use() {
+    fn startup_recovery_restores_interrupted_swap_and_cleans_partials_before_app_use() {
         let paths = temp_paths("startup-recovery");
         let installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
         let backup = installed.with_file_name("LapCraft-Preview-x86_64.AppImage.update-backup");
@@ -861,6 +883,11 @@ mod tests {
         fs::write(&backup, b"old-binary").unwrap();
         fs::write(&staged, b"partial-new").unwrap();
         let expected_staging = paths.data_dir.join("updates");
+        fs::create_dir_all(&expected_staging).unwrap();
+        let partial = expected_staging.join("LapCraft-Preview.AppImage.123.0.partial");
+        let unpacked = expected_staging.join("LapCraft-Preview.AppImage");
+        fs::write(&partial, b"abandoned").unwrap();
+        fs::write(&unpacked, b"verified-download").unwrap();
         recover_update_on_startup(&paths, |staging_root| {
             assert_eq!(staging_root, expected_staging);
             Ok(InstallPlan::LinuxAppImage {
@@ -871,6 +898,8 @@ mod tests {
         assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
         assert!(!backup.exists());
         assert!(!staged.exists());
+        assert!(!partial.exists());
+        assert_eq!(fs::read(&unpacked).unwrap(), b"verified-download");
     }
 
     #[derive(Default)]
@@ -1753,6 +1782,7 @@ mod tests {
         assert!(!runtime.is_running());
     }
 
+    #[cfg(unix)]
     #[test]
     fn relaunch_spawn_failure_restores_bridge_and_lock() {
         let paths = temp_paths("relaunch-spawn-failure");
@@ -1803,6 +1833,7 @@ mod tests {
         assert!(notice.contains("Could not relaunch LapCraft after update"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn relaunch_spawn_failure_reports_lock_reacquire_failure() {
         let paths = temp_paths("relaunch-lock-failure");

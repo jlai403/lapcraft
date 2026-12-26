@@ -17658,10 +17658,8 @@ mod tests {
             assert_eq!(requests.len(), 2);
             assert_eq!(requests[0].url, UPDATE_FEED_URL);
             assert_eq!(requests[0].accept, "application/json");
-            assert!(!requests[0].poll_reads);
             assert_eq!(requests[1].url, UPDATE_ASSET_URL);
             assert_eq!(requests[1].accept, "application/octet-stream");
-            assert!(requests[1].poll_reads);
             assert_eq!(fs::read(&installed).unwrap(), UPDATE_BODY);
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, None);
@@ -18151,7 +18149,6 @@ mod tests {
         let request = UpdateRequest {
             url: UPDATE_FEED_URL.to_owned(),
             accept: "application/json",
-            poll_reads: false,
         };
         let error = match services.update.transport.get(&request) {
             Ok(_) => panic!("default test update transport must stay inert"),

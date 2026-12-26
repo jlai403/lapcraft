@@ -258,6 +258,7 @@ impl From<UpdateAssetError> for InstallError {
 
 pub trait InstallFileOps {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn swap(&self, first: &Path, second: &Path) -> io::Result<()>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
     fn copy_file(&self, from: &Path, to: &Path) -> io::Result<()>;
@@ -272,6 +273,10 @@ pub struct SystemInstallFileOps;
 impl InstallFileOps for SystemInstallFileOps {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)
+    }
+
+    fn swap(&self, first: &Path, second: &Path) -> io::Result<()> {
+        swap_paths(first, second)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -305,6 +310,50 @@ impl InstallFileOps for SystemInstallFileOps {
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         sync_directory(path)
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn swap_paths(first: &Path, second: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let first_path = CString::new(first.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a null byte"))?;
+    let second_path = CString::new(second.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a null byte"))?;
+    #[cfg(target_os = "macos")]
+    let result = unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            first_path.as_ptr(),
+            libc::AT_FDCWD,
+            second_path.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            first_path.as_ptr(),
+            libc::AT_FDCWD,
+            second_path.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn swap_paths(first: &Path, second: &Path) -> io::Result<()> {
+    let _ = (first, second);
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic path swap is not supported on this platform",
+    ))
 }
 
 #[cfg(unix)]
@@ -596,7 +645,15 @@ fn install_appimage(
         let _ = ops.remove_file(&new_path);
         return Err(io_error("make update executable", &new_path)(error));
     }
-    swap_staged(&new_path, installed_path, &backup_path, false, ops)
+    if let Err(error) = ops.rename(&new_path, installed_path) {
+        let _ = ops.remove_file(&new_path);
+        return Err(InstallError::SwapFailed {
+            path: installed_path.to_path_buf(),
+            message: error.to_string(),
+        });
+    }
+    sync_parent(installed_path, ops).map_err(io_error("sync app directory", installed_path))?;
+    Ok(())
 }
 
 fn install_app_bundle(
@@ -621,7 +678,35 @@ fn install_app_bundle(
             error => InstallError::Verification(error),
         });
     }
-    swap_staged(&new_path, installed_app, &backup_path, true, ops)
+    if let Err(error) = ops.swap(&new_path, installed_app) {
+        let _ = remove_kind(&new_path, true, ops);
+        return Err(InstallError::SwapFailed {
+            path: installed_app.to_path_buf(),
+            message: error.to_string(),
+        });
+    }
+    if let Err(error) = sync_parent(installed_app, ops) {
+        let restored = rollback_swap(&new_path, installed_app, ops);
+        let _ = remove_kind(&new_path, true, ops);
+        return Err(swap_failure(installed_app, error.to_string(), restored));
+    }
+    if let Err(error) = ops.rename(&new_path, &backup_path) {
+        let restored = rollback_swap(&new_path, installed_app, ops);
+        let _ = remove_kind(&new_path, true, ops);
+        return Err(swap_failure(installed_app, error.to_string(), restored));
+    }
+    if let Err(error) = sync_parent(installed_app, ops) {
+        let restored = rollback_swap(&backup_path, installed_app, ops);
+        let _ = remove_kind(&backup_path, true, ops);
+        return Err(swap_failure(installed_app, error.to_string(), restored));
+    }
+    let _ = remove_kind(&backup_path, true, ops);
+    Ok(())
+}
+
+fn rollback_swap(staged: &Path, target: &Path, ops: &dyn InstallFileOps) -> io::Result<()> {
+    ops.swap(staged, target)?;
+    sync_parent(target, ops)
 }
 
 fn stage_file(
@@ -644,59 +729,6 @@ fn stage_directory(
     if let Err(error) = ops.copy_dir_all(source, destination) {
         let _ = ops.remove_dir_all(destination);
         return Err(io_error("stage app bundle", destination)(error));
-    }
-    Ok(())
-}
-
-fn swap_staged(
-    staged: &Path,
-    target: &Path,
-    backup: &Path,
-    directory: bool,
-    ops: &dyn InstallFileOps,
-) -> Result<(), InstallError> {
-    if let Err(error) = ops.rename(target, backup) {
-        let _ = remove_kind(staged, directory, ops);
-        return Err(InstallError::SwapFailed {
-            path: target.to_path_buf(),
-            message: error.to_string(),
-        });
-    }
-    if let Err(error) = sync_parent(target, ops) {
-        let restored = ops
-            .rename(backup, target)
-            .and_then(|_| sync_parent(target, ops));
-        let _ = remove_kind(staged, directory, ops);
-        return Err(swap_failure(target, error.to_string(), restored));
-    }
-    if let Err(error) = ops.rename(staged, target) {
-        let restored = ops
-            .rename(backup, target)
-            .and_then(|_| sync_parent(target, ops));
-        let _ = remove_kind(staged, directory, ops);
-        return Err(swap_failure(target, error.to_string(), restored));
-    }
-    if let Err(error) = sync_parent(target, ops) {
-        let moved_new = ops.rename(target, staged);
-        let restored = if moved_new.is_ok() {
-            ops.rename(backup, target)
-                .and_then(|_| sync_parent(target, ops))
-        } else {
-            Err(io::Error::other("could not move the new app aside"))
-        };
-        let _ = remove_kind(staged, directory, ops);
-        return Err(swap_failure(target, error.to_string(), restored));
-    }
-    if let Err(error) = remove_kind(backup, directory, ops) {
-        let moved_new = ops.rename(target, staged);
-        let restored = if moved_new.is_ok() {
-            ops.rename(backup, target)
-                .and_then(|_| sync_parent(target, ops))
-        } else {
-            Err(io::Error::other("could not move the new app aside"))
-        };
-        let _ = remove_kind(staged, directory, ops);
-        return Err(swap_failure(target, error.to_string(), restored));
     }
     Ok(())
 }

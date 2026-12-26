@@ -47,16 +47,26 @@ case "$channel" in
     ;;
 esac
 
+decode_base64() {
+  if printf 'QQ==' | base64 --decode >/dev/null 2>&1; then
+    base64 --decode
+  elif printf 'QQ==' | base64 -d >/dev/null 2>&1; then
+    base64 -d
+  else
+    return 1
+  fi
+}
+
 valid_public_key() {
   case "$1" in
     *[!A-Za-z0-9+/=]*) return 1 ;;
   esac
-  if ! printf '%s' "$1" | base64 -d >/dev/null 2>&1; then
+  if ! printf '%s' "$1" | decode_base64 >/dev/null 2>&1; then
     return 1
   fi
-  count=$(printf '%s' "$1" | base64 -d 2>/dev/null | wc -c | tr -d ' ')
+  count=$(printf '%s' "$1" | decode_base64 2>/dev/null | wc -c | tr -d ' ')
   [ "$count" -eq 32 ] || return 1
-  encoded=$(printf '%s' "$1" | base64 -d 2>/dev/null | base64 | tr -d '\n')
+  encoded=$(printf '%s' "$1" | decode_base64 2>/dev/null | base64 | tr -d '\n')
   [ "$encoded" = "$1" ]
 }
 
@@ -81,9 +91,46 @@ for input in "$binary" "$icon_src"; do
   fi
 done
 
-build_marker="LAPCRAFT_BUILD_CHANNEL=$channel"
-if ! grep -qF "$build_marker" "$binary"; then
-  echo "binary build channel does not match $channel; rebuild with LAPCRAFT_CHANNEL=$channel" >&2
+read_build_info() {
+  if info=$("$binary" --build-info 2>/dev/null); then
+    printf '%s\n' "$info"
+    return 0
+  fi
+  record=$(LC_ALL=C grep -a -o -m 1 'LAPCRAFT_BUILD_INFO channel=[^ ]* version=[^ ]* build=[^ ]* public_key=[^ ]* end' "$binary" 2>/dev/null || true)
+  if [ -z "$record" ]; then
+    return 1
+  fi
+  printf '%s\n' "$record" | sed 's/^LAPCRAFT_BUILD_INFO //; s/ end$//' | tr ' ' '\n'
+}
+
+build_info=$(read_build_info) || {
+  echo "could not read compiled build info from $binary" >&2
+  exit 2
+}
+for field in channel version build public_key; do
+  if ! printf '%s\n' "$build_info" | grep -q "^$field="; then
+    echo "binary build info is missing $field" >&2
+    exit 2
+  fi
+done
+compiled_channel=$(printf '%s\n' "$build_info" | sed -n 's/^channel=//p' | head -n 1)
+compiled_version=$(printf '%s\n' "$build_info" | sed -n 's/^version=//p' | head -n 1)
+compiled_build=$(printf '%s\n' "$build_info" | sed -n 's/^build=//p' | head -n 1)
+compiled_public_key=$(printf '%s\n' "$build_info" | sed -n 's/^public_key=//p' | head -n 1)
+if [ "$compiled_channel" != "$channel" ]; then
+  echo "binary build channel $compiled_channel does not match $channel; rebuild with LAPCRAFT_CHANNEL=$channel" >&2
+  exit 2
+fi
+if [ "$compiled_version" != "$version" ]; then
+  echo "binary version $compiled_version does not match package version $version" >&2
+  exit 2
+fi
+if [ "$compiled_build" != "$build" ]; then
+  echo "binary build number $compiled_build does not match package build $build; rebuild with LAPCRAFT_BUILD_NUMBER=$build" >&2
+  exit 2
+fi
+if [ "$compiled_public_key" != "$public_key" ]; then
+  echo "binary update public key does not match package update public key; rebuild with the same LAPCRAFT_UPDATE_PUBLIC_KEY" >&2
   exit 2
 fi
 

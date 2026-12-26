@@ -95,6 +95,7 @@ crate keeps its own licence.
 | `libc` | MIT OR Apache-2.0 |
 | `objc2` | MIT |
 | `objc2-app-kit` | Zlib OR Apache-2.0 OR MIT |
+| `objc2-core-foundation` | Zlib OR Apache-2.0 OR MIT |
 | `objc2-foundation` | MIT |
 | `ring` | Apache-2.0 AND ISC |
 | `semver` | MIT OR Apache-2.0 |

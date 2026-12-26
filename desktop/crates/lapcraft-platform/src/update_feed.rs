@@ -20,7 +20,6 @@ pub const MAX_UPDATE_ASSET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const POLL_TIMEOUT: Duration = Duration::from_millis(200);
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 static NEXT_DOWNLOAD_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -72,7 +71,6 @@ impl From<UpdateError> for UpdateFeedError {
 pub struct UpdateRequest {
     pub url: String,
     pub accept: &'static str,
-    pub poll_reads: bool,
 }
 
 pub struct UpdateResponse {
@@ -86,15 +84,13 @@ pub trait UpdateTransport: Send + Sync {
 }
 
 pub struct UreqUpdateTransport {
-    feed_agent: ureq::Agent,
-    asset_agent: ureq::Agent,
+    agent: ureq::Agent,
 }
 
 impl UreqUpdateTransport {
     pub fn new() -> Self {
         Self {
-            feed_agent: ureq_agent(CONNECT_TIMEOUT),
-            asset_agent: ureq_agent(POLL_TIMEOUT),
+            agent: ureq_agent(READ_IDLE_TIMEOUT),
         }
     }
 }
@@ -115,12 +111,11 @@ impl Default for UreqUpdateTransport {
 
 impl UpdateTransport for UreqUpdateTransport {
     fn get(&self, request: &UpdateRequest) -> Result<UpdateResponse, String> {
-        let agent = if request.poll_reads {
-            &self.asset_agent
-        } else {
-            &self.feed_agent
-        };
-        let result = agent.get(&request.url).set("Accept", request.accept).call();
+        let result = self
+            .agent
+            .get(&request.url)
+            .set("Accept", request.accept)
+            .call();
         let response = match result {
             Ok(response) => response,
             Err(ureq::Error::Status(_, response)) => response,
@@ -182,7 +177,6 @@ pub fn fetch_and_verify_update(
     let request = UpdateRequest {
         url: feed_url.to_owned(),
         accept: "application/json",
-        poll_reads: false,
     };
     let mut response = transport
         .get(&request)
@@ -596,11 +590,17 @@ pub fn download_update_asset(
     let request = UpdateRequest {
         url: update.manifest.url.clone(),
         accept: "application/octet-stream",
-        poll_reads: true,
     };
-    let mut response = transport
-        .get(&request)
-        .map_err(UpdateDownloadError::Transport)?;
+    let mut response = match transport.get(&request) {
+        Ok(response) => {
+            if is_cancelled() {
+                return Err(UpdateDownloadError::Cancelled);
+            }
+            response
+        }
+        Err(_) if is_cancelled() => return Err(UpdateDownloadError::Cancelled),
+        Err(error) => return Err(UpdateDownloadError::Transport(error)),
+    };
     if !(200..300).contains(&response.status) {
         return Err(UpdateDownloadError::HttpStatus(response.status));
     }
@@ -676,6 +676,9 @@ fn stream_asset(
         };
         if read == 0 {
             break;
+        }
+        if is_cancelled() {
+            return Err(UpdateDownloadError::Cancelled);
         }
         last_data = Instant::now();
         bytes += read as u64;

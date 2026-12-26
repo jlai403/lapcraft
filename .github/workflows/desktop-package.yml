@@ -60,7 +60,7 @@ jobs:
           KEY_PREVIEW: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
           KEY_STABLE: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/crates/lapcraft/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
           build=$(git rev-list --count HEAD)
           case "$CHANNEL_INPUT" in
             preview)
@@ -189,7 +189,7 @@ jobs:
           KEY_PREVIEW: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
           KEY_STABLE: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/crates/lapcraft/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
           build=$(git rev-list --count HEAD)
           case "$CHANNEL_INPUT" in
             preview)

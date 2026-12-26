@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -309,46 +309,84 @@ impl Read for SlowReader {
     }
 }
 
+struct BlockingAcquireTransport {
+    entered: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+    body: Vec<u8>,
+}
+
+impl UpdateTransport for BlockingAcquireTransport {
+    fn get(&self, _request: &UpdateRequest) -> Result<UpdateResponse, String> {
+        self.entered.store(true, Ordering::SeqCst);
+        while !self.release.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(UpdateResponse {
+            status: 200,
+            content_length: Some(self.body.len() as u64),
+            body: Box::new(ChunkReader {
+                data: Arc::new(self.body.clone()),
+                offset: 0,
+                chunk_size: 1024,
+            }),
+        })
+    }
+}
+
 struct FailingOps {
     fail_rename_call: Option<usize>,
+    fail_swap_call: Option<usize>,
     fail_remove_call: Option<usize>,
+    fail_sync_call: Option<usize>,
     fail_copy_dir: bool,
     renames: AtomicUsize,
+    swaps: AtomicUsize,
     removes: AtomicUsize,
+    syncs: AtomicUsize,
     inner: lapcraft_platform::SystemInstallFileOps,
 }
 
 impl FailingOps {
-    fn fail_rename(call: usize) -> Self {
+    fn new() -> Self {
         Self {
-            fail_rename_call: Some(call),
+            fail_rename_call: None,
+            fail_swap_call: None,
             fail_remove_call: None,
+            fail_sync_call: None,
             fail_copy_dir: false,
             renames: AtomicUsize::new(0),
+            swaps: AtomicUsize::new(0),
             removes: AtomicUsize::new(0),
+            syncs: AtomicUsize::new(0),
             inner: lapcraft_platform::SystemInstallFileOps,
         }
     }
 
-    fn fail_remove(call: usize) -> Self {
+    fn fail_rename(call: usize) -> Self {
         Self {
-            fail_rename_call: None,
-            fail_remove_call: Some(call),
-            fail_copy_dir: false,
-            renames: AtomicUsize::new(0),
-            removes: AtomicUsize::new(0),
-            inner: lapcraft_platform::SystemInstallFileOps,
+            fail_rename_call: Some(call),
+            ..Self::new()
+        }
+    }
+
+    fn fail_swap(call: usize) -> Self {
+        Self {
+            fail_swap_call: Some(call),
+            ..Self::new()
+        }
+    }
+
+    fn fail_sync(call: usize) -> Self {
+        Self {
+            fail_sync_call: Some(call),
+            ..Self::new()
         }
     }
 
     fn fail_copy_dir() -> Self {
         Self {
-            fail_rename_call: None,
-            fail_remove_call: None,
             fail_copy_dir: true,
-            renames: AtomicUsize::new(0),
-            removes: AtomicUsize::new(0),
-            inner: lapcraft_platform::SystemInstallFileOps,
+            ..Self::new()
         }
     }
 }
@@ -360,6 +398,14 @@ impl InstallFileOps for FailingOps {
             return Err(io::Error::other("injected rename failure"));
         }
         self.inner.rename(from, to)
+    }
+
+    fn swap(&self, first: &Path, second: &Path) -> io::Result<()> {
+        let call = self.swaps.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.fail_swap_call == Some(call) {
+            return Err(io::Error::other("injected swap failure"));
+        }
+        self.inner.swap(first, second)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -394,6 +440,10 @@ impl InstallFileOps for FailingOps {
     }
 
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        let call = self.syncs.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.fail_sync_call == Some(call) {
+            return Err(io::Error::other("injected sync failure"));
+        }
         self.inner.sync_dir(path)
     }
 }
@@ -475,7 +525,7 @@ fn feed_fetch_parses_verifies_and_rejects_wrong_channel_or_status() {
 }
 
 #[test]
-fn feed_and_asset_requests_select_separate_timeout_modes() {
+fn feed_and_asset_requests_use_expected_accept_headers() {
     let feed_transport = RecordingTransport::new(VALID_FEED_JSON.as_bytes());
     fetch_and_verify_update(
         &feed_transport,
@@ -487,7 +537,6 @@ fn feed_and_asset_requests_select_separate_timeout_modes() {
     .unwrap();
     let feed_requests = feed_transport.requests.lock().unwrap();
     assert_eq!(feed_requests.len(), 1);
-    assert!(!feed_requests[0].poll_reads);
     assert_eq!(feed_requests[0].accept, "application/json");
     drop(feed_requests);
 
@@ -506,7 +555,6 @@ fn feed_and_asset_requests_select_separate_timeout_modes() {
     .unwrap();
     let asset_requests = asset_transport.requests.lock().unwrap();
     assert_eq!(asset_requests.len(), 1);
-    assert!(asset_requests[0].poll_reads);
     assert_eq!(asset_requests[0].accept, "application/octet-stream");
 }
 
@@ -750,6 +798,48 @@ fn background_download_coalesces_progress_and_preserves_completion() {
 }
 
 #[test]
+fn background_cancel_during_acquisition_returns_cancelled_without_partial() {
+    let dir = TempDir::new("download-acquire-cancel");
+    let body = b"acquired-update-payload";
+    let (update, _) = signed_update(body);
+    let destination = dir.path.join("update.bin");
+    fs::write(&destination, b"old-content").unwrap();
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let transport: Arc<dyn UpdateTransport> = Arc::new(BlockingAcquireTransport {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+        body: body.to_vec(),
+    });
+    let handle = start_update_download(transport, update, destination.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !entered.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "transport acquisition not entered"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let cancel_started = Instant::now();
+    handle.cancel();
+    assert!(cancel_started.elapsed() < Duration::from_millis(50));
+    release.store(true, Ordering::SeqCst);
+    let result = loop {
+        match handle
+            .recv_timeout(Duration::from_secs(1))
+            .expect("cancel completion")
+        {
+            UpdateDownloadEvent::Progress(_) => continue,
+            UpdateDownloadEvent::Finished(result) => break result,
+        }
+    };
+    assert_eq!(result, Err(UpdateDownloadError::Cancelled));
+    handle.join();
+    assert_eq!(fs::read(&destination).unwrap(), b"old-content");
+    assert_no_partial_files(&dir.path);
+}
+
+#[test]
 fn background_cancel_polling_read_completes_promptly_and_cleans_partial() {
     let dir = TempDir::new("download-poll-cancel");
     let body = b"0123456789abcdef";
@@ -913,7 +1003,28 @@ fn install_appimage_rejects_bad_hash_and_leaves_installed_untouched() {
 }
 
 #[test]
-fn install_appimage_rolls_back_when_swap_fails() {
+fn install_appimage_replaces_in_one_atomic_rename() {
+    let dir = TempDir::new("appimage-atomic");
+    let installed = dir.path.join("LapCraft-Preview-x86_64.AppImage");
+    fs::write(&installed, b"old-binary").unwrap();
+    let downloaded = dir.path.join("downloaded.AppImage");
+    let body = b"new-binary";
+    fs::write(&downloaded, body).unwrap();
+    let (update, _) = signed_update(body);
+    let plan = InstallPlan::LinuxAppImage {
+        installed_path: installed.clone(),
+    };
+    let ops = FailingOps::new();
+    install_verified_update_with(&plan, &downloaded, &update, &ops).unwrap();
+    assert_eq!(ops.renames.load(Ordering::SeqCst), 1);
+    assert_eq!(ops.removes.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&installed).unwrap(), body);
+    assert!(!sibling(&installed, ".update-new").exists());
+    assert!(!sibling(&installed, ".update-backup").exists());
+}
+
+#[test]
+fn install_appimage_atomic_replace_failure_keeps_installed_file() {
     let dir = TempDir::new("appimage-rollback");
     let installed = dir.path.join("LapCraft-Preview-x86_64.AppImage");
     fs::write(&installed, b"old-binary").unwrap();
@@ -924,20 +1035,21 @@ fn install_appimage_rolls_back_when_swap_fails() {
     let plan = InstallPlan::LinuxAppImage {
         installed_path: installed.clone(),
     };
-    let ops = FailingOps::fail_rename(2);
+    let ops = FailingOps::fail_rename(1);
     let error = install_verified_update_with(&plan, &downloaded, &update, &ops).unwrap_err();
     assert!(matches!(error, InstallError::SwapFailed { .. }));
-    assert_eq!(ops.renames.load(Ordering::SeqCst), 3);
+    assert_eq!(ops.renames.load(Ordering::SeqCst), 1);
     assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
     assert!(!sibling(&installed, ".update-new").exists());
     assert!(!sibling(&installed, ".update-backup").exists());
 }
 
 #[test]
-fn install_appimage_rolls_back_when_backup_cleanup_fails() {
-    let dir = TempDir::new("appimage-cleanup");
+fn install_appimage_removes_legacy_backup_before_replace() {
+    let dir = TempDir::new("appimage-legacy-backup");
     let installed = dir.path.join("LapCraft-Preview-x86_64.AppImage");
     fs::write(&installed, b"old-binary").unwrap();
+    fs::write(sibling(&installed, ".update-backup"), b"stale-binary").unwrap();
     let downloaded = dir.path.join("downloaded.AppImage");
     let body = b"new-binary";
     fs::write(&downloaded, body).unwrap();
@@ -945,10 +1057,8 @@ fn install_appimage_rolls_back_when_backup_cleanup_fails() {
     let plan = InstallPlan::LinuxAppImage {
         installed_path: installed.clone(),
     };
-    let ops = FailingOps::fail_remove(1);
-    let error = install_verified_update_with(&plan, &downloaded, &update, &ops).unwrap_err();
-    assert!(matches!(error, InstallError::SwapFailed { .. }));
-    assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
+    install_verified_update(&plan, &downloaded, &update).unwrap();
+    assert_eq!(fs::read(&installed).unwrap(), body);
     assert!(!sibling(&installed, ".update-new").exists());
     assert!(!sibling(&installed, ".update-backup").exists());
 }
@@ -1018,9 +1128,8 @@ fn install_mac_bundle_replaces_bundle_and_returns_open_relaunch() {
     assert!(!sibling(&installed, ".update-backup").exists());
 }
 
-#[test]
-fn install_mac_bundle_rolls_back_when_swap_fails() {
-    let dir = TempDir::new("mac-rollback");
+fn mac_bundle_fixture(name: &str) -> (TempDir, PathBuf, PathBuf, VerifiedUpdate) {
+    let dir = TempDir::new(name);
     let installed = dir.path.join("LapCraft Preview.app");
     fs::create_dir_all(installed.join("Contents/MacOS")).unwrap();
     fs::write(installed.join("Contents/MacOS/lapcraft"), b"old-binary").unwrap();
@@ -1032,19 +1141,92 @@ fn install_mac_bundle_rolls_back_when_swap_fails() {
     fs::write(&artifact, artifact_bytes).unwrap();
     let staged_sha256 = staged_bundle_sha256(&staged).unwrap().sha256;
     let (update, _) = signed_update_with(artifact_bytes, Some(staged_sha256));
+    (dir, installed, staged, update)
+}
+
+#[test]
+fn install_mac_bundle_rolls_back_when_swap_fails() {
+    let (dir, installed, staged, update) = mac_bundle_fixture("mac-swap-fail");
+    let artifact = dir.path.join("update.dmg");
     let plan = InstallPlan::MacOsAppBundle {
         installed_app: installed.clone(),
         staged_app: staged,
     };
-    let ops = FailingOps::fail_rename(2);
+    let ops = FailingOps::fail_swap(1);
     let error = install_verified_update_with(&plan, &artifact, &update, &ops).unwrap_err();
     assert!(matches!(error, InstallError::SwapFailed { .. }));
+    assert_eq!(ops.swaps.load(Ordering::SeqCst), 1);
     assert_eq!(
         fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
         b"old-binary"
     );
     assert!(!sibling(&installed, ".update-new").exists());
     assert!(!sibling(&installed, ".update-backup").exists());
+}
+
+#[test]
+fn install_mac_bundle_rolls_back_by_swapping_when_backup_move_fails() {
+    let (dir, installed, staged, update) = mac_bundle_fixture("mac-backup-move-fail");
+    let artifact = dir.path.join("update.dmg");
+    let plan = InstallPlan::MacOsAppBundle {
+        installed_app: installed.clone(),
+        staged_app: staged,
+    };
+    let ops = FailingOps::fail_rename(1);
+    let error = install_verified_update_with(&plan, &artifact, &update, &ops).unwrap_err();
+    assert!(matches!(error, InstallError::SwapFailed { .. }));
+    assert_eq!(ops.swaps.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
+        b"old-binary"
+    );
+    assert!(!sibling(&installed, ".update-new").exists());
+    assert!(!sibling(&installed, ".update-backup").exists());
+}
+
+#[test]
+fn install_mac_bundle_rolls_back_by_swapping_when_post_swap_sync_fails() {
+    let (dir, installed, staged, update) = mac_bundle_fixture("mac-sync-fail");
+    let artifact = dir.path.join("update.dmg");
+    let plan = InstallPlan::MacOsAppBundle {
+        installed_app: installed.clone(),
+        staged_app: staged,
+    };
+    let ops = FailingOps::fail_sync(1);
+    let error = install_verified_update_with(&plan, &artifact, &update, &ops).unwrap_err();
+    assert!(matches!(error, InstallError::SwapFailed { .. }));
+    assert_eq!(ops.swaps.load(Ordering::SeqCst), 2);
+    assert_eq!(ops.syncs.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        fs::read(installed.join("Contents/MacOS/lapcraft")).unwrap(),
+        b"old-binary"
+    );
+    assert!(!sibling(&installed, ".update-new").exists());
+    assert!(!sibling(&installed, ".update-backup").exists());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn system_swap_exchanges_files_and_directories() {
+    let dir = TempDir::new("system-swap");
+    let left = dir.path.join("left");
+    let right = dir.path.join("right");
+    fs::write(&left, b"left").unwrap();
+    fs::write(&right, b"right").unwrap();
+    let ops = lapcraft_platform::SystemInstallFileOps;
+    ops.swap(&left, &right).unwrap();
+    assert_eq!(fs::read(&left).unwrap(), b"right");
+    assert_eq!(fs::read(&right).unwrap(), b"left");
+
+    let left_dir = dir.path.join("left-dir");
+    let right_dir = dir.path.join("right-dir");
+    fs::create_dir_all(left_dir.join("Contents")).unwrap();
+    fs::create_dir_all(right_dir.join("Contents")).unwrap();
+    fs::write(left_dir.join("Contents/id"), b"left").unwrap();
+    fs::write(right_dir.join("Contents/id"), b"right").unwrap();
+    ops.swap(&left_dir, &right_dir).unwrap();
+    assert_eq!(fs::read(left_dir.join("Contents/id")).unwrap(), b"right");
+    assert_eq!(fs::read(right_dir.join("Contents/id")).unwrap(), b"left");
 }
 
 #[test]
