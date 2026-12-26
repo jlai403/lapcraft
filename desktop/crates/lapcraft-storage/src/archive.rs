@@ -1,12 +1,14 @@
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zip::ZipArchive;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use lapcraft_formats::{LapRecord, validate_record};
+use lapcraft_domain::profile::{DriverProfile, valid_archive_profile};
+use lapcraft_formats::{LapOrigin, LapRecord, validate_record};
 
 pub const MAX_ENTRIES: usize = 100_000;
 pub const MAX_TOTAL_BYTES: u64 = 20 * 1024 * 1024 * 1024;
@@ -29,6 +31,13 @@ pub struct ImportReport {
     pub laps: usize,
     pub skipped: usize,
     pub failed: usize,
+    pub profiles: Vec<DriverProfile>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportReport {
+    pub laps: usize,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Error)]
@@ -62,6 +71,7 @@ fn import_into(
         return Err(ArchiveError::Invalid("too many archive entries".to_owned()));
     }
     let mut manifest: Option<LibraryManifest> = None;
+    let mut profiles: Vec<DriverProfile> = Vec::new();
     let mut read_bytes: u64 = 0;
     for index in 0..archive.len() {
         let mut entry = archive
@@ -89,6 +99,9 @@ fn import_into(
             "profiles.json" => {
                 let data = read_limited(&mut entry, MAX_PROFILES_BYTES)?;
                 read_bytes += data.len() as u64;
+                let parsed =
+                    serde_json::from_slice::<Vec<DriverProfile>>(&data).unwrap_or_default();
+                profiles = parsed.into_iter().filter(valid_archive_profile).collect();
             }
             _ => {
                 let relative = safe_entry_path(&name)?;
@@ -118,7 +131,10 @@ fn import_into(
         )));
     }
 
-    let mut report = ImportReport::default();
+    let mut report = ImportReport {
+        profiles,
+        ..ImportReport::default()
+    };
     for entry in fs::read_dir(staging)? {
         let dir = entry?.path();
         if !dir.is_dir() {
@@ -183,6 +199,120 @@ fn safe_entry_path(name: &str) -> Result<PathBuf, ArchiveError> {
         path.push(part);
     }
     Ok(path)
+}
+
+pub fn export_archive(
+    root_dir: &Path,
+    lap_ids: &[String],
+    exported_at: &str,
+    profiles_json: Option<&str>,
+) -> Result<(Vec<u8>, ExportReport), ArchiveError> {
+    struct Entry {
+        id: String,
+        lap_json: String,
+        files: Vec<(String, Vec<u8>)>,
+    }
+    let mut entries = Vec::new();
+    for id in lap_ids {
+        if !valid_id(id) {
+            continue;
+        }
+        let dir = root_dir.join("laps").join(id);
+        let Ok(lap_text) = fs::read_to_string(dir.join("lap.json")) else {
+            continue;
+        };
+        let Ok(record) = LapRecord::from_json(&lap_text) else {
+            continue;
+        };
+        if validate_record(&record).is_err() || record.origin == LapOrigin::Fetched {
+            continue;
+        }
+        let mut files = Vec::new();
+        for name in ["lap.gt7lap", "replay.mp4", "source.mp4", "raw.mp4"] {
+            let path = dir.join(name);
+            if path.is_file() {
+                files.push((name.to_owned(), fs::read(path)?));
+            }
+        }
+        let lap_json = serde_json::to_string(&record)
+            .map_err(|error| ArchiveError::Invalid(error.to_string()))?;
+        entries.push(Entry {
+            id: id.clone(),
+            lap_json,
+            files,
+        });
+    }
+    let profiles = profiles_json.map(str::as_bytes);
+    let bytes: u64 = entries
+        .iter()
+        .map(|entry| {
+            entry.lap_json.len() as u64
+                + entry
+                    .files
+                    .iter()
+                    .map(|(_, data)| data.len() as u64)
+                    .sum::<u64>()
+        })
+        .sum::<u64>()
+        + profiles.map_or(0, |data| data.len() as u64);
+    let manifest = LibraryManifest {
+        format: FORMAT,
+        exported_at: exported_at.to_owned(),
+        laps: entries.len(),
+        bytes,
+    };
+    let manifest_json = serde_json::to_string(&manifest)
+        .map_err(|error| ArchiveError::Invalid(error.to_string()))?;
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut cursor);
+        write_entry(&mut zip, "library.json", manifest_json.as_bytes(), false)?;
+        if let Some(data) = profiles {
+            write_entry(&mut zip, "profiles.json", data, false)?;
+        }
+        for entry in &entries {
+            let prefix = format!("library/{}", entry.id);
+            write_entry(
+                &mut zip,
+                &format!("{prefix}/lap.json"),
+                entry.lap_json.as_bytes(),
+                false,
+            )?;
+            for (name, data) in &entry.files {
+                write_entry(
+                    &mut zip,
+                    &format!("{prefix}/{name}"),
+                    data,
+                    name.ends_with(".mp4"),
+                )?;
+            }
+        }
+        zip.finish()
+            .map_err(|error| ArchiveError::Invalid(error.to_string()))?;
+    }
+    let report = ExportReport {
+        laps: entries.len(),
+        bytes: bytes + manifest_json.len() as u64,
+    };
+    Ok((cursor.into_inner(), report))
+}
+
+fn write_entry(
+    zip: &mut ZipWriter<&mut Cursor<Vec<u8>>>,
+    name: &str,
+    data: &[u8],
+    stored: bool,
+) -> Result<(), ArchiveError> {
+    let method = if stored {
+        CompressionMethod::Stored
+    } else {
+        CompressionMethod::Deflated
+    };
+    let options = SimpleFileOptions::default().compression_method(method);
+    zip.start_file(name, options)
+        .map_err(|error| ArchiveError::Invalid(error.to_string()))?;
+    zip.write_all(data)?;
+    Ok(())
 }
 
 fn read_limited(reader: &mut impl Read, limit: u64) -> Result<Vec<u8>, ArchiveError> {

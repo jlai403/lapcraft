@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use lapcraft_domain::Sample;
 use lapcraft_formats::{LapRecord, TyreCompound, encode_telemetry};
-use lapcraft_storage::{LapStore, Settings, import_archive};
+use lapcraft_storage::{LapError, LapStore, Settings, export_archive, import_archive};
 use zip::write::SimpleFileOptions;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -306,6 +306,65 @@ fn settings_round_trip_with_safe_defaults() {
 }
 
 #[test]
+fn settings_load_old_json_with_new_field_defaults() {
+    let root = temp_root("settings-legacy");
+    let path = root.join("settings.json");
+    fs::write(&path, br#"{"ps5_ip":"192.168.1.50"}"#).unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.ps5_ip, "192.168.1.50");
+    assert!(!loaded.event_tags);
+    assert!(loaded.open_edit_after_capture);
+    assert_eq!(loaded.analytics_internal, None);
+}
+
+#[test]
+fn settings_round_trip_new_fields_and_reset_on_corrupt_json() {
+    let root = temp_root("settings-new");
+    let path = root.join("settings.json");
+    let settings = Settings {
+        event_tags: true,
+        open_edit_after_capture: false,
+        analytics_internal: Some(true),
+        ..Settings::default()
+    };
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path);
+    assert!(loaded.event_tags);
+    assert!(!loaded.open_edit_after_capture);
+    assert_eq!(loaded.analytics_internal, Some(true));
+
+    fs::write(&path, b"corrupt").unwrap();
+    let corrupt = Settings::load(&path);
+    assert_eq!(corrupt, Settings::default());
+    assert!(!corrupt.event_tags);
+    assert!(corrupt.open_edit_after_capture);
+    assert_eq!(corrupt.analytics_internal, None);
+}
+
+#[test]
+fn settings_hide_from_dock_defaults_round_trips_and_sanitizes() {
+    let root = temp_root("hide-from-dock");
+    let path = root.join("settings.json");
+    fs::write(&path, br#"{"ps5_ip":"192.168.1.50"}"#).unwrap();
+    assert!(!Settings::load(&path).hide_from_dock);
+
+    let mut settings = Settings::default();
+    assert!(!settings.hide_from_dock);
+    settings.hide_from_dock = true;
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path);
+    assert!(loaded.hide_from_dock);
+    assert!(
+        Settings {
+            hide_from_dock: true,
+            ..Settings::default()
+        }
+        .sanitize()
+        .hide_from_dock
+    );
+}
+
+#[test]
 fn android_library_archive_fixture_imports_with_metadata_and_clip() {
     let root = temp_root("android-archive-fixture");
     let bytes =
@@ -550,4 +609,491 @@ fn compare_requires_same_track_and_matching_event_when_tagged() {
     );
     candidate.event = primary.event.clone();
     assert!(candidate.can_compare_with(&primary));
+}
+
+#[test]
+fn export_archive_round_trips_selected_local_laps_and_skips_fetched() {
+    let source = temp_root("export-source");
+    let store = LapStore::new(&source);
+    let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
+    for id in ["lap-a", "lap-b"] {
+        save_empty(&store, id);
+        let dir = source.join("laps").join(id);
+        fs::write(dir.join("lap.gt7lap"), &telemetry).unwrap();
+        fs::write(dir.join("replay.mp4"), b"video").unwrap();
+    }
+    save_empty(&store, "fetched");
+    let dir = source.join("laps/fetched");
+    let mut record = store.load("fetched").unwrap();
+    record.origin = lapcraft_formats::LapOrigin::Fetched;
+    store.save("fetched", &record).unwrap();
+    fs::write(dir.join("lap.gt7lap"), &telemetry).unwrap();
+
+    let (bytes, report) = export_archive(
+        &source,
+        &[
+            "lap-a".to_owned(),
+            "fetched".to_owned(),
+            "missing".to_owned(),
+        ],
+        "2026-11-22T10:00:00Z",
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.laps, 1);
+    assert!(report.bytes > 0);
+    let target = temp_root("export-target");
+    let report = import_archive(&target, &bytes).unwrap();
+    assert_eq!(report.laps, 1);
+    assert_eq!(report.failed, 0);
+    assert!(!target.join("laps/fetched").exists());
+    assert_eq!(
+        fs::read(target.join("laps/lap-a/replay.mp4")).unwrap(),
+        b"video"
+    );
+    assert_eq!(
+        fs::read(target.join("laps/lap-a/lap.gt7lap")).unwrap(),
+        telemetry
+    );
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let manifest: serde_json::Value = {
+        use std::io::Read;
+        let mut text = String::new();
+        archive
+            .by_name("library.json")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    assert_eq!(manifest["format"], 2);
+    assert_eq!(manifest["laps"], 1);
+    assert_eq!(manifest["exportedAt"], "2026-11-22T10:00:00Z");
+}
+
+#[test]
+fn update_metadata_rejects_fetched_laps_and_saves_edits() {
+    let root = temp_root("metadata-edit");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let updated = store
+        .update_metadata("lap-1", |record| {
+            record.track_label = "Suzuka Circuit".to_owned();
+            record.driver_psn_id = Some("driver".to_owned());
+            record.tyre = Some(lapcraft_formats::TyreCompound::RacingSoft);
+            record.tcs = Some(2);
+            record.brake_balance = Some(-1);
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.track_label, "Suzuka Circuit");
+    assert_eq!(updated.driver_psn_id.as_deref(), Some("driver"));
+    assert_eq!(
+        updated.tyre,
+        Some(lapcraft_formats::TyreCompound::RacingSoft)
+    );
+    assert_eq!(updated.tcs, Some(2));
+    assert_eq!(updated.brake_balance, Some(-1));
+    assert_eq!(store.load("lap-1").unwrap().track_label, "Suzuka Circuit");
+
+    let mut record = store.load("lap-1").unwrap();
+    record.origin = lapcraft_formats::LapOrigin::Fetched;
+    store.save("lap-1", &record).unwrap();
+    assert!(matches!(
+        store.update_metadata("lap-1", |record| record.track_label = "Changed".to_owned()),
+        Err(LapError::ReadOnly)
+    ));
+    assert_eq!(store.load("lap-1").unwrap().track_label, "Suzuka Circuit");
+    let event = store
+        .set_event(
+            "lap-1",
+            Some(lapcraft_formats::EventTag {
+                id: "manual-1".to_owned(),
+                kind: lapcraft_formats::EventKind::TimeTrial,
+                label: "Daily B".to_owned(),
+                series: None,
+                round: None,
+                car_class: None,
+                auto: false,
+                start_ms: None,
+                end_ms: None,
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.event.unwrap().label, "Daily B");
+}
+
+#[test]
+fn archive_export_includes_profiles_and_import_reports_valid_entries() {
+    let source = temp_root("profiles-export");
+    let store = LapStore::new(&source);
+    save_empty(&store, "lap-a");
+    let dir = source.join("laps/lap-a");
+    fs::write(
+        dir.join("lap.gt7lap"),
+        encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+    )
+    .unwrap();
+    let profiles_json = r#"[{"psnId":"driver_test","nickname":"Driver One","countryCode":"JP","dr":"B","sr":"S","fetchedAtMs":1798113600000,"notFound":false}]"#;
+    let (bytes, report) = export_archive(
+        &source,
+        &["lap-a".to_owned()],
+        "2026-11-22T10:00:00Z",
+        Some(profiles_json),
+    )
+    .unwrap();
+    assert_eq!(report.laps, 1);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    assert!(archive.by_name("profiles.json").is_ok());
+
+    let target = temp_root("profiles-import");
+    let report = import_archive(&target, &bytes).unwrap();
+    assert_eq!(report.laps, 1);
+    assert_eq!(report.profiles.len(), 1);
+    assert_eq!(report.profiles[0].psn_id, "driver_test");
+    assert_eq!(report.profiles[0].dr.as_deref(), Some("B"));
+    assert_eq!(report.profiles[0].fetched_at_ms, Some(1798113600000));
+}
+
+#[test]
+fn archive_import_skips_invalid_profiles_and_still_imports_laps() {
+    let root = temp_root("profiles-invalid");
+    let manifest = r#"{"format":2,"exportedAt":"2026-11-22T10:00:00Z","laps":1,"bytes":0}"#;
+    let good_lap = valid_lap_entries("library/fresh");
+    let profiles = r#"[
+        {"psnId":"driver_test","nickname":"Driver One","countryCode":null,"dr":null,"sr":null,"fetchedAtMs":null,"notFound":false},
+        {"psnId":"   ","nickname":"Blank","countryCode":null,"dr":null,"sr":null,"fetchedAtMs":null,"notFound":false},
+        {"psnId":"lower_country","nickname":"Lower","countryCode":"jp","dr":null,"sr":null,"fetchedAtMs":null,"notFound":false},
+        {"psnId":"long_rating","nickname":"Long","countryCode":null,"dr":"ABCD","sr":null,"fetchedAtMs":null,"notFound":false}
+    ]"#;
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("library.json", manifest.as_bytes()),
+        ("profiles.json", profiles.as_bytes()),
+    ];
+    for (name, data) in &good_lap {
+        entries.push((name.as_str(), data.as_slice()));
+    }
+    let report = import_archive(&root, &archive_bytes(&entries)).unwrap();
+    assert_eq!(report.laps, 1);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.profiles.len(), 1);
+    assert_eq!(report.profiles[0].psn_id, "driver_test");
+    assert!(LapStore::new(&root).has_lap("fresh"));
+}
+
+#[test]
+fn archive_import_rejects_profiles_over_one_megabyte() {
+    let root = temp_root("profiles-too-big");
+    let manifest = r#"{"format":2,"exportedAt":"2026-11-22T10:00:00Z","laps":0,"bytes":0}"#;
+    let mut profiles = String::with_capacity(1024 * 1024 + 16);
+    profiles.push('[');
+    while profiles.len() < 1024 * 1024 {
+        profiles.push(' ');
+    }
+    profiles.push(']');
+    let bytes = archive_bytes(&[
+        ("library.json", manifest.as_bytes()),
+        ("profiles.json", profiles.as_bytes()),
+    ]);
+    assert!(import_archive(&root, &bytes).is_err());
+}
+
+#[test]
+fn archive_import_ignores_malformed_profiles_json() {
+    let root = temp_root("profiles-malformed");
+    let manifest = r#"{"format":2,"exportedAt":"2026-11-22T10:00:00Z","laps":1,"bytes":0}"#;
+    let good_lap = valid_lap_entries("library/fresh");
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("library.json", manifest.as_bytes()),
+        ("profiles.json", b"{broken"),
+    ];
+    for (name, data) in &good_lap {
+        entries.push((name.as_str(), data.as_slice()));
+    }
+    let report = import_archive(&root, &archive_bytes(&entries)).unwrap();
+    assert_eq!(report.laps, 1);
+    assert!(report.profiles.is_empty());
+}
+
+fn fetched_record(server_id: &str) -> LapRecord {
+    LapRecord {
+        captured_at: "2026-12-11T20:00:00Z".to_owned(),
+        lap_time_ms: 95_842,
+        track_id: "suzuka".to_owned(),
+        track_label: "Suzuka Circuit".to_owned(),
+        car_code: 3529,
+        car_name: "Dallara SF23".to_owned(),
+        start_tick_nanos: 0,
+        end_tick_nanos: 95_842_000_000,
+        driver_psn_id: Some("other_driver".to_owned()),
+        origin: lapcraft_formats::LapOrigin::Captured,
+        published: Some(lapcraft_formats::PublishedRef {
+            id: server_id.to_owned(),
+            published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        }),
+        ..LapRecord::new("2026-12-11T20:00:00Z", 95_842)
+    }
+}
+
+#[test]
+fn settings_account_sync_and_analytics_fields_round_trip_with_defaults() {
+    let root = temp_root("settings-community");
+    let path = root.join("settings.json");
+    let defaults = Settings::default();
+    assert_eq!(defaults.account_email, "");
+    assert!(defaults.sync_settings);
+    assert!(!defaults.analytics_enabled);
+    assert!(!defaults.analytics_prompt_shown);
+    assert_eq!(defaults.analytics_internal, None);
+
+    let settings = Settings {
+        account_email: "driver@example.com".to_owned(),
+        sync_settings: false,
+        analytics_enabled: true,
+        analytics_prompt_shown: true,
+        analytics_internal: Some(true),
+        ..Settings::default()
+    };
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.account_email, "driver@example.com");
+    assert!(!loaded.sync_settings);
+    assert!(loaded.analytics_enabled);
+    assert!(loaded.analytics_prompt_shown);
+    assert_eq!(loaded.analytics_internal, Some(true));
+
+    fs::write(&path, br#"{"ps5_ip":"192.168.1.50"}"#).unwrap();
+    let legacy = Settings::load(&path);
+    assert_eq!(legacy.account_email, "");
+    assert!(legacy.sync_settings);
+    assert!(!legacy.analytics_prompt_shown);
+}
+
+#[test]
+fn fetched_helpers_store_read_only_laps_and_never_replace_captured() {
+    let root = temp_root("fetched-helper");
+    let store = LapStore::new(&root);
+    let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
+    let record = fetched_record("lap-fetched-1");
+
+    assert!(
+        store
+            .write_fetched("lap-fetched-1", &record, &telemetry)
+            .unwrap()
+    );
+    let loaded = store.load("lap-fetched-1").unwrap();
+    assert_eq!(loaded.origin, lapcraft_formats::LapOrigin::Fetched);
+    assert_eq!(
+        loaded
+            .published
+            .as_ref()
+            .map(|reference| reference.id.as_str()),
+        Some("lap-fetched-1")
+    );
+    assert!(store.read_samples("lap-fetched-1").is_ok());
+    assert!(matches!(
+        store.update_metadata("lap-fetched-1", |lap| lap.track_label =
+            "Changed".to_owned()),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(
+        !store
+            .write_fetched("lap-fetched-1", &record, &telemetry)
+            .unwrap()
+    );
+
+    let mut updated = loaded.clone();
+    updated.track_label = "Suzuka East".to_owned();
+    let updated = store
+        .update_fetched("lap-fetched-1", &updated)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.origin, lapcraft_formats::LapOrigin::Fetched);
+    assert_eq!(
+        store.load("lap-fetched-1").unwrap().track_label,
+        "Suzuka East"
+    );
+
+    save_empty(&store, "lap-captured");
+    assert!(matches!(
+        store.write_fetched("lap-captured", &record, &telemetry),
+        Ok(false)
+    ));
+    let captured = store.load("lap-captured").unwrap();
+    assert_eq!(captured.origin, lapcraft_formats::LapOrigin::Captured);
+    assert!(matches!(
+        store.update_fetched("lap-captured", &record),
+        Err(LapError::ReadOnly)
+    ));
+    assert_eq!(
+        store.load("lap-captured").unwrap().origin,
+        lapcraft_formats::LapOrigin::Captured
+    );
+    assert!(
+        store
+            .update_fetched("lap-missing", &record)
+            .unwrap()
+            .is_none()
+    );
+
+    let bad_telemetry = store
+        .write_fetched("lap-bad", &record, b"not telemetry")
+        .unwrap_err();
+    assert!(matches!(bad_telemetry, LapError::InvalidTelemetry(_)));
+    assert!(!store.has_lap("lap-bad"));
+
+    let (bytes, report) = export_archive(
+        &root,
+        &["lap-fetched-1".to_owned(), "lap-captured".to_owned()],
+        "2026-12-11T20:00:00Z",
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.laps, 1);
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert!(archive.by_name("library/lap-captured/lap.json").is_ok());
+    assert!(archive.by_name("library/lap-fetched-1/lap.json").is_err());
+}
+
+#[test]
+fn fetched_replay_staging_refuses_captured_and_missing_laps() {
+    let root = temp_root("fetched-replay");
+    let store = LapStore::new(&root);
+    let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
+    store
+        .write_fetched(
+            "lap-fetched-1",
+            &fetched_record("lap-fetched-1"),
+            &telemetry,
+        )
+        .unwrap();
+    save_empty(&store, "lap-captured");
+
+    let target = store.fetched_replay_target("lap-fetched-1").unwrap();
+    assert_eq!(target, root.join("laps/lap-fetched-1/replay.mp4"));
+    let staging = store.fetched_replay_staging_path("lap-fetched-1").unwrap();
+    assert_eq!(staging, root.join("laps/lap-fetched-1/replay.mp4.tmp"));
+    assert!(matches!(
+        store.fetched_replay_target("lap-captured"),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(
+        store.fetched_replay_staging_path("lap-captured"),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(
+        store.fetched_replay_target("missing"),
+        Err(LapError::MissingRecord)
+    ));
+}
+
+#[test]
+fn unpublish_retires_the_published_id_and_blocks_reuse() {
+    let root = temp_root("retire-published");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-own");
+    store
+        .mark_published(
+            "lap-own",
+            Some(lapcraft_formats::PublishedRef {
+                id: "lap-server-one".to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!store.is_published_id_retired("lap-server-one"));
+
+    let cleared = store.mark_published("lap-own", None).unwrap().unwrap();
+    assert!(cleared.published.is_none());
+    assert!(store.is_published_id_retired("lap-server-one"));
+    assert_eq!(
+        store.retired_published_ids(),
+        vec!["lap-server-one".to_owned()]
+    );
+    assert!(matches!(
+        store.mark_published(
+            "lap-own",
+            Some(lapcraft_formats::PublishedRef {
+                id: "lap-server-one".to_owned(),
+                published_at: None,
+            }),
+        ),
+        Err(LapError::PublishedIdRetired)
+    ));
+    let reopened = LapStore::new(&root);
+    assert!(reopened.is_published_id_retired("lap-server-one"));
+
+    let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
+    assert!(matches!(
+        reopened.write_fetched(
+            "lap-fetched-retired",
+            &fetched_record("lap-server-one"),
+            &telemetry,
+        ),
+        Err(LapError::PublishedIdRetired)
+    ));
+
+    reopened
+        .mark_published(
+            "lap-own",
+            Some(lapcraft_formats::PublishedRef {
+                id: "lap-server-two".to_owned(),
+                published_at: None,
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reopened.load("lap-own").unwrap().published.unwrap().id,
+        "lap-server-two"
+    );
+    reopened
+        .mark_published(
+            "lap-own",
+            Some(lapcraft_formats::PublishedRef {
+                id: "lap-server-three".to_owned(),
+                published_at: None,
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(reopened.is_published_id_retired("lap-server-two"));
+    assert_eq!(
+        reopened.load("lap-own").unwrap().published.unwrap().id,
+        "lap-server-three"
+    );
+    assert!(matches!(
+        reopened.mark_published(
+            "lap-own",
+            Some(lapcraft_formats::PublishedRef {
+                id: "lap-server-two".to_owned(),
+                published_at: None,
+            }),
+        ),
+        Err(LapError::PublishedIdRetired)
+    ));
+    let mut fresh_record = fetched_record("lap-server-four");
+    fresh_record.published = Some(lapcraft_formats::PublishedRef {
+        id: "lap-server-four".to_owned(),
+        published_at: None,
+    });
+    assert!(matches!(
+        reopened.write_fetched("lap-server-one", &fresh_record, &telemetry),
+        Err(LapError::PublishedIdRetired)
+    ));
+
+    let mut fetched = fetched_record("lap-fetched-2");
+    fetched.origin = lapcraft_formats::LapOrigin::Fetched;
+    reopened.save("lap-fetched-2", &fetched).unwrap();
+    assert!(matches!(
+        reopened.mark_published("lap-fetched-2", None),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(
+        reopened.retire_published_id("../bad"),
+        Err(LapError::InvalidId)
+    ));
 }

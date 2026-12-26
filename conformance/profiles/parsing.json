@@ -1,0 +1,170 @@
+{
+    "apiBatch": [
+        {
+            "name": "maps drivers and ignores not_found",
+            "json": "{\"status\":\"complete\",\"count\":2,\"not_found\":[\"missing_driver\"],\n \"drivers\":[\n   {\"PSN_ID\":\" driver_test \",\"Nickname\":\" Driver One \",\"DR\":\" b+ \",\"SR\":\" s \",\n    \"country_code\":\" jp \",\"extra\":\"ignored\"},\n   {\"PSN_ID\":\"example_player\",\"Nickname\":\"   \",\"DR\":null,\"SR\":\"a\",\"country_code\":\"gb\"}\n ]}",
+            "requested": [
+                "driver_test",
+                "example_player"
+            ],
+            "expected": [
+                {
+                    "psnId": "driver_test",
+                    "nickname": "Driver One",
+                    "countryCode": "JP",
+                    "dr": "B+",
+                    "sr": "S",
+                    "fetchedAtMs": null,
+                    "notFound": false
+                },
+                {
+                    "psnId": "example_player",
+                    "nickname": "example_player",
+                    "countryCode": "GB",
+                    "dr": null,
+                    "sr": "A",
+                    "fetchedAtMs": null,
+                    "notFound": false
+                }
+            ]
+        },
+        {
+            "name": "blank psn falls back to first requested psn",
+            "json": "{\"status\":\"complete\",\"count\":1,\"not_found\":[],\n \"drivers\":[{\"PSN_ID\":\"  \",\"Nickname\":\" Fallback \",\"DR\":\"b\",\"SR\":\"S\",\"country_code\":\"jp\"}]}",
+            "requested": [
+                "driver_test"
+            ],
+            "expected": [
+                {
+                    "psnId": "driver_test",
+                    "nickname": "Fallback",
+                    "countryCode": "JP",
+                    "dr": "B",
+                    "sr": "S",
+                    "fetchedAtMs": null,
+                    "notFound": false
+                }
+            ]
+        },
+        {
+            "name": "duplicate psn entries map in response order",
+            "json": "{\"not_found\":[],\"drivers\":[\n  {\"PSN_ID\":\"Driver_Test\",\"Nickname\":\"First\",\"DR\":\"B\",\"SR\":\"S\",\"country_code\":\"jp\"},\n  {\"PSN_ID\":\"driver_test\",\"Nickname\":\"Second\",\"DR\":\"A\",\"SR\":\"A\",\"country_code\":\"gb\"}\n]}",
+            "requested": [
+                "driver_test"
+            ],
+            "expected": [
+                {
+                    "psnId": "Driver_Test",
+                    "nickname": "First",
+                    "countryCode": "JP",
+                    "dr": "B",
+                    "sr": "S",
+                    "fetchedAtMs": null,
+                    "notFound": false
+                },
+                {
+                    "psnId": "driver_test",
+                    "nickname": "Second",
+                    "countryCode": "GB",
+                    "dr": "A",
+                    "sr": "A",
+                    "fetchedAtMs": null,
+                    "notFound": false
+                }
+            ]
+        },
+        {
+            "name": "empty drivers with not_found returns empty",
+            "json": "{\"status\":\"complete\",\"count\":0,\"not_found\":[\"missing_driver\"],\"drivers\":[]}",
+            "requested": [
+                "missing_driver"
+            ],
+            "expected": []
+        }
+    ],
+    "apiSingle": [
+        {
+            "name": "matches duplicate psn case insensitively",
+            "json": "{\"status\":\"complete\",\"count\":3,\"not_found\":[\"missing_driver\"],\n \"drivers\":[\n   {\"PSN_ID\":\"example_player\",\"Nickname\":\"Other\",\"DR\":\"C\",\"SR\":\"B\",\"country_code\":\"gb\"},\n   {\"PSN_ID\":\"Driver_Test\",\"Nickname\":\"Driver One\",\"DR\":\" b \",\"SR\":\" s \",\"country_code\":\" jp \"},\n   {\"PSN_ID\":\"driver_test\",\"Nickname\":\"Duplicate\",\"DR\":\"A\",\"SR\":\"A\",\"country_code\":\"us\"}\n ]}",
+            "psnId": "  driver_test  ",
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expectedError": null
+        },
+        {
+            "name": "missing nickname falls back to requested psn",
+            "json": "{\"not_found\":[],\"drivers\":[\n  {\"PSN_ID\":\"driver_test\",\"Nickname\":\"  \",\"DR\":null,\"SR\":null,\"country_code\":null}\n]}",
+            "psnId": " driver_test ",
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "driver_test",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expectedError": null
+        },
+        {
+            "name": "missing driver is an error",
+            "json": "{\"status\":\"complete\",\"count\":0,\"not_found\":[\"driver_test\"],\"drivers\":[]}",
+            "psnId": "driver_test",
+            "expected": null,
+            "expectedError": "No GT GridStats profile found for that PSN ID."
+        }
+    ],
+    "html": [
+        {
+            "name": "strips child tags, decodes entities and reads flag",
+            "html": "<h1 class=\"name\"><span>Driver</span> &amp; &#39;One&#x27;</h1>\n<p>driver_test</p>\n<img src=\"https://flagcdn.com/w20/jp.png\" alt=\"JP\">",
+            "psnId": "  driver_test  ",
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver & 'One'",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expectedError": null
+        },
+        {
+            "name": "missing flag leaves country null",
+            "html": "<h1>Driver One</h1>",
+            "psnId": "driver_test",
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expectedError": null
+        },
+        {
+            "name": "missing h1 is an error",
+            "html": "<html><body>No profile</body></html>",
+            "psnId": "driver_test",
+            "expected": null,
+            "expectedError": "GT GridStats profile page did not include a name."
+        },
+        {
+            "name": "empty h1 is an error",
+            "html": "<h1> <span> </span> </h1>",
+            "psnId": "driver_test",
+            "expected": null,
+            "expectedError": "GT GridStats profile page did not include a name."
+        }
+    ]
+}

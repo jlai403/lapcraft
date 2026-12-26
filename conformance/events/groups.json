@@ -1,0 +1,823 @@
+{
+    "cases": [
+        {
+            "name": "current and past order with untagged after current",
+            "laps": [
+                {
+                    "lapId": "past-b",
+                    "event": {
+                        "id": "tt-past-earlier-end",
+                        "kind": "time-trial",
+                        "label": "Time Trial · Interlagos",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794391200000,
+                        "endMs": 1794470400000
+                    },
+                    "lapTimeMs": 86000,
+                    "capturedAtMs": 1794398400000
+                },
+                {
+                    "lapId": "untagged-old",
+                    "event": null,
+                    "lapTimeMs": 94000,
+                    "capturedAtMs": 1793527200000
+                },
+                {
+                    "lapId": "current-early",
+                    "event": {
+                        "id": "daily-current-early",
+                        "kind": "daily",
+                        "label": "Daily Race A · W47",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794812400000,
+                        "endMs": 1795417199000
+                    },
+                    "lapTimeMs": 91000,
+                    "capturedAtMs": 1794816000000
+                },
+                {
+                    "lapId": "past-a",
+                    "event": {
+                        "id": "tt-past-later-end",
+                        "kind": "time-trial",
+                        "label": "Time Trial · Monza",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794304800000,
+                        "endMs": 1794484800000
+                    },
+                    "lapTimeMs": 87000,
+                    "capturedAtMs": 1794394800000
+                },
+                {
+                    "lapId": "current-late-slow",
+                    "event": {
+                        "id": "tt-current-late",
+                        "kind": "time-trial",
+                        "label": "Time Trial · Suzuka",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794852000000,
+                        "endMs": 1794985199000
+                    },
+                    "lapTimeMs": 92000,
+                    "capturedAtMs": 1794902400000
+                },
+                {
+                    "lapId": "current-late-fast",
+                    "event": {
+                        "id": "tt-current-late",
+                        "kind": "time-trial",
+                        "label": "Time Trial · Suzuka",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794852000000,
+                        "endMs": 1794985199000
+                    },
+                    "lapTimeMs": 89500,
+                    "capturedAtMs": 1794906000000
+                },
+                {
+                    "lapId": "untagged-new",
+                    "event": null,
+                    "lapTimeMs": 93000,
+                    "capturedAtMs": 1794826800000
+                }
+            ],
+            "cache": [],
+            "nowMs": 1794916800000,
+            "groups": [
+                {
+                    "key": "tt-current-late",
+                    "tag": {
+                        "id": "tt-current-late",
+                        "kind": "time-trial",
+                        "label": "Time Trial · Suzuka",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794852000000,
+                        "endMs": 1794985199000
+                    },
+                    "status": "Current",
+                    "laps": [
+                        {
+                            "lapId": "current-late-slow",
+                            "event": {
+                                "id": "tt-current-late",
+                                "kind": "time-trial",
+                                "label": "Time Trial · Suzuka",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": 1794852000000,
+                                "endMs": 1794985199000
+                            },
+                            "lapTimeMs": 92000,
+                            "capturedAtMs": 1794902400000
+                        },
+                        {
+                            "lapId": "current-late-fast",
+                            "event": {
+                                "id": "tt-current-late",
+                                "kind": "time-trial",
+                                "label": "Time Trial · Suzuka",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": 1794852000000,
+                                "endMs": 1794985199000
+                            },
+                            "lapTimeMs": 89500,
+                            "capturedAtMs": 1794906000000
+                        }
+                    ],
+                    "bestLapMs": 89500
+                },
+                {
+                    "key": "daily-current-early",
+                    "tag": {
+                        "id": "daily-current-early",
+                        "kind": "daily",
+                        "label": "Daily Race A · W47",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794812400000,
+                        "endMs": 1795417199000
+                    },
+                    "status": "Current",
+                    "laps": [
+                        {
+                            "lapId": "current-early",
+                            "event": {
+                                "id": "daily-current-early",
+                                "kind": "daily",
+                                "label": "Daily Race A · W47",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": 1794812400000,
+                                "endMs": 1795417199000
+                            },
+                            "lapTimeMs": 91000,
+                            "capturedAtMs": 1794816000000
+                        }
+                    ],
+                    "bestLapMs": 91000
+                },
+                {
+                    "key": "untagged",
+                    "tag": null,
+                    "status": "Unknown",
+                    "laps": [
+                        {
+                            "lapId": "untagged-old",
+                            "event": null,
+                            "lapTimeMs": 94000,
+                            "capturedAtMs": 1793527200000
+                        },
+                        {
+                            "lapId": "untagged-new",
+                            "event": null,
+                            "lapTimeMs": 93000,
+                            "capturedAtMs": 1794826800000
+                        }
+                    ],
+                    "bestLapMs": 93000
+                },
+                {
+                    "key": "tt-past-later-end",
+                    "tag": {
+                        "id": "tt-past-later-end",
+                        "kind": "time-trial",
+                        "label": "Time Trial · Monza",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794304800000,
+                        "endMs": 1794484800000
+                    },
+                    "status": "Lapsed",
+                    "laps": [
+                        {
+                            "lapId": "past-a",
+                            "event": {
+                                "id": "tt-past-later-end",
+                                "kind": "time-trial",
+                                "label": "Time Trial · Monza",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": 1794304800000,
+                                "endMs": 1794484800000
+                            },
+                            "lapTimeMs": 87000,
+                            "capturedAtMs": 1794394800000
+                        }
+                    ],
+                    "bestLapMs": 87000
+                },
+                {
+                    "key": "tt-past-earlier-end",
+                    "tag": {
+                        "id": "tt-past-earlier-end",
+                        "kind": "time-trial",
+                        "label": "Time Trial · Interlagos",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794391200000,
+                        "endMs": 1794470400000
+                    },
+                    "status": "Lapsed",
+                    "laps": [
+                        {
+                            "lapId": "past-b",
+                            "event": {
+                                "id": "tt-past-earlier-end",
+                                "kind": "time-trial",
+                                "label": "Time Trial · Interlagos",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": 1794391200000,
+                                "endMs": 1794470400000
+                            },
+                            "lapTimeMs": 86000,
+                            "capturedAtMs": 1794398400000
+                        }
+                    ],
+                    "bestLapMs": 86000
+                }
+            ]
+        },
+        {
+            "name": "legacy daily window normalizes to sport mode reset",
+            "laps": [
+                {
+                    "lapId": "legacy-daily",
+                    "event": {
+                        "id": "daily-Daily Race C-2026-11-16 00:00:00",
+                        "kind": "daily",
+                        "label": "Daily Race C · W47",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794787200000,
+                        "endMs": 1795391999000
+                    },
+                    "lapTimeMs": 90000,
+                    "capturedAtMs": 1794868273000
+                }
+            ],
+            "cache": [],
+            "nowMs": 1795410000000,
+            "groups": [
+                {
+                    "key": "daily-Daily Race C-2026-11-16 00:00:00",
+                    "tag": {
+                        "id": "daily-Daily Race C-2026-11-16 00:00:00",
+                        "kind": "daily",
+                        "label": "Daily Race C · W47",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794812400000,
+                        "endMs": 1795417199000
+                    },
+                    "status": "Current",
+                    "laps": [
+                        {
+                            "lapId": "legacy-daily",
+                            "event": {
+                                "id": "daily-Daily Race C-2026-11-16 00:00:00",
+                                "kind": "daily",
+                                "label": "Daily Race C · W47",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": 1794787200000,
+                                "endMs": 1795391999000
+                            },
+                            "lapTimeMs": 90000,
+                            "capturedAtMs": 1794868273000
+                        }
+                    ],
+                    "bestLapMs": 90000
+                }
+            ]
+        },
+        {
+            "name": "group window comes from any lap",
+            "laps": [
+                {
+                    "lapId": "daily-windowless-first",
+                    "event": {
+                        "id": "daily-group-window",
+                        "kind": "daily",
+                        "label": "Daily Race D",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "lapTimeMs": 90000,
+                    "capturedAtMs": 1794823200000
+                },
+                {
+                    "lapId": "daily-windowed-second",
+                    "event": {
+                        "id": "daily-group-window",
+                        "kind": "daily",
+                        "label": "Daily Race D",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": 1794812400000,
+                        "endMs": 1795417199000
+                    },
+                    "lapTimeMs": 91000,
+                    "capturedAtMs": 1794909600000
+                }
+            ],
+            "cache": [],
+            "nowMs": 1794916800000,
+            "groups": [
+                {
+                    "key": "daily-group-window",
+                    "tag": {
+                        "id": "daily-group-window",
+                        "kind": "daily",
+                        "label": "Daily Race D",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "status": "Current",
+                    "laps": [
+                        {
+                            "lapId": "daily-windowless-first",
+                            "event": {
+                                "id": "daily-group-window",
+                                "kind": "daily",
+                                "label": "Daily Race D",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": null,
+                                "endMs": null
+                            },
+                            "lapTimeMs": 90000,
+                            "capturedAtMs": 1794823200000
+                        },
+                        {
+                            "lapId": "daily-windowed-second",
+                            "event": {
+                                "id": "daily-group-window",
+                                "kind": "daily",
+                                "label": "Daily Race D",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": 1794812400000,
+                                "endMs": 1795417199000
+                            },
+                            "lapTimeMs": 91000,
+                            "capturedAtMs": 1794909600000
+                        }
+                    ],
+                    "bestLapMs": 90000
+                }
+            ]
+        },
+        {
+            "name": "manual tag older than current week lapses",
+            "laps": [
+                {
+                    "lapId": "manual-old",
+                    "event": {
+                        "id": "manual-1700000000000",
+                        "kind": "championship",
+                        "label": "World Series · R3",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "lapTimeMs": 90000,
+                    "capturedAtMs": 1794304800000
+                }
+            ],
+            "cache": [],
+            "nowMs": 1794916800000,
+            "groups": [
+                {
+                    "key": "manual-worldseriesr3",
+                    "tag": {
+                        "id": "manual-1700000000000",
+                        "kind": "championship",
+                        "label": "World Series · R3",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "status": "Lapsed",
+                    "laps": [
+                        {
+                            "lapId": "manual-old",
+                            "event": {
+                                "id": "manual-1700000000000",
+                                "kind": "championship",
+                                "label": "World Series · R3",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": false,
+                                "startMs": null,
+                                "endMs": null
+                            },
+                            "lapTimeMs": 90000,
+                            "capturedAtMs": 1794304800000
+                        }
+                    ],
+                    "bestLapMs": 90000
+                }
+            ]
+        },
+        {
+            "name": "manual tag in current week stays unknown",
+            "laps": [
+                {
+                    "lapId": "manual-new",
+                    "event": {
+                        "id": "manual-1700000000001",
+                        "kind": "championship",
+                        "label": "World Series · R4",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "lapTimeMs": 90000,
+                    "capturedAtMs": 1794823200000
+                }
+            ],
+            "cache": [],
+            "nowMs": 1794916800000,
+            "groups": [
+                {
+                    "key": "manual-worldseriesr4",
+                    "tag": {
+                        "id": "manual-1700000000001",
+                        "kind": "championship",
+                        "label": "World Series · R4",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "status": "Unknown",
+                    "laps": [
+                        {
+                            "lapId": "manual-new",
+                            "event": {
+                                "id": "manual-1700000000001",
+                                "kind": "championship",
+                                "label": "World Series · R4",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": false,
+                                "startMs": null,
+                                "endMs": null
+                            },
+                            "lapTimeMs": 90000,
+                            "capturedAtMs": 1794823200000
+                        }
+                    ],
+                    "bestLapMs": 90000
+                }
+            ]
+        },
+        {
+            "name": "manual tag with current window stays current",
+            "laps": [
+                {
+                    "lapId": "manual-window",
+                    "event": {
+                        "id": "manual-1700000000002",
+                        "kind": "championship",
+                        "label": "Special Event",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": 1794787200000,
+                        "endMs": 1795478399000
+                    },
+                    "lapTimeMs": 90000,
+                    "capturedAtMs": 1794823200000
+                }
+            ],
+            "cache": [],
+            "nowMs": 1794916800000,
+            "groups": [
+                {
+                    "key": "manual-specialevent",
+                    "tag": {
+                        "id": "manual-1700000000002",
+                        "kind": "championship",
+                        "label": "Special Event",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": 1794787200000,
+                        "endMs": 1795478399000
+                    },
+                    "status": "Current",
+                    "laps": [
+                        {
+                            "lapId": "manual-window",
+                            "event": {
+                                "id": "manual-1700000000002",
+                                "kind": "championship",
+                                "label": "Special Event",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": false,
+                                "startMs": 1794787200000,
+                                "endMs": 1795478399000
+                            },
+                            "lapTimeMs": 90000,
+                            "capturedAtMs": 1794823200000
+                        }
+                    ],
+                    "bestLapMs": 90000
+                }
+            ]
+        },
+        {
+            "name": "auto tags follow cache ids without a window",
+            "laps": [
+                {
+                    "lapId": "auto-cached-lap",
+                    "event": {
+                        "id": "auto-cached",
+                        "kind": "championship",
+                        "label": "World Series · R1",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "lapTimeMs": 90000,
+                    "capturedAtMs": 1794823200000
+                },
+                {
+                    "lapId": "auto-missing-lap",
+                    "event": {
+                        "id": "auto-missing",
+                        "kind": "championship",
+                        "label": "World Series · R2",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "lapTimeMs": 95000,
+                    "capturedAtMs": 1794823200000
+                }
+            ],
+            "cache": [
+                {
+                    "id": "auto-cached",
+                    "kind": "championship",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "nowMs": 1794916800000,
+            "groups": [
+                {
+                    "key": "auto-cached",
+                    "tag": {
+                        "id": "auto-cached",
+                        "kind": "championship",
+                        "label": "World Series · R1",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "status": "Current",
+                    "laps": [
+                        {
+                            "lapId": "auto-cached-lap",
+                            "event": {
+                                "id": "auto-cached",
+                                "kind": "championship",
+                                "label": "World Series · R1",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": null,
+                                "endMs": null
+                            },
+                            "lapTimeMs": 90000,
+                            "capturedAtMs": 1794823200000
+                        }
+                    ],
+                    "bestLapMs": 90000
+                },
+                {
+                    "key": "auto-missing",
+                    "tag": {
+                        "id": "auto-missing",
+                        "kind": "championship",
+                        "label": "World Series · R2",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": true,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "status": "Lapsed",
+                    "laps": [
+                        {
+                            "lapId": "auto-missing-lap",
+                            "event": {
+                                "id": "auto-missing",
+                                "kind": "championship",
+                                "label": "World Series · R2",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": true,
+                                "startMs": null,
+                                "endMs": null
+                            },
+                            "lapTimeMs": 95000,
+                            "capturedAtMs": 1794823200000
+                        }
+                    ],
+                    "bestLapMs": 95000
+                }
+            ]
+        },
+        {
+            "name": "manual tags with same normalized label share a group",
+            "laps": [
+                {
+                    "lapId": "manual-shared-a",
+                    "event": {
+                        "id": "manual-1700000000003",
+                        "kind": "championship",
+                        "label": "World Series · R3",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "lapTimeMs": 90000,
+                    "capturedAtMs": 1794823200000
+                },
+                {
+                    "lapId": "manual-shared-b",
+                    "event": {
+                        "id": "manual-1700000000004",
+                        "kind": "championship",
+                        "label": "World Series: R3!",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "lapTimeMs": 92000,
+                    "capturedAtMs": 1794826800000
+                }
+            ],
+            "cache": [],
+            "nowMs": 1794916800000,
+            "groups": [
+                {
+                    "key": "manual-worldseriesr3",
+                    "tag": {
+                        "id": "manual-1700000000003",
+                        "kind": "championship",
+                        "label": "World Series · R3",
+                        "series": null,
+                        "round": null,
+                        "carClass": null,
+                        "auto": false,
+                        "startMs": null,
+                        "endMs": null
+                    },
+                    "status": "Unknown",
+                    "laps": [
+                        {
+                            "lapId": "manual-shared-a",
+                            "event": {
+                                "id": "manual-1700000000003",
+                                "kind": "championship",
+                                "label": "World Series · R3",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": false,
+                                "startMs": null,
+                                "endMs": null
+                            },
+                            "lapTimeMs": 90000,
+                            "capturedAtMs": 1794823200000
+                        },
+                        {
+                            "lapId": "manual-shared-b",
+                            "event": {
+                                "id": "manual-1700000000004",
+                                "kind": "championship",
+                                "label": "World Series: R3!",
+                                "series": null,
+                                "round": null,
+                                "carClass": null,
+                                "auto": false,
+                                "startMs": null,
+                                "endMs": null
+                            },
+                            "lapTimeMs": 92000,
+                            "capturedAtMs": 1794826800000
+                        }
+                    ],
+                    "bestLapMs": 90000
+                }
+            ]
+        }
+    ]
+}
