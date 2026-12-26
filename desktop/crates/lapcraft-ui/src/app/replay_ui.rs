@@ -839,45 +839,6 @@ impl AppState {
         self.save_replay_clip(cx);
     }
 
-    pub(super) fn handle_dropped_paths(
-        &mut self,
-        paths: &ExternalPaths,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(path) = paths
-            .paths()
-            .iter()
-            .find(|path| {
-                path.extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        matches!(
-                            extension.to_ascii_lowercase().as_str(),
-                            "mp4" | "mov" | "m4v" | "mkv"
-                        )
-                    })
-            })
-            .cloned()
-        else {
-            self.set_notice(
-                "Drop an MP4 or MOV replay clip to import it",
-                NoticeKind::Info,
-            );
-            cx.notify();
-            return;
-        };
-        let Some(lap_id) = self.replay_target_lap(cx) else {
-            self.set_notice(
-                "Select a lap before dropping a replay clip",
-                NoticeKind::Error,
-            );
-            cx.notify();
-            return;
-        };
-        self.start_replay_import_with_screen(&lap_id, path, cx);
-    }
-
     pub(super) fn render_replay_defaults(&self, cx: &mut Context<Self>) -> Div {
         let settings = &self.settings;
         let estimate = estimate_replay_bytes(&settings.replay_profile(), 90_000);
@@ -1066,9 +1027,78 @@ impl AppState {
     pub(super) fn render_player_replay_actions(
         &self,
         player: &PlayerState,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let lap_id = player.lap_id.clone();
+        if player.record.origin == LapOrigin::Fetched {
+            let mut row = div().flex().items_center().gap(px(8.)).pt(px(2.));
+            let job = self.fetched_replay_job(&lap_id);
+            let running = job.is_some_and(|job| job.running);
+            if running {
+                row = row
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::AMBER))
+                            .child(self.fetch_replay_lock_text(&lap_id)),
+                    )
+                    .child(
+                        action_button("cancel-fetched-download", "Cancel", "", false).on_click(
+                            cx.listener(|this, _, _window, cx| this.cancel_download_replay(cx)),
+                        ),
+                    );
+            } else if !player.has_replay {
+                let download_id = lap_id.clone();
+                let retry = job.is_some_and(|job| job.error.is_some() || job.cancelled);
+                row = row.child(
+                    action_button(
+                        "download-fetched-replay",
+                        if retry {
+                            "Retry download"
+                        } else {
+                            "Download replay"
+                        },
+                        "",
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.start_download_replay(&download_id, cx)
+                    })),
+                );
+            }
+            let remove_id = lap_id.clone();
+            row = row.child(
+                action_button("remove-fetched-lap", "Remove from this device", "", false).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.request_remove_fetched_lap(&remove_id, window, cx)
+                    }),
+                ),
+            );
+            let compare_candidates = self
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == lap_id)
+                .map(|primary| {
+                    self.library
+                        .iter()
+                        .filter(|summary| {
+                            summary.lap_id != lap_id && summary.can_compare_with(primary)
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            if compare_candidates > 0 {
+                row = row.child(
+                    action_button("compare-player", "Compare with", "", false).on_click(
+                        cx.listener(|this, _, _window, cx| this.start_compare_from_player(cx)),
+                    ),
+                );
+            }
+            let _ = window;
+            return row;
+        }
         let pending = self
             .store
             .lap_dir(&lap_id)
@@ -1103,6 +1133,19 @@ impl AppState {
                 move |this, _, window, cx| this.pick_replay_source_for_lap(&pick_id, window, cx),
             )),
         );
+        if self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .is_some_and(|summary| summary.published.is_none())
+        {
+            let publish_id = lap_id.clone();
+            row = row.child(
+                action_button("publish-player", "Publish", "", false).on_click(cx.listener(
+                    move |this, _, window, cx| this.request_publish_lap(&publish_id, window, cx),
+                )),
+            );
+        }
         let compare_candidates = self
             .library
             .iter()

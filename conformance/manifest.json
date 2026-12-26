@@ -66,6 +66,42 @@
       "area": "compare",
       "path": "compare/alignment.json",
       "sha256": "007d563aef55bc9a8f4995898c115d0883ca307fd300ba649d0a5657a80e0738"
+    },
+    {
+      "id": "events/tags",
+      "area": "events",
+      "path": "events/tags.json",
+      "sha256": "e1d82e0ed73d5183b41e40334becf6a058686a0ff5cda9892b5cf84c6eab64fe"
+    },
+    {
+      "id": "events/matching",
+      "area": "events",
+      "path": "events/matching.json",
+      "sha256": "37bd75dd67978c9c0a7375e6a0d1d566072ad5a232b4c0af9732481eede8dddc"
+    },
+    {
+      "id": "events/groups",
+      "area": "events",
+      "path": "events/groups.json",
+      "sha256": "b5f88c2a6782d287a09991f126f50d7fb679da5875b250200afa901e4ad12d9a"
+    },
+    {
+      "id": "events/feeds",
+      "area": "events",
+      "path": "events/feeds.json",
+      "sha256": "2fb105e87bbdc9c60c9116a81ff744744049e5d2d89abff61985f7dc8cc4e905"
+    },
+    {
+      "id": "profiles/rules",
+      "area": "profiles",
+      "path": "profiles/rules.json",
+      "sha256": "4a774bf16e7e1518841850a1e9e7688ee79febd16a496663488b7d4a331610c8"
+    },
+    {
+      "id": "profiles/parsing",
+      "area": "profiles",
+      "path": "profiles/parsing.json",
+      "sha256": "846e16463eb697dc4e0307c5955a93709dd890bc4860216883091e7053f4cdb5"
     }
   ]
 }

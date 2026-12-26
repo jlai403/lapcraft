@@ -1,0 +1,1598 @@
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use gpui::{
+    App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
+use lapcraft_app::analytics::{AnalyticsSender, PostHogSender, install_crash_reporter};
+use lapcraft_app::secrets::SecretStore;
+use lapcraft_app::{
+    CaptureConfig, CaptureRuntime, Catalog, HttpTransport, PS5_ADDRESS_NOTICE, TelemetryUiState,
+    UreqTransport, capture_config_from_settings, ps5_configured,
+};
+use lapcraft_platform::{
+    ActivationPolicy, ConnectionMenuState, InstanceBridge, InstanceCommand, MenuAction, MenuState,
+    SingleInstance, StatusItem, SystemActivationPolicy, system_status_item,
+};
+use lapcraft_storage::{AppPaths, DriverProfileStore, Settings};
+
+use crate::app::{AppState, NoticeKind, QuitWarningKind};
+
+pub(crate) const INSTANCE_ID: &str = "io.github.jlai403.lapcraft.preview";
+pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+#[derive(Clone)]
+pub(crate) struct ActivationConfig {
+    pub(crate) policy: Arc<dyn ActivationPolicy>,
+    pub(crate) hide_from_dock_supported: bool,
+}
+
+impl ActivationConfig {
+    pub(crate) fn system() -> Self {
+        Self {
+            policy: Arc::new(SystemActivationPolicy::new()),
+            hide_from_dock_supported: cfg!(target_os = "macos"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn noop() -> Self {
+        Self {
+            policy: Arc::new(SystemActivationPolicy::noop()),
+            hide_from_dock_supported: cfg!(target_os = "macos"),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) use lapcraft_platform::UnavailableStatusItem as NoopStatusItem;
+
+type PendingNotice = (String, NoticeKind);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShellCommand {
+    OpenWindow,
+    FocusWindow,
+    OpenFiles(Vec<PathBuf>),
+    OpenUrl(String),
+    QuitRequested,
+    CloseRequested,
+    Connect,
+    Disconnect,
+    CaptureLap,
+    CancelCapture,
+}
+
+pub(crate) struct AppServices {
+    pub(crate) paths: AppPaths,
+    pub(crate) catalog: Arc<Catalog>,
+    pub(crate) runtime: Arc<CaptureRuntime>,
+    pub(crate) secrets: Arc<dyn SecretStore>,
+    pub(crate) activation: ActivationConfig,
+    pub(crate) status: Arc<dyn StatusItem>,
+    pub(crate) analytics: Option<Arc<dyn AnalyticsSender>>,
+    pub(crate) commands: Sender<ShellCommand>,
+    pub(crate) command_rx: Mutex<Receiver<ShellCommand>>,
+}
+
+impl AppServices {
+    pub(crate) fn new(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        runtime: Arc<CaptureRuntime>,
+        activation: ActivationConfig,
+        status: Arc<dyn StatusItem>,
+    ) -> Self {
+        let (commands, command_rx) = mpsc::channel();
+        Self {
+            paths,
+            catalog: Arc::new(Catalog::new()),
+            runtime,
+            secrets,
+            activation,
+            status,
+            analytics: None,
+            commands,
+            command_rx: Mutex::new(command_rx),
+        }
+    }
+
+    pub(crate) fn system(paths: AppPaths, secrets: Arc<dyn SecretStore>) -> Self {
+        let transport: Arc<dyn HttpTransport> = Arc::new(UreqTransport::new());
+        let analytics: Arc<dyn AnalyticsSender> =
+            Arc::new(PostHogSender::from_build_env(transport, "preview"));
+        install_crash_reporter(analytics.clone());
+        let mut services = Self::new(
+            paths,
+            secrets,
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::system(),
+            system_status_item(),
+        );
+        services.analytics = Some(analytics);
+        services
+    }
+
+    pub(crate) fn try_recv_command(&self) -> Option<ShellCommand> {
+        self.command_rx
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .try_recv()
+            .ok()
+    }
+}
+
+pub(crate) trait InstanceSource {
+    fn try_recv(&self) -> Option<InstanceCommand>;
+}
+
+impl InstanceSource for InstanceBridge {
+    fn try_recv(&self) -> Option<InstanceCommand> {
+        InstanceBridge::try_recv(self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShellOs {
+    MacOs,
+    Linux,
+}
+
+impl ShellOs {
+    pub(crate) fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseDecision {
+    Allow,
+    Warn,
+}
+
+pub(crate) fn close_decision(
+    os: ShellOs,
+    last_window: bool,
+    capture_connected: bool,
+) -> CloseDecision {
+    match (os, last_window, capture_connected) {
+        (ShellOs::Linux, true, true) => CloseDecision::Warn,
+        _ => CloseDecision::Allow,
+    }
+}
+
+pub(crate) fn capture_active(runtime: &CaptureRuntime) -> bool {
+    let snapshot = runtime.snapshot();
+    let pending_capture =
+        runtime.is_running() && snapshot.capture_state == lapcraft_domain::CaptureState::Capturing;
+    snapshot.connected || pending_capture
+}
+
+pub(crate) fn instance_bridge_path(paths: &AppPaths) -> PathBuf {
+    paths.cache_dir.join("instance.sock")
+}
+
+pub(crate) fn launch_command(args: Vec<PathBuf>) -> InstanceCommand {
+    if args.is_empty() {
+        InstanceCommand::Focus
+    } else {
+        InstanceCommand::OpenFiles(args)
+    }
+}
+
+pub(crate) fn register_app_quit(cx: &App, services: &Arc<AppServices>) {
+    let services = services.clone();
+    cx.on_app_quit(move |_| {
+        let runtime = services.runtime.clone();
+        async move {
+            runtime.stop();
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn menu_state(
+    ps5_configured: bool,
+    running: bool,
+    snapshot: &TelemetryUiState,
+) -> MenuState {
+    let pending_capture =
+        running && snapshot.capture_state == lapcraft_domain::CaptureState::Capturing;
+    let connection = if pending_capture {
+        ConnectionMenuState::Capturing
+    } else if !running {
+        ConnectionMenuState::Disconnected
+    } else if snapshot.connected {
+        ConnectionMenuState::Connected
+    } else {
+        ConnectionMenuState::Connecting
+    };
+    MenuState {
+        ps5_configured,
+        connection,
+        capture_eligible: running && snapshot.connected && snapshot.lap_start_observed,
+        pending_capture,
+    }
+}
+
+pub(crate) fn menu_command(action: MenuAction, ps5_configured: bool) -> ShellCommand {
+    match action {
+        MenuAction::Connect if !ps5_configured => ShellCommand::OpenWindow,
+        MenuAction::Connect => ShellCommand::Connect,
+        MenuAction::Disconnect => ShellCommand::Disconnect,
+        MenuAction::CaptureLap => ShellCommand::CaptureLap,
+        MenuAction::CancelCapture => ShellCommand::CancelCapture,
+        MenuAction::OpenWindow => ShellCommand::OpenWindow,
+        MenuAction::Quit => ShellCommand::QuitRequested,
+    }
+}
+
+fn settings_path(paths: &AppPaths) -> PathBuf {
+    paths.config_dir.join("settings.json")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SettingsStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+fn settings_stamp(path: &Path) -> Option<SettingsStamp> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(SettingsStamp {
+            modified,
+            len: metadata.len(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(SettingsStamp {
+            modified,
+            len: metadata.len(),
+        })
+    }
+}
+
+struct SettingsCache {
+    path: PathBuf,
+    stamp: Option<SettingsStamp>,
+    settings: Settings,
+}
+
+impl SettingsCache {
+    fn load(path: PathBuf) -> Self {
+        let stamp = settings_stamp(&path);
+        let settings = Settings::load(&path);
+        Self {
+            path,
+            stamp,
+            settings,
+        }
+    }
+
+    fn refresh(&mut self) -> &Settings {
+        let stamp = settings_stamp(&self.path);
+        if stamp != self.stamp {
+            self.settings = Settings::load(&self.path);
+            self.stamp = stamp;
+        }
+        &self.settings
+    }
+}
+
+fn with_settings<T>(cache: &Mutex<SettingsCache>, update: impl FnOnce(&Settings) -> T) -> T {
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update(cache.refresh())
+}
+
+fn capture_config(services: &AppServices, settings: &Settings) -> Option<CaptureConfig> {
+    let owner = DriverProfileStore::new(&services.paths.config_dir)
+        .load()
+        .owner()
+        .map(|profile| profile.psn_id);
+    capture_config_from_settings(
+        settings,
+        &services.paths.data_dir,
+        services.catalog.clone(),
+        owner,
+    )
+}
+
+fn take_pending_notice(slot: &Mutex<Option<PendingNotice>>) -> Option<PendingNotice> {
+    slot.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
+
+fn store_pending_notice(slot: &Mutex<Option<PendingNotice>>, notice: PendingNotice) {
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(notice);
+}
+
+fn take_pending_files(slot: &Mutex<Vec<PathBuf>>) -> Vec<PathBuf> {
+    std::mem::take(&mut *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+}
+
+fn store_pending_files(slot: &Mutex<Vec<PathBuf>>, paths: Vec<PathBuf>) {
+    slot.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .extend(paths);
+}
+
+pub(crate) struct Shell {
+    services: Arc<AppServices>,
+    instance: Option<Box<dyn InstanceSource>>,
+    os: ShellOs,
+    _lock: Option<SingleInstance>,
+    last_status: Option<MenuState>,
+    pending_notice: Arc<Mutex<Option<PendingNotice>>>,
+    pending_warning: Arc<Mutex<Option<QuitWarningKind>>>,
+    pending_files: Arc<Mutex<Vec<PathBuf>>>,
+    pending_urls: Arc<Mutex<Vec<String>>>,
+    settings: Arc<Mutex<SettingsCache>>,
+}
+
+impl Shell {
+    pub(crate) fn new(
+        services: Arc<AppServices>,
+        instance: Option<Box<dyn InstanceSource>>,
+        os: ShellOs,
+        lock: Option<SingleInstance>,
+    ) -> Self {
+        let pending_notice = Arc::new(Mutex::new(None));
+        let handler_pending_notice = pending_notice.clone();
+        let settings = Arc::new(Mutex::new(SettingsCache::load(settings_path(
+            &services.paths,
+        ))));
+        let handler_settings = settings.clone();
+        let sender = services.commands.clone();
+        services.status.set_handler(Arc::new(move |action| {
+            let configured = with_settings(&handler_settings, ps5_configured);
+            if action == MenuAction::Connect && !configured {
+                store_pending_notice(
+                    &handler_pending_notice,
+                    (PS5_ADDRESS_NOTICE.to_owned(), NoticeKind::Error),
+                );
+            }
+            let _ = sender.send(menu_command(action, configured));
+        }));
+        Self {
+            services,
+            instance,
+            os,
+            _lock: lock,
+            last_status: None,
+            pending_notice,
+            pending_warning: Arc::new(Mutex::new(None)),
+            pending_files: Arc::new(Mutex::new(Vec::new())),
+            pending_urls: Arc::new(Mutex::new(Vec::new())),
+            settings,
+        }
+    }
+
+    pub(crate) fn open_window(&self, cx: &mut App) {
+        let services = self.services.clone();
+        let hook_services = self.services.clone();
+        let os = self.os;
+        let pending_notice = take_pending_notice(&self.pending_notice);
+        let pending_warning = self
+            .pending_warning
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        let pending_files = take_pending_files(&self.pending_files);
+        let pending_urls = std::mem::take(
+            &mut *self
+                .pending_urls
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        let task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("LapCraft Preview".into()),
+                    ..Default::default()
+                }),
+                app_id: Some(INSTANCE_ID.to_owned()),
+                ..Default::default()
+            },
+            move |window, cx| {
+                window.on_window_should_close(cx, move |_window, cx| {
+                    let last_window = cx.windows().len() <= 1;
+                    let capture_active = capture_active(&hook_services.runtime);
+                    match close_decision(os, last_window, capture_active) {
+                        CloseDecision::Allow => true,
+                        CloseDecision::Warn => {
+                            let _ = hook_services.commands.send(ShellCommand::CloseRequested);
+                            false
+                        }
+                    }
+                });
+                cx.new(|cx| AppState::new_with_services(services, window, cx))
+            },
+        );
+        cx.spawn(async move |cx| {
+            if let Ok(handle) = task.await {
+                let _ = handle.update(cx, |app, window, cx| {
+                    window.activate_window();
+                    let has_updates = pending_notice.is_some()
+                        || pending_warning.is_some()
+                        || !pending_files.is_empty()
+                        || !pending_urls.is_empty();
+                    if let Some((text, kind)) = pending_notice {
+                        app.set_notice(text, kind);
+                    }
+                    if !pending_files.is_empty() {
+                        app.open_paths(&pending_files, window, cx);
+                    }
+                    for url in pending_urls {
+                        app.handle_external_url(&url, window, cx);
+                    }
+                    if let Some(kind) = pending_warning {
+                        app.open_quit_warning(kind, window, cx);
+                    }
+                    if has_updates {
+                        cx.notify();
+                    }
+                });
+                cx.update(|cx| cx.activate(true));
+            }
+        })
+        .detach();
+        cx.activate(true);
+    }
+
+    pub(crate) fn focus_or_open(&self, cx: &mut App) {
+        if let Some(handle) = cx.windows().last().copied() {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            cx.activate(true);
+            return;
+        }
+        self.open_window(cx);
+    }
+
+    pub(crate) fn forward_instance_commands(&self) {
+        let Some(instance) = self.instance.as_ref() else {
+            return;
+        };
+        while let Some(command) = instance.try_recv() {
+            let command = match command {
+                InstanceCommand::OpenFiles(paths) => ShellCommand::OpenFiles(paths),
+                InstanceCommand::Focus => ShellCommand::FocusWindow,
+            };
+            let _ = self.services.commands.send(command);
+        }
+    }
+
+    pub(crate) fn poll(&mut self, cx: &mut App) {
+        self.forward_instance_commands();
+        while let Some(command) = self.services.try_recv_command() {
+            self.handle_command(command, cx);
+        }
+        self.update_status(cx);
+    }
+
+    fn handle_command(&mut self, command: ShellCommand, cx: &mut App) {
+        match command {
+            ShellCommand::OpenWindow | ShellCommand::FocusWindow => self.focus_or_open(cx),
+            ShellCommand::OpenFiles(paths) => self.open_files(paths, cx),
+            ShellCommand::OpenUrl(url) => self.open_url(url, cx),
+            ShellCommand::QuitRequested => self.request_quit(cx),
+            ShellCommand::CloseRequested => self.request_close(cx),
+            ShellCommand::Connect => self.connect(cx),
+            ShellCommand::Disconnect => self.disconnect(cx),
+            ShellCommand::CaptureLap => self.capture_lap(cx),
+            ShellCommand::CancelCapture => self.cancel_capture(cx),
+        }
+    }
+
+    fn open_files(&mut self, paths: Vec<PathBuf>, cx: &mut App) {
+        if paths.is_empty() {
+            self.focus_or_open(cx);
+            return;
+        }
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |app, window, cx| {
+                app.open_paths(&paths, window, cx);
+                window.activate_window();
+            });
+            cx.activate(true);
+            return;
+        }
+        store_pending_files(&self.pending_files, paths);
+        self.open_window(cx);
+    }
+
+    fn open_url(&mut self, url: String, cx: &mut App) {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |app, window, cx| {
+                app.handle_external_url(&url, window, cx);
+                window.activate_window();
+            });
+            cx.activate(true);
+            return;
+        }
+        self.pending_urls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(url);
+        self.open_window(cx);
+    }
+
+    fn request_quit(&mut self, cx: &mut App) {
+        if capture_active(&self.services.runtime) {
+            self.show_warning(QuitWarningKind::Quit, cx);
+            return;
+        }
+        self.services.runtime.stop();
+        cx.quit();
+    }
+
+    fn request_close(&mut self, cx: &mut App) {
+        if !capture_active(&self.services.runtime) {
+            self.close_last_window(cx);
+            return;
+        }
+        self.show_warning(QuitWarningKind::CloseWindow, cx);
+    }
+
+    fn show_warning(&self, kind: QuitWarningKind, cx: &mut App) {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |app, window, cx| {
+                app.open_quit_warning(kind, window, cx);
+                window.activate_window();
+            });
+            cx.activate(true);
+            return;
+        }
+        *self
+            .pending_warning
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(kind);
+        self.open_window(cx);
+    }
+
+    fn close_last_window(&self, cx: &mut App) {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    fn queue_notice(&self, text: impl Into<String>, kind: NoticeKind) {
+        store_pending_notice(&self.pending_notice, (text.into(), kind));
+    }
+
+    fn flush_pending_notice(&self, cx: &mut App) {
+        let Some((text, kind)) = take_pending_notice(&self.pending_notice) else {
+            return;
+        };
+        let mut shown = false;
+        for window in cx.windows() {
+            let Ok(entity) = window.read::<AppState, _, _>(&*cx, |entity, _| entity) else {
+                continue;
+            };
+            entity.update(cx, |app, cx| {
+                app.set_notice(text.clone(), kind);
+                cx.notify();
+            });
+            shown = true;
+        }
+        if !shown {
+            store_pending_notice(&self.pending_notice, (text, kind));
+        }
+    }
+
+    fn connect(&mut self, cx: &mut App) {
+        let prepared = with_settings(&self.settings, |settings| {
+            capture_config(&self.services, settings).map(|config| (settings.ps5_ip.clone(), config))
+        });
+        let Some((ps5_ip, config)) = prepared else {
+            self.queue_notice(PS5_ADDRESS_NOTICE, NoticeKind::Error);
+            self.open_window(cx);
+            return;
+        };
+        match self.services.runtime.start(config) {
+            Ok(()) => self.queue_notice(
+                format!("Listening for GT7 telemetry from {ps5_ip}"),
+                NoticeKind::Info,
+            ),
+            Err(error) => self.queue_notice(error, NoticeKind::Error),
+        }
+        self.flush_pending_notice(cx);
+    }
+
+    fn disconnect(&mut self, cx: &mut App) {
+        self.services.runtime.stop();
+        self.queue_notice("Disconnected from PS5", NoticeKind::Info);
+        self.flush_pending_notice(cx);
+    }
+
+    fn capture_lap(&mut self, cx: &mut App) {
+        if let Err(error) = self.services.runtime.request_capture() {
+            self.queue_notice(error, NoticeKind::Error);
+            self.flush_pending_notice(cx);
+        }
+    }
+
+    fn cancel_capture(&mut self, cx: &mut App) {
+        match self.services.runtime.cancel_capture() {
+            Ok(()) => self.queue_notice("Capture cancelled", NoticeKind::Info),
+            Err(error) => self.queue_notice(error, NoticeKind::Error),
+        }
+        self.flush_pending_notice(cx);
+    }
+
+    fn update_status(&mut self, cx: &mut App) {
+        self.services.runtime.refresh_state();
+        let running = self.services.runtime.is_running();
+        let snapshot = self.services.runtime.snapshot();
+        let configured = with_settings(&self.settings, ps5_configured);
+        let state = menu_state(configured, running, &snapshot);
+        if self.last_status.as_ref() != Some(&state) {
+            self.services.status.update(&state);
+            self.last_status = Some(state);
+        }
+        self.flush_pending_notice(cx);
+    }
+
+    pub(crate) fn spawn_command_loop(mut self, cx: &mut App) -> Task<()> {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |cx| {
+            loop {
+                executor.timer(POLL_INTERVAL).await;
+                cx.update(|cx| self.poll(cx));
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::bind_keys;
+    use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+    use lapcraft_app::secrets::MemorySecretStore;
+    use lapcraft_app::{CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState};
+    use lapcraft_formats::LapRecord;
+    use lapcraft_platform::StatusHandler;
+    use lapcraft_storage::LapStore;
+    use std::collections::VecDeque;
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_paths(name: &str) -> AppPaths {
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let root =
+            std::env::temp_dir().join(format!("lapcraft-shell-{name}-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data")).unwrap();
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::create_dir_all(root.join("cache")).unwrap();
+        AppPaths {
+            data_dir: root.join("data"),
+            config_dir: root.join("config"),
+            cache_dir: root.join("cache"),
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingStatus {
+        updates: AtomicUsize,
+        states: Mutex<Vec<MenuState>>,
+        handler: Mutex<Option<StatusHandler>>,
+    }
+
+    impl RecordingStatus {
+        fn updates(&self) -> usize {
+            self.updates.load(Ordering::SeqCst)
+        }
+
+        fn states(&self) -> Vec<MenuState> {
+            self.states.lock().unwrap().clone()
+        }
+
+        fn trigger(&self, action: MenuAction) {
+            let handler = self
+                .handler
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("status handler is installed");
+            handler(action);
+        }
+    }
+
+    impl StatusItem for RecordingStatus {
+        fn update(&self, state: &MenuState) {
+            self.states.lock().unwrap().push(*state);
+            self.updates.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn set_handler(&self, handler: StatusHandler) {
+            *self.handler.lock().unwrap() = Some(handler);
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeInstance {
+        queue: Arc<Mutex<VecDeque<InstanceCommand>>>,
+    }
+
+    impl FakeInstance {
+        fn push(&self, command: InstanceCommand) {
+            self.queue.lock().unwrap().push_back(command);
+        }
+    }
+
+    impl InstanceSource for FakeInstance {
+        fn try_recv(&self) -> Option<InstanceCommand> {
+            self.queue.lock().unwrap().pop_front()
+        }
+    }
+
+    fn start_detached_runtime(
+        paths: &AppPaths,
+    ) -> (Arc<CaptureRuntime>, mpsc::Sender<CaptureEvent>) {
+        let runtime = Arc::new(CaptureRuntime::new());
+        let (sender, receiver) = mpsc::channel();
+        let config = CaptureConfig::new(
+            "127.0.0.1".parse().unwrap(),
+            &paths.data_dir,
+            Arc::new(Catalog::new()),
+        );
+        runtime
+            .start_with(config, |_| Ok(CaptureHandle::detached(receiver)))
+            .unwrap();
+        (runtime, sender)
+    }
+
+    fn mark_runtime_connected(runtime: &CaptureRuntime, sender: &mpsc::Sender<CaptureEvent>) {
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.poll_events();
+        assert!(runtime.snapshot().connected);
+    }
+
+    fn quit_warning_for(app: &TestAppContext, handle: AnyWindowHandle) -> Option<QuitWarningKind> {
+        handle
+            .read::<AppState, _, _>(app, |state, app| state.read(app).quit_warning())
+            .unwrap()
+    }
+
+    fn open_shell_window(
+        services: Arc<AppServices>,
+        os: ShellOs,
+    ) -> (TestAppContext, Shell, AnyWindowHandle) {
+        let shell = Shell::new(services, None, os, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| shell.open_window(cx));
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        (app, shell, handle)
+    }
+
+    fn services_with(
+        paths: AppPaths,
+        runtime: Arc<CaptureRuntime>,
+        status: Arc<dyn StatusItem>,
+    ) -> Arc<AppServices> {
+        Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            runtime,
+            ActivationConfig::noop(),
+            status,
+        ))
+    }
+
+    #[test]
+    fn closing_window_keeps_capture_runtime_and_status_alive() {
+        let paths = temp_paths("close-lifetime");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let (_sender, receiver) = mpsc::channel();
+        let config = CaptureConfig::new(
+            "127.0.0.1".parse().unwrap(),
+            &paths.data_dir,
+            Arc::new(Catalog::new()),
+        );
+        runtime
+            .start_with(config, |_| Ok(CaptureHandle::detached(receiver)))
+            .unwrap();
+        let status = Arc::new(RecordingStatus::default());
+        let weak_status = Arc::downgrade(&status);
+        let services = services_with(paths, runtime.clone(), status);
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(|cx| shell.open_window(cx));
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        assert!(runtime.is_running());
+
+        let handle = app.update(|cx| cx.windows()[0]);
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        app.run_until_parked();
+
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+        assert!(runtime.is_running());
+        assert!(weak_status.upgrade().is_some());
+    }
+
+    #[test]
+    fn open_window_command_reuses_existing_window_and_focuses_it() {
+        let paths = temp_paths("open-window");
+        let store = LapStore::new(&paths.data_dir);
+        let mut record = LapRecord::new("2026-11-22T10:00:00Z", 90_000);
+        record.track_label = "Suzuka Circuit".to_owned();
+        store.save("lap-shell", &record).unwrap();
+        let runtime = Arc::new(CaptureRuntime::new());
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime.clone(), status);
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        app.update(|cx| {
+            shell.open_window(cx);
+            shell.spawn_command_loop(cx).detach();
+        });
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        let handle = app.update(|cx| cx.windows()[0]);
+        let (window_runtime, library_ids) = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                let state = state.read(app);
+                (state.capture_runtime(), state.library_ids())
+            })
+            .unwrap();
+        assert!(Arc::ptr_eq(&window_runtime, &runtime));
+        assert_eq!(library_ids, vec!["lap-shell".to_owned()]);
+        {
+            let mut visual = VisualTestContext::from_window(handle, &app);
+            visual.deactivate_window();
+        }
+        assert_eq!(app.update(|cx| cx.active_window()), None);
+
+        services.commands.send(ShellCommand::OpenWindow).unwrap();
+        app.executor().advance_clock(POLL_INTERVAL);
+        app.run_until_parked();
+
+        assert_eq!(app.update(|cx| cx.windows()), vec![handle]);
+        assert_eq!(app.update(|cx| cx.active_window()), Some(handle));
+
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+        services.commands.send(ShellCommand::OpenWindow).unwrap();
+        app.executor().advance_clock(POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[test]
+    fn focus_window_command_reuses_existing_window() {
+        let paths = temp_paths("focus-window");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let services = services_with(paths, runtime, Arc::new(RecordingStatus::default()));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(|cx| {
+            shell.spawn_command_loop(cx).detach();
+        });
+        services.commands.send(ShellCommand::FocusWindow).unwrap();
+        app.executor().advance_clock(POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        let handle = app.update(|cx| cx.windows()[0]);
+        {
+            let mut visual = VisualTestContext::from_window(handle, &app);
+            visual.deactivate_window();
+        }
+        assert_eq!(app.update(|cx| cx.active_window()), None);
+
+        services.commands.send(ShellCommand::FocusWindow).unwrap();
+        app.executor().advance_clock(POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows()), vec![handle]);
+        assert_eq!(app.update(|cx| cx.active_window()), Some(handle));
+    }
+
+    #[test]
+    fn menu_open_lapcraft_focuses_existing_window() {
+        let paths = temp_paths("menu-open-lapcraft");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime, status.clone());
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(|cx| {
+            shell.open_window(cx);
+            shell.spawn_command_loop(cx).detach();
+        });
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        {
+            let mut visual = VisualTestContext::from_window(handle, &app);
+            visual.deactivate_window();
+        }
+        status.trigger(MenuAction::OpenWindow);
+        app.executor().advance_clock(POLL_INTERVAL);
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows()), vec![handle]);
+        assert_eq!(app.update(|cx| cx.active_window()), Some(handle));
+    }
+
+    #[test]
+    fn second_instance_open_files_delivers_to_command_channel() {
+        let paths = temp_paths("instance-open-files");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let services = services_with(paths, runtime, Arc::new(RecordingStatus::default()));
+        let instance = FakeInstance::default();
+        let files = vec![PathBuf::from("/tmp/lapcraft-import.zip")];
+        instance.push(InstanceCommand::OpenFiles(files.clone()));
+        let shell = Shell::new(
+            services.clone(),
+            Some(Box::new(instance.clone())),
+            ShellOs::Linux,
+            None,
+        );
+        shell.forward_instance_commands();
+        assert_eq!(
+            services.try_recv_command(),
+            Some(ShellCommand::OpenFiles(files))
+        );
+
+        instance.push(InstanceCommand::Focus);
+        shell.forward_instance_commands();
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::FocusWindow));
+    }
+
+    #[test]
+    fn linux_close_policy_allows_quit_when_disconnected() {
+        let paths = temp_paths("close-disconnected");
+        let (runtime, _sender) = start_detached_runtime(&paths);
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(|cx| shell.open_window(cx));
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        let mut cx = VisualTestContext::from_window(handle, &app);
+        assert!(cx.simulate_close());
+        assert_eq!(
+            close_decision(ShellOs::Linux, true, false),
+            CloseDecision::Allow
+        );
+        assert_eq!(services.try_recv_command(), None);
+        assert!(runtime.is_running());
+    }
+
+    #[test]
+    fn linux_close_policy_routes_warning_when_connected() {
+        let paths = temp_paths("close-connected");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        mark_runtime_connected(&runtime, &sender);
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(|cx| shell.open_window(cx));
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        let mut cx = VisualTestContext::from_window(handle, &app);
+        assert!(!cx.simulate_close());
+        assert_eq!(
+            services.try_recv_command(),
+            Some(ShellCommand::CloseRequested)
+        );
+        assert_eq!(
+            close_decision(ShellOs::Linux, true, true),
+            CloseDecision::Warn
+        );
+        assert_eq!(
+            close_decision(ShellOs::Linux, false, true),
+            CloseDecision::Allow
+        );
+        assert_eq!(
+            close_decision(ShellOs::MacOs, true, true),
+            CloseDecision::Allow
+        );
+        assert!(runtime.is_running());
+    }
+
+    #[test]
+    fn quit_warning_cancel_and_confirm_with_pending_capture() {
+        let paths = temp_paths("quit-warning-pending");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-quit-cancel".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::MacOs);
+
+        services.commands.send(ShellCommand::QuitRequested).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), Some(QuitWarningKind::Quit));
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Capturing
+        );
+
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            cx.simulate_keystrokes("escape");
+        }
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Capturing
+        );
+        let events = runtime.poll_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                if lap_id == "lap-quit-cancel" && *lap_time_ms == 90_000
+        )));
+
+        services.commands.send(ShellCommand::QuitRequested).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), Some(QuitWarningKind::Quit));
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            cx.simulate_keystrokes("enter");
+        }
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(!runtime.is_running());
+        assert!(!runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Idle
+        );
+    }
+
+    #[test]
+    fn quit_request_disconnected_skips_warning() {
+        let paths = temp_paths("quit-disconnected");
+        let (runtime, _sender) = start_detached_runtime(&paths);
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::MacOs);
+        services.commands.send(ShellCommand::QuitRequested).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(!runtime.is_running());
+    }
+
+    #[test]
+    fn quit_request_pending_capture_warns_without_connection() {
+        let paths = temp_paths("quit-pending-only");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: false,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        assert!(capture_active(&runtime));
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::MacOs);
+        services.commands.send(ShellCommand::QuitRequested).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), Some(QuitWarningKind::Quit));
+        assert!(runtime.is_running());
+    }
+
+    #[test]
+    fn close_warning_cancel_preserves_capture_and_confirm_closes() {
+        let paths = temp_paths("close-warning-linux");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-close-cancel".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::Linux);
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(!cx.simulate_close());
+        }
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(
+            quit_warning_for(&app, handle),
+            Some(QuitWarningKind::CloseWindow)
+        );
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            cx.simulate_keystrokes("escape");
+        }
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Capturing
+        );
+        let events = runtime.poll_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                if lap_id == "lap-close-cancel" && *lap_time_ms == 90_000
+        )));
+
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(!cx.simulate_close());
+        }
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(
+            quit_warning_for(&app, handle),
+            Some(QuitWarningKind::CloseWindow)
+        );
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            cx.simulate_keystrokes("enter");
+        }
+        assert!(!runtime.is_running());
+        assert!(!runtime.snapshot().connected);
+        assert_eq!(
+            runtime.snapshot().capture_state,
+            lapcraft_domain::CaptureState::Idle
+        );
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+    }
+
+    #[test]
+    fn close_warning_pending_capture_warns_on_linux() {
+        let paths = temp_paths("close-pending-linux");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: false,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.refresh_state();
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::Linux);
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(!cx.simulate_close());
+        }
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(
+            quit_warning_for(&app, handle),
+            Some(QuitWarningKind::CloseWindow)
+        );
+        assert!(runtime.is_running());
+    }
+
+    #[test]
+    fn linux_close_disconnected_skips_warning() {
+        let paths = temp_paths("close-disconnected-warning");
+        let (runtime, _sender) = start_detached_runtime(&paths);
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let (app, mut shell, handle) = open_shell_window(services.clone(), ShellOs::Linux);
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(cx.simulate_close());
+        }
+        assert_eq!(services.try_recv_command(), None);
+        assert_eq!(quit_warning_for(&app, handle), None);
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(runtime.is_running());
+    }
+
+    #[test]
+    fn macos_close_never_warns_or_quits_during_capture() {
+        let paths = temp_paths("close-macos-connected");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        mark_runtime_connected(&runtime, &sender);
+        let status = Arc::new(RecordingStatus::default());
+        let weak_status = Arc::downgrade(&status);
+        let services = services_with(paths, runtime.clone(), status);
+        let (app, shell, handle) = open_shell_window(services.clone(), ShellOs::MacOs);
+        let _shell = shell;
+        {
+            let mut cx = VisualTestContext::from_window(handle, &app);
+            assert!(cx.simulate_close());
+        }
+        assert_eq!(services.try_recv_command(), None);
+        assert_eq!(quit_warning_for(&app, handle), None);
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        app.update(|cx| {
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        app.run_until_parked();
+        assert_eq!(app.update(|cx| cx.windows().len()), 0);
+        assert!(runtime.is_running());
+        assert!(runtime.snapshot().connected);
+        assert!(weak_status.upgrade().is_some());
+    }
+
+    #[test]
+    fn status_item_receives_runtime_state_updates_and_routes_open_window() {
+        let paths = temp_paths("status-update");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime, status.clone());
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 1);
+        status.trigger(MenuAction::OpenWindow);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::OpenWindow));
+        status.trigger(MenuAction::Quit);
+        assert_eq!(
+            services.try_recv_command(),
+            Some(ShellCommand::QuitRequested)
+        );
+    }
+
+    #[test]
+    fn menu_state_maps_connection_states_and_capture_flags() {
+        let disconnected = menu_state(true, false, &TelemetryUiState::default());
+        assert_eq!(disconnected.connection, ConnectionMenuState::Disconnected);
+        assert!(disconnected.ps5_configured);
+        assert!(!disconnected.capture_eligible);
+        assert!(!disconnected.pending_capture);
+
+        let connecting = menu_state(false, true, &TelemetryUiState::default());
+        assert_eq!(connecting.connection, ConnectionMenuState::Connecting);
+        assert!(!connecting.ps5_configured);
+
+        let connected = menu_state(
+            true,
+            true,
+            &TelemetryUiState {
+                connected: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(connected.connection, ConnectionMenuState::Connected);
+        assert!(!connected.capture_eligible);
+
+        let eligible = menu_state(
+            true,
+            true,
+            &TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(eligible.connection, ConnectionMenuState::Connected);
+        assert!(eligible.capture_eligible);
+        assert!(!eligible.pending_capture);
+
+        let capturing = menu_state(
+            true,
+            true,
+            &TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            },
+        );
+        assert_eq!(capturing.connection, ConnectionMenuState::Capturing);
+        assert!(capturing.pending_capture);
+    }
+
+    #[test]
+    fn menu_actions_map_to_commands_with_missing_address_fallback() {
+        assert_eq!(
+            menu_command(MenuAction::Connect, true),
+            ShellCommand::Connect
+        );
+        assert_eq!(
+            menu_command(MenuAction::Connect, false),
+            ShellCommand::OpenWindow
+        );
+        assert_eq!(
+            menu_command(MenuAction::Disconnect, true),
+            ShellCommand::Disconnect
+        );
+        assert_eq!(
+            menu_command(MenuAction::CaptureLap, true),
+            ShellCommand::CaptureLap
+        );
+        assert_eq!(
+            menu_command(MenuAction::CancelCapture, true),
+            ShellCommand::CancelCapture
+        );
+        assert_eq!(
+            menu_command(MenuAction::OpenWindow, true),
+            ShellCommand::OpenWindow
+        );
+        assert_eq!(
+            menu_command(MenuAction::Quit, true),
+            ShellCommand::QuitRequested
+        );
+    }
+
+    #[test]
+    fn fake_status_records_state_changes_and_enqueues_menu_commands() {
+        let paths = temp_paths("status-menu");
+        Settings {
+            ps5_ip: "192.168.1.50".to_owned(),
+            ..Default::default()
+        }
+        .save(&settings_path(&paths))
+        .unwrap();
+        let (runtime, sender) = start_detached_runtime(&paths);
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.poll_events();
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths.clone(), runtime.clone(), status.clone());
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 1);
+        let states = status.states();
+        assert_eq!(states[0].connection, ConnectionMenuState::Connected);
+        assert!(states[0].ps5_configured);
+        assert!(states[0].capture_eligible);
+        status.trigger(MenuAction::Connect);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::Connect));
+        status.trigger(MenuAction::Disconnect);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::Disconnect));
+        status.trigger(MenuAction::CaptureLap);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::CaptureLap));
+
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 1);
+
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                capture_state: lapcraft_domain::CaptureState::Capturing,
+                ..Default::default()
+            }))
+            .unwrap();
+        runtime.poll_events();
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 2);
+        let states = status.states();
+        assert_eq!(states[1].connection, ConnectionMenuState::Capturing);
+        assert!(states[1].pending_capture);
+        status.trigger(MenuAction::CancelCapture);
+        assert_eq!(
+            services.try_recv_command(),
+            Some(ShellCommand::CancelCapture)
+        );
+
+        Settings {
+            ps5_ip: "192.168.1.5x".to_owned(),
+            ..Default::default()
+        }
+        .save(&settings_path(&paths))
+        .unwrap();
+        app.update(|cx| shell.poll(cx));
+        assert_eq!(status.updates(), 3);
+        assert!(!status.states()[2].ps5_configured);
+        status.trigger(MenuAction::Connect);
+        assert_eq!(services.try_recv_command(), Some(ShellCommand::OpenWindow));
+    }
+
+    #[test]
+    fn status_updates_from_runtime_without_window_and_preserves_lap_events() {
+        let paths = temp_paths("status-closed-runtime");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime.clone(), status.clone());
+        let mut shell = Shell::new(services, None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+
+        sender
+            .send(CaptureEvent::State(TelemetryUiState {
+                connected: true,
+                lap_start_observed: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-queued".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        app.update(|cx| shell.poll(cx));
+
+        assert_eq!(status.updates(), 1);
+        let states = status.states();
+        assert_eq!(states[0].connection, ConnectionMenuState::Connected);
+        assert!(states[0].capture_eligible);
+        let events = runtime.poll_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                if lap_id == "lap-queued" && *lap_time_ms == 90_000
+        )));
+    }
+
+    #[test]
+    fn disconnect_preserves_queued_lap_and_error_events() {
+        let paths = temp_paths("disconnect-events");
+        let (runtime, sender) = start_detached_runtime(&paths);
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime.clone(), status);
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+
+        sender
+            .send(CaptureEvent::LapSaved {
+                lap_id: "lap-before-disconnect".to_owned(),
+                lap_time_ms: 90_000,
+            })
+            .unwrap();
+        sender
+            .send(CaptureEvent::Error("capture error".to_owned()))
+            .unwrap();
+        services.commands.send(ShellCommand::Disconnect).unwrap();
+        app.update(|cx| shell.poll(cx));
+
+        assert!(!runtime.is_running());
+        let events = runtime.poll_events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CaptureEvent::LapSaved { lap_id, lap_time_ms }
+                if lap_id == "lap-before-disconnect" && *lap_time_ms == 90_000
+        )));
+        assert!(events.iter().any(
+            |event| matches!(event, CaptureEvent::Error(message) if message == "capture error")
+        ));
+    }
+
+    #[test]
+    fn missing_ps5_address_connect_opens_window_with_notice_without_starting_capture() {
+        let paths = temp_paths("missing-ps5-connect");
+        let runtime = Arc::new(CaptureRuntime::new());
+        let status = Arc::new(RecordingStatus::default());
+        let services = services_with(paths, runtime.clone(), status.clone());
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        let app = TestAppContext::single();
+
+        status.trigger(MenuAction::Connect);
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+
+        assert!(!runtime.is_running());
+        let handles = app.update(|cx| cx.windows());
+        assert_eq!(handles.len(), 1);
+        let notice = handles[0]
+            .read::<AppState, _, _>(&app, |state, app| {
+                state.read(app).notice_text().map(str::to_owned)
+            })
+            .unwrap();
+        assert_eq!(notice.as_deref(), Some(PS5_ADDRESS_NOTICE));
+
+        services.commands.send(ShellCommand::Connect).unwrap();
+        app.update(|cx| shell.poll(cx));
+        app.run_until_parked();
+        assert!(!runtime.is_running());
+    }
+
+    #[test]
+    fn launch_command_forwards_paths_and_focuses_without_them() {
+        assert_eq!(launch_command(Vec::new()), InstanceCommand::Focus);
+        let paths = vec![PathBuf::from("/tmp/lap.zip")];
+        assert_eq!(
+            launch_command(paths.clone()),
+            InstanceCommand::OpenFiles(paths)
+        );
+    }
+
+    #[test]
+    fn app_quit_stops_the_shared_runtime() {
+        let paths = temp_paths("app-quit");
+        let (runtime, _sender) = start_detached_runtime(&paths);
+        let services = services_with(paths, runtime.clone(), Arc::new(RecordingStatus::default()));
+        let app = TestAppContext::single();
+        app.update(|cx| register_app_quit(cx, &services));
+        assert!(runtime.is_running());
+        app.update(|cx| cx.shutdown());
+        assert!(!runtime.is_running());
+    }
+}

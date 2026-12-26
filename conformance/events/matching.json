@@ -1,0 +1,1037 @@
+{
+    "cases": [
+        {
+            "name": "all signals score and order reasons",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": "Honda NSX",
+                "carClass": "Gr.3",
+                "tyreFamily": "Racing",
+                "tyreTier": "Soft",
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-full",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft"
+                    ],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "expectedTag": {
+                "id": "match-full",
+                "kind": "daily",
+                "label": "Daily Race A · W47",
+                "series": null,
+                "round": null,
+                "carClass": "Gr.3",
+                "auto": true,
+                "startMs": 1794812400000,
+                "endMs": 1795417199000
+            },
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-full",
+                    "score": 10,
+                    "reasons": [
+                        "Track",
+                        "CarClass",
+                        "Car",
+                        "Tyre"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "car in cars scores three",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": null,
+                "carName": "Honda NSX",
+                "carClass": null,
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-cars",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-cars",
+                    "score": 3,
+                    "reasons": [
+                        "Car"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "owner car scores three",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": null,
+                "carName": "Honda NSX",
+                "carClass": null,
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-owner",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-owner",
+                    "score": 3,
+                    "reasons": [
+                        "Car"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "car in both sources counts once",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": null,
+                "carName": "Honda NSX",
+                "carClass": null,
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-car-once",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-car-once",
+                    "score": 3,
+                    "reasons": [
+                        "Car"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "car class scores two",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": null,
+                "carName": null,
+                "carClass": "Gr.3",
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-class",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.3",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-class",
+                    "score": 2,
+                    "reasons": [
+                        "CarClass"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "tyre family and allowed compound scores two",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": null,
+                "carName": null,
+                "carClass": null,
+                "tyreFamily": "Racing",
+                "tyreTier": "Soft",
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-tyre",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft"
+                    ],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-tyre",
+                    "score": 2,
+                    "reasons": [
+                        "Tyre"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "outside twelve hour margin excluded",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": null,
+                "carClass": null,
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-outside-before",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794808800000,
+                    "endMs": 1794873599999,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "match-outside-after",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794960000001,
+                    "endMs": 1795024800000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": []
+        },
+        {
+            "name": "wrong track excluded",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": "Honda NSX",
+                "carClass": "Gr.3",
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-wrong-track",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.3",
+                    "trackName": "Monza",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": []
+        },
+        {
+            "name": "road class accepts gr n",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": null,
+                "carName": null,
+                "carClass": "Gr.N",
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-road-grn",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Road",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-road-grn",
+                    "score": 2,
+                    "reasons": [
+                        "CarClass"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "road class accepts grn spelling",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": null,
+                "carName": null,
+                "carClass": "grn",
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-road-grn2",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Road",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-road-grn2",
+                    "score": 2,
+                    "reasons": [
+                        "CarClass"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "incompatible class excluded",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": null,
+                "carClass": "Gr.3",
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-class-mismatch",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.4",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": []
+        },
+        {
+            "name": "laps fewer than lap number excluded",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": null,
+                "carClass": "Gr.3",
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 4
+            },
+            "events": [
+                {
+                    "id": "match-laps",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": 3,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": []
+        },
+        {
+            "name": "no cached events",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": "Honda NSX",
+                "carClass": "Gr.3",
+                "tyreFamily": "Racing",
+                "tyreTier": "Soft",
+                "lapNumber": 3
+            },
+            "events": [],
+            "expectedTag": null,
+            "expectedSuggestions": []
+        },
+        {
+            "name": "single track signal only candidate auto tags",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": null,
+                "carClass": null,
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-track-only",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": {
+                "id": "match-track-only",
+                "kind": "daily",
+                "label": "Daily Race A · W47",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": true,
+                "startMs": 1794812400000,
+                "endMs": 1795417199000
+            },
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-track-only",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "single track signal multiple candidates rejects auto tag",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": null,
+                "carClass": null,
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-track-multi-early",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "match-track-multi-late",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794816000000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-track-multi-late",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                },
+                {
+                    "eventId": "match-track-multi-early",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "single non track signal rejects auto tag",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": null,
+                "carName": "Honda NSX",
+                "carClass": null,
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-car-only",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-car-only",
+                    "score": 3,
+                    "reasons": [
+                        "Car"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "lead of exactly one rejects auto tag",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": "Honda NSX",
+                "carClass": "Gr.3",
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-lead-top",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                },
+                {
+                    "id": "match-lead-second",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-lead-top",
+                    "score": 6,
+                    "reasons": [
+                        "Track",
+                        "Car"
+                    ]
+                },
+                {
+                    "eventId": "match-lead-second",
+                    "score": 5,
+                    "reasons": [
+                        "Track",
+                        "CarClass"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "tie ordering active window then later start",
+            "facts": {
+                "createdAtMs": 1795176000000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": null,
+                "carClass": null,
+                "tyreFamily": null,
+                "tyreTier": null,
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-tie-future",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1795190400000,
+                    "endMs": 1795204800000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "match-tie-active-early",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1795132800000,
+                    "endMs": 1795219199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "match-tie-active-late",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1795168800000,
+                    "endMs": 1795183200000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": null,
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-tie-active-late",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                },
+                {
+                    "eventId": "match-tie-active-early",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                },
+                {
+                    "eventId": "match-tie-future",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "suggestions truncated to five with reason order",
+            "facts": {
+                "createdAtMs": 1794916800000,
+                "trackLabel": "Suzuka Circuit",
+                "carName": "Honda NSX",
+                "carClass": "Gr.3",
+                "tyreFamily": "Racing",
+                "tyreTier": "Soft",
+                "lapNumber": 0
+            },
+            "events": [
+                {
+                    "id": "match-truncate-full",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft"
+                    ],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                },
+                {
+                    "id": "match-truncate-track-5",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794830400000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "match-truncate-track-4",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794826800000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "match-truncate-track-3",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794823200000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "match-truncate-track-2",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794819600000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "match-truncate-track-1",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794816000000,
+                    "endMs": 1795417199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ],
+            "expectedTag": {
+                "id": "match-truncate-full",
+                "kind": "daily",
+                "label": "Daily Race A · W47",
+                "series": null,
+                "round": null,
+                "carClass": "Gr.3",
+                "auto": true,
+                "startMs": 1794812400000,
+                "endMs": 1795417199000
+            },
+            "expectedSuggestions": [
+                {
+                    "eventId": "match-truncate-full",
+                    "score": 10,
+                    "reasons": [
+                        "Track",
+                        "CarClass",
+                        "Car",
+                        "Tyre"
+                    ]
+                },
+                {
+                    "eventId": "match-truncate-track-5",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                },
+                {
+                    "eventId": "match-truncate-track-4",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                },
+                {
+                    "eventId": "match-truncate-track-3",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                },
+                {
+                    "eventId": "match-truncate-track-2",
+                    "score": 3,
+                    "reasons": [
+                        "Track"
+                    ]
+                }
+            ]
+        }
+    ]
+}

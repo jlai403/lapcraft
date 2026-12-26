@@ -1,0 +1,859 @@
+{
+    "normalize": [
+        {
+            "name": "trims psn and nickname and uppercases country",
+            "input": {
+                "psnId": "  driver_test  ",
+                "nickname": "  Driver One  ",
+                "countryCode": "jp",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        },
+        {
+            "name": "empty nickname falls back to trimmed psn",
+            "input": {
+                "psnId": "  driver_test  ",
+                "nickname": "   ",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "driver_test",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        },
+        {
+            "name": "invalid country length is dropped",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "jpn",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        },
+        {
+            "name": "invalid country characters are dropped",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "j1",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        },
+        {
+            "name": "country is trimmed and uppercased",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": " gb ",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "GB",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        },
+        {
+            "name": "ratings are trimmed and uppercased",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": " b+ ",
+                "sr": " s ",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B+",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        },
+        {
+            "name": "ratings longer than three characters are dropped",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "abcd",
+                "sr": "  ",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        },
+        {
+            "name": "empty ratings are dropped",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "",
+                "sr": "   ",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        }
+    ],
+    "validArchive": [
+        {
+            "name": "missing ratings and country are valid",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": true
+        },
+        {
+            "name": "max length fields are valid",
+            "input": {
+                "psnId": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "nickname": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+                "countryCode": "JP",
+                "dr": "A+",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "expected": true
+        },
+        {
+            "name": "blank psn is invalid",
+            "input": {
+                "psnId": "   ",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        },
+        {
+            "name": "psn over 64 characters is invalid",
+            "input": {
+                "psnId": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        },
+        {
+            "name": "nickname over 64 characters is invalid",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        },
+        {
+            "name": "lowercase country is invalid",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "jp",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        },
+        {
+            "name": "country with non letter is invalid",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "J1",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        },
+        {
+            "name": "empty dr is invalid",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        },
+        {
+            "name": "dr over three characters is invalid",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "ABCD",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        },
+        {
+            "name": "empty sr is invalid",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        },
+        {
+            "name": "sr over three characters is invalid",
+            "input": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "ABCD",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": false
+        }
+    ],
+    "saveMerge": [
+        {
+            "name": "new profile is stored normalized",
+            "existing": null,
+            "incoming": {
+                "psnId": "  driver_test  ",
+                "nickname": " Driver One ",
+                "countryCode": " jp ",
+                "dr": " b ",
+                "sr": " s ",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            }
+        },
+        {
+            "name": "null incoming ratings and stamp preserve existing values and notFound is replaced",
+            "existing": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": true
+            },
+            "incoming": {
+                "psnId": "driver_test",
+                "nickname": "Updated Name",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Updated Name",
+                "countryCode": null,
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            }
+        },
+        {
+            "name": "incoming ratings and stamp replace existing values",
+            "existing": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "incoming": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "jp",
+                "dr": " a+ ",
+                "sr": null,
+                "fetchedAtMs": 1798113605000,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "A+",
+                "sr": "S",
+                "fetchedAtMs": 1798113605000,
+                "notFound": false
+            }
+        },
+        {
+            "name": "psn matching is case insensitive",
+            "existing": {
+                "psnId": "Driver_Test",
+                "nickname": "Old Name",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "incoming": {
+                "psnId": "driver_test",
+                "nickname": "Case Updated",
+                "countryCode": "jp",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Case Updated",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            }
+        },
+        {
+            "name": "incoming notFound replaces existing false",
+            "existing": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "incoming": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": null,
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": true
+            },
+            "expected": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": null,
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": true
+            }
+        }
+    ],
+    "ratingLabels": [
+        {
+            "name": "joins dr and sr",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": "DR (B) · SR (S)"
+        },
+        {
+            "name": "dr only",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": "DR (B)"
+        },
+        {
+            "name": "sr only",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": "SR (S)"
+        },
+        {
+            "name": "no ratings",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "expected": null
+        }
+    ],
+    "ratingAgeLabels": [
+        {
+            "name": "no rating has no label",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": null
+        },
+        {
+            "name": "rating without stamp has no age",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S)"
+        },
+        {
+            "name": "fresh fetch is just now",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S) · updated just now"
+        },
+        {
+            "name": "59 seconds is still just now",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113541000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S) · updated just now"
+        },
+        {
+            "name": "one minute",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113540000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S) · updated 1 min ago"
+        },
+        {
+            "name": "59 minutes",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798110060000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S) · updated 59 min ago"
+        },
+        {
+            "name": "one hour",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798110000000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S) · updated 1 h ago"
+        },
+        {
+            "name": "23 hours",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798030800000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S) · updated 23 h ago"
+        },
+        {
+            "name": "24 hours uses month day",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1793880000000,
+                "notFound": false
+            },
+            "nowMs": 1793966400000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S) · updated Nov 5"
+        },
+        {
+            "name": "positive offset crosses to next day",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1796081400000,
+                "notFound": false
+            },
+            "nowMs": 1796171400000,
+            "offsetSeconds": 3600,
+            "expected": "DR (B) · SR (S) · updated Dec 1"
+        },
+        {
+            "name": "negative offset stays on previous day",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1796081400000,
+                "notFound": false
+            },
+            "nowMs": 1796171400000,
+            "offsetSeconds": -3600,
+            "expected": "DR (B) · SR (S) · updated Nov 30"
+        },
+        {
+            "name": "future stamp clamps to just now",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113610000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "offsetSeconds": 0,
+            "expected": "DR (B) · SR (S) · updated just now"
+        }
+    ],
+    "needsRefresh": [
+        {
+            "name": "missing stamp needs refresh",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": null,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 3600000,
+            "expected": true
+        },
+        {
+            "name": "notFound is fresh within 24 hours",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": 1798027200001,
+                "notFound": true
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 3600000,
+            "expected": false
+        },
+        {
+            "name": "notFound is fresh at 24 hours",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": 1798027200000,
+                "notFound": true
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 3600000,
+            "expected": false
+        },
+        {
+            "name": "notFound is stale after 24 hours",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": 1798027199999,
+                "notFound": true
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 3600000,
+            "expected": true
+        },
+        {
+            "name": "missing expected rating needs refresh",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 3600000,
+            "expected": true
+        },
+        {
+            "name": "missing rating is fresh when rating is not expected",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": null,
+                "sr": null,
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "expectRating": false,
+            "maxAgeMs": 3600000,
+            "expected": false
+        },
+        {
+            "name": "fresh rating is fresh",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113600000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 3600000,
+            "expected": false
+        },
+        {
+            "name": "rating at max age is fresh",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798110000000,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 3600000,
+            "expected": false
+        },
+        {
+            "name": "rating older than max age needs refresh",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798109999999,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 3600000,
+            "expected": true
+        },
+        {
+            "name": "custom max age is used",
+            "profile": {
+                "psnId": "driver_test",
+                "nickname": "Driver One",
+                "countryCode": "JP",
+                "dr": "B",
+                "sr": "S",
+                "fetchedAtMs": 1798113589999,
+                "notFound": false
+            },
+            "nowMs": 1798113600000,
+            "expectRating": true,
+            "maxAgeMs": 10000,
+            "expected": true
+        }
+    ]
+}
