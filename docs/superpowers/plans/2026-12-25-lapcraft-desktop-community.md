@@ -101,6 +101,18 @@
 
 ### Task 4: Docs, conformance and acceptance checklist
 
+Reference-machine checklist (unchecked; run on the M5 Pro and Linux T2 before release):
+
+- [ ] M5 Pro: sign in with the preview API seed account, confirm secure token persistence survives restart, then run the failure fallback with secure storage unavailable and confirm Retry saving sign-in saves it once storage recovers.
+- [ ] M5 Pro: sign out clears the stored token and returns the Community screen to signed-out state without local lap changes.
+- [ ] M5 Pro: browse, search, kind filter, sort and Load more against the preview API; change a filter while a request is in flight and confirm the latest query result wins.
+- [ ] M5 Pro: publish a captured lap with telemetry confirmation, retry an in-flight publish, and cancel an in-flight fetch; confirm the cancelled fetch adds no lap.
+- [ ] M5 Pro: replay upload resumes after interruption, and a fetched replay download can cancel and retry while the lap stays locked until complete.
+- [ ] M5 Pro: Unpublish deletes the server lap, retires its id and keeps the local lap; local removal of a fetched lap leaves the server copy intact; local delete confirmation warns about a published server copy.
+- [ ] M5 Pro: settings sync across two signed-in clients, including automatic dirty retry after a failed or disconnected sync; confirm excluded keys such as PS5 address, consent and API keys do not sync.
+- [ ] M5 Pro: analytics and crash reporting send nothing before consent, send only the stable crash kind after consent, and stop after consent is revoked.
+- [ ] Linux T2: repeat secure token persistence through Secret Service, failure fallback and Retry saving sign-in, and community link handling opening in the browser without anonymous API requests.
+
 **Files:**
 - Modify: `docs/dev/implementation-notes.md`, this plan, conformance README/manifest if fixtures added
 - Test: full gates

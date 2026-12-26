@@ -8,6 +8,7 @@ use crate::net::HttpTransport;
 
 pub const POSTHOG_DEFAULT_HOST: &str = "https://us.i.posthog.com";
 pub const POSTHOG_SURFACE: &str = "desktop";
+const CRASH_MESSAGE: &str = "panic";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnalyticsEvent {
@@ -161,12 +162,12 @@ impl AnalyticsSender for PostHogSender {
         self.internal.store(internal, Ordering::SeqCst);
     }
 
-    fn capture_crash(&self, message: &str) {
+    fn capture_crash(&self, _message: &str) {
         if !self.enabled.load(Ordering::SeqCst) || self.internal.load(Ordering::SeqCst) {
             return;
         }
         let properties = BTreeMap::from([
-            ("$exception_message".to_owned(), message.to_owned()),
+            ("$exception_message".to_owned(), CRASH_MESSAGE.to_owned()),
             ("$exception_type".to_owned(), "panic".to_owned()),
         ]);
         self.deliver("$exception", properties);
@@ -190,14 +191,7 @@ pub fn install_crash_reporter(sender: Arc<dyn AnalyticsSender>) {
                 .clone()
         });
         if let Some(sender) = sender {
-            let message = if let Some(message) = info.payload().downcast_ref::<&str>() {
-                (*message).to_owned()
-            } else if let Some(message) = info.payload().downcast_ref::<String>() {
-                message.clone()
-            } else {
-                "panic".to_owned()
-            };
-            sender.capture_crash(&message);
+            sender.capture_crash(CRASH_MESSAGE);
         }
         previous(info);
     }));
@@ -309,7 +303,24 @@ fn sensitive_value(value: &str) -> bool {
     if trimmed.contains('@') && trimmed.contains('.') {
         return true;
     }
-    trimmed.split_whitespace().any(looks_like_path)
+    if trimmed.split_whitespace().any(looks_like_path) {
+        return true;
+    }
+    if looks_like_ipv4(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("bearer ") || lower.starts_with("token ")
+}
+
+fn looks_like_ipv4(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 4
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && part.parse::<u8>().is_ok()
+        })
 }
 
 fn looks_like_path(value: &str) -> bool {

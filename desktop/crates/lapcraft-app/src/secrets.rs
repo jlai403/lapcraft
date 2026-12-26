@@ -35,7 +35,7 @@ pub trait SecretStore: Send + Sync {
 
 pub struct MemorySecretStore {
     values: Mutex<HashMap<String, String>>,
-    fail_writes: bool,
+    fail_writes: AtomicBool,
 }
 
 impl MemorySecretStore {
@@ -50,12 +50,16 @@ impl MemorySecretStore {
     pub fn with_failing(fail_writes: bool) -> Self {
         Self {
             values: Mutex::new(HashMap::new()),
-            fail_writes,
+            fail_writes: AtomicBool::new(fail_writes),
         }
     }
 
+    pub fn set_failing(&self, fail_writes: bool) {
+        self.fail_writes.store(fail_writes, Ordering::SeqCst);
+    }
+
     fn ensure_writable(&self) -> Result<(), SecretError> {
-        if self.fail_writes {
+        if self.fail_writes.load(Ordering::SeqCst) {
             return Err(SecretError::Unavailable(
                 "memory secret store is set to fail writes".into(),
             ));

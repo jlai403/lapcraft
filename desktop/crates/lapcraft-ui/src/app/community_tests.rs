@@ -163,6 +163,7 @@ struct FakeState {
     set_psn_fail: Option<CommunityError>,
     browse_pages: VecDeque<Result<BoardPage, CommunityError>>,
     browse_queries: Vec<BrowseQuery>,
+    browse_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
     fetched: Option<FetchedLap>,
     fetch_fail: Option<CommunityError>,
     publish_fail_once: Option<CommunityError>,
@@ -177,6 +178,7 @@ struct FakeState {
     download_bytes: Vec<u8>,
     download_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
     upload_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
+    fetch_gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>,
     unpublish_fail_once: Option<CommunityError>,
     unpublish_calls: Vec<String>,
     remote_settings: BTreeMap<String, String>,
@@ -250,6 +252,14 @@ impl FakeApi {
 
     fn set_fail_part_once(&self, fail: bool) {
         self.state.lock().unwrap().fail_part_once = fail;
+    }
+
+    fn set_browse_gate(&self, gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>) {
+        self.state.lock().unwrap().browse_gate = gate;
+    }
+
+    fn set_fetch_gate(&self, gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>) {
+        self.state.lock().unwrap().fetch_gate = gate;
     }
 
     fn set_download_gate(&self, gate: Option<(Arc<Mutex<bool>>, Arc<std::sync::Condvar>)>) {
@@ -434,9 +444,19 @@ impl CommunityApi for FakeApi {
     }
 
     fn browse(&self, query: &BrowseQuery) -> Result<BoardPage, CommunityError> {
+        let gate = {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(format!("browse:{}", query.q));
+            state.browse_queries.push(query.clone());
+            state.browse_gate.take()
+        };
+        if let Some((lock, condvar)) = gate {
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = condvar.wait(released).unwrap();
+            }
+        }
         let mut state = self.state.lock().unwrap();
-        state.calls.push(format!("browse:{}", query.q));
-        state.browse_queries.push(query.clone());
         state.browse_pages.pop_front().unwrap_or_else(|| {
             Ok(BoardPage {
                 laps: Vec::new(),
@@ -498,11 +518,21 @@ impl CommunityApi for FakeApi {
     }
 
     fn fetch(&self, server_id: &str) -> Result<FetchedLap, CommunityError> {
-        let mut state = self.state.lock().unwrap();
-        state.calls.push(format!("fetch:{server_id}"));
-        if let Some(error) = state.fetch_fail.clone() {
-            return Err(error);
+        let gate = {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(format!("fetch:{server_id}"));
+            if let Some(error) = state.fetch_fail.clone() {
+                return Err(error);
+            }
+            state.fetch_gate.clone()
+        };
+        if let Some((lock, condvar)) = gate {
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = condvar.wait(released).unwrap();
+            }
         }
+        let state = self.state.lock().unwrap();
         state.fetched.clone().ok_or(CommunityError::NotFound)
     }
 
@@ -1596,6 +1626,7 @@ fn community_keyboard_shortcuts_and_palette_commands_work_with_field_isolation()
             PaletteCommand::ToggleSettingsSync,
             PaletteCommand::ToggleAnalyticsConsent,
             PaletteCommand::ToggleAutoPublish,
+            PaletteCommand::RetrySessionPersistence,
             PaletteCommand::CancelUpload,
             PaletteCommand::CancelDownload,
             PaletteCommand::ResendSignInCode,
@@ -2022,6 +2053,7 @@ fn settings_sync_disconnect_clears_task_state_and_restores_sync() {
             assert!(app.community.sync_task.is_none());
             assert!(!app.community.sync_running);
             assert!(app.community.sync_snapshot.is_none());
+            assert!(app.settings_sync.pending_delay_ms(u64::MAX).is_some());
             assert!(
                 app.community
                     .status
@@ -2029,12 +2061,15 @@ fn settings_sync_disconnect_clears_task_state_and_restores_sync() {
                     .is_some_and(|status| status.contains("stopped unexpectedly"))
             );
         });
-        entity.update(cx, |app, cx| app.sync_settings_now(cx));
+        assert_eq!(api.settings_gets(), 1);
+        std::thread::sleep(Duration::from_millis(900));
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert!(app.community.sync_task.is_none());
             assert!(!app.community.sync_running);
+            assert!(app.settings_sync.pending_delay_ms(u64::MAX).is_none());
         });
+        assert_eq!(api.settings_gets(), 2);
     });
 }
 
@@ -2546,5 +2581,337 @@ fn auto_publish_reports_missing_telemetry_and_already_running() {
         entity.read_with(cx, |app, _| {
             assert!(app.store.load("lap-auto-wait").unwrap().published.is_some());
         });
+    });
+}
+
+#[test]
+fn cancel_fetch_while_in_flight_clears_task_and_ignores_completion() {
+    let paths = temp_paths("community-fetch-cancel");
+    let id = "lap-fetched-cancel";
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_fetched(FetchedLap {
+        id: id.to_owned(),
+        record: fetched_record(id),
+        telemetry: encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+    });
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let lock = Arc::new(Mutex::new(false));
+    let condvar = Arc::new(std::sync::Condvar::new());
+    api.set_fetch_gate(Some((lock.clone(), condvar.clone())));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(
+        paths,
+        secrets,
+        api.clone(),
+        analytics.clone(),
+        |entity, cx| {
+            cx.simulate_keystrokes("secondary-2");
+            drive(&entity, cx);
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.request_fetch_board_lap(
+                        board_lap(id, "Suzuka Circuit", 95_842),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::FetchLap))
+            });
+            cx.simulate_keystrokes("enter");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !api.calls().iter().any(|call| call.starts_with("fetch:"))
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            entity.read_with(cx, |app, _| {
+                assert!(app.community.fetch_running);
+                assert!(app.community.fetch_task.is_some());
+                assert!(app.community.fetch_cancel.is_some());
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert!(!app.community.fetch_running);
+                assert!(app.community.fetch_task.is_none());
+                assert!(app.community.fetch_cancel.is_none());
+                assert!(app.community.fetch.is_none());
+            });
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+            std::thread::sleep(Duration::from_millis(20));
+            drive(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(!app.store.has_lap(id));
+                assert!(app.player.is_none());
+                assert_eq!(app.overlay, None);
+                assert!(app.community.fetch_task.is_none());
+                assert!(app.community.fetch.is_none());
+                assert!(
+                    !analytics
+                        .events()
+                        .iter()
+                        .any(|event| event.name == "lap_fetched")
+                );
+            });
+        },
+    );
+}
+
+#[test]
+fn switching_section_cancels_in_flight_fetch() {
+    let paths = temp_paths("community-fetch-section-cancel");
+    let id = "lap-fetched-section-cancel";
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_fetched(FetchedLap {
+        id: id.to_owned(),
+        record: fetched_record(id),
+        telemetry: encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+    });
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let lock = Arc::new(Mutex::new(false));
+    let condvar = Arc::new(std::sync::Condvar::new());
+    api.set_fetch_gate(Some((lock.clone(), condvar.clone())));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_fetch_board_lap(board_lap(id, "Suzuka Circuit", 95_842), window, cx);
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !api.calls().iter().any(|call| call.starts_with("fetch:"))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        cx.simulate_keystrokes("secondary-1");
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.section, Section::Library);
+            assert_eq!(app.overlay, None);
+            assert!(!app.community.fetch_running);
+            assert!(app.community.fetch_task.is_none());
+            assert!(app.community.fetch_cancel.is_none());
+        });
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        std::thread::sleep(Duration::from_millis(20));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert!(!app.store.has_lap(id));
+            assert!(app.player.is_none());
+            assert!(app.community.fetch.is_none());
+        });
+    });
+}
+
+#[test]
+fn changing_browse_filter_while_request_in_flight_uses_latest_query_result() {
+    let paths = temp_paths("community-browse-race");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_browse([
+        Ok(BoardPage {
+            laps: vec![board_lap("lap-current", "Suzuka Circuit", 90_000)],
+            next: None,
+        }),
+        Ok(BoardPage {
+            laps: vec![board_lap("lap-stale", "Suzuka Circuit", 91_000)],
+            next: None,
+        }),
+    ]);
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let lock = Arc::new(Mutex::new(false));
+    let condvar = Arc::new(std::sync::Condvar::new());
+    api.set_browse_gate(Some((lock.clone(), condvar.clone())));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while api.browse_queries().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(api.browse_queries()[0].sort, BoardSort::Fastest);
+        cx.simulate_keystrokes("secondary-shift-k");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while api.browse_queries().len() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.community.browse_sort, BoardSort::Newest);
+            assert!(app.community.browse_task.is_none());
+            assert!(!app.community.browse_loading);
+            let ids: Vec<&str> = app
+                .community
+                .browse_laps
+                .iter()
+                .map(|lap| lap.id.as_str())
+                .collect();
+            assert_eq!(ids, vec!["lap-current"]);
+        });
+        let queries = api.browse_queries();
+        assert_eq!(queries.len(), 2);
+        assert_eq!(queries[1].sort, BoardSort::Newest);
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        std::thread::sleep(Duration::from_millis(20));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let ids: Vec<&str> = app
+                .community
+                .browse_laps
+                .iter()
+                .map(|lap| lap.id.as_str())
+                .collect();
+            assert_eq!(ids, vec!["lap-current"]);
+        });
+    });
+}
+
+#[test]
+fn fetched_lap_ui_blocks_replay_import_replace_and_remove() {
+    let paths = temp_paths("community-fetched-replay-guard");
+    let id = "lap-fetched-guard";
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .write_fetched(
+            id,
+            &fetched_record(id),
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+    let dir = paths.data_dir.join("laps").join(id);
+    fs::write(dir.join("replay.mp4"), b"downloaded-clip").unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../lapcraft-media/tests/fixtures/color_bars_320x180_30fps.mp4");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths.clone(), secrets, api, analytics, |entity, cx| {
+        entity.update(cx, |app, cx| app.open_lap(id, cx));
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                assert!(matches!(app.replay_target_lap(cx), Err(())));
+                assert!(app.notice_text().unwrap_or_default().contains("read-only"));
+                app.start_replay_import_with_screen(id, source.clone(), cx);
+                assert!(app.replay_job.is_none());
+                assert!(app.replay_screen.is_none());
+                app.open_paths(std::slice::from_ref(&source), window, cx);
+                assert!(app.replay_job.is_none());
+                assert!(app.overlay.is_none());
+                app.palette_remove_replay(window, cx);
+                app.remove_replay_for_lap(id, cx);
+                assert!(app.replay_screen.is_none());
+            });
+        });
+        cx.simulate_keystrokes("r");
+        entity.read_with(cx, |app, _| {
+            assert!(app.replay_job.is_none());
+            assert!(app.replay_screen.is_none());
+            assert!(app.notice_text().unwrap_or_default().contains("read-only"));
+        });
+        assert_eq!(
+            fs::read(dir.join("replay.mp4")).unwrap(),
+            b"downloaded-clip"
+        );
+        assert!(!dir.join("source.mp4").exists());
+    });
+}
+
+#[test]
+fn retry_persistence_palette_saves_session_after_storage_recovers() {
+    let paths = temp_paths("community-retry-persistence");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::failing());
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets.clone(), api, analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        sign_in_via_code(&entity, cx, "driver@example.com", "123456");
+        entity.read_with(cx, |app, _| {
+            assert!(app.community_signed_in());
+            assert!(app.community_session.status().cannot_be_remembered());
+        });
+        assert_eq!(secrets.get(ACCOUNT_SESSION_TOKEN).unwrap(), None);
+        secrets.set_failing(false);
+        let focus = entity.read_with(cx, |app, _| app.focus_handle.clone());
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.simulate_keystrokes("secondary-k");
+        entity.read_with(cx, |app, _| assert_eq!(app.overlay, Some(Overlay::Palette)));
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.palette_field.update(cx, |field, cx| {
+                    field.set_text("retry saving sign-in", window, cx)
+                });
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        entity.read_with(cx, |app, _| {
+            assert!(app.community_session.status().remembered);
+            assert_eq!(app.notice_text(), Some("Sign-in saved securely."));
+        });
+        assert_eq!(
+            secrets.get(ACCOUNT_SESSION_TOKEN).unwrap().as_deref(),
+            Some("token_test_value")
+        );
+    });
+}
+
+#[test]
+fn delete_confirmation_copy_mentions_published_server_copy() {
+    let published = delete_confirmation_text("1:30.000 · Suzuka Circuit · Test Car", true);
+    assert!(published.contains("stays on the community server"));
+    assert!(published.contains("unpublish"));
+    let local = delete_confirmation_text("1:30.000 · Suzuka Circuit · Test Car", false);
+    assert!(!local.contains("community server"));
+}
+
+#[test]
+fn auto_publish_defaults_off_and_settings_toggle_persists() {
+    let paths = temp_paths("community-auto-settings");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let settings_path = paths.config_dir.join("settings.json");
+    with_community_app(paths, secrets, api, analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-4");
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| assert!(!app.settings.auto_publish));
+        entity.update(cx, |app, cx| app.toggle_auto_publish(cx));
+        entity.read_with(cx, |app, _| assert!(app.settings.auto_publish));
+        assert!(
+            fs::read_to_string(&settings_path)
+                .unwrap()
+                .contains("\"auto_publish\": true")
+        );
+        entity.update(cx, |app, cx| app.toggle_auto_publish(cx));
+        entity.read_with(cx, |app, _| assert!(!app.settings.auto_publish));
     });
 }

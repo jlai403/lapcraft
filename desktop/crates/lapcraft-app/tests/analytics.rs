@@ -219,9 +219,13 @@ fn payloads_exclude_secrets_paths_and_personal_values() {
         ("track", "Suzuka Circuit"),
         ("driver", "driver_one"),
         ("empty", ""),
+        ("note_ip", "192.168.1.50"),
+        ("note_bearer", "Bearer token_test_value"),
     ]));
     assert_eq!(sanitized.len(), 2);
     assert!(!sanitized.contains_key("driver"));
+    assert!(!sanitized.contains_key("note_ip"));
+    assert!(!sanitized.contains_key("note_bearer"));
     assert_eq!(
         sanitized.get("track").map(String::as_str),
         Some("Suzuka Circuit")
@@ -329,12 +333,26 @@ fn posthog_sender_has_no_queue_before_opt_in_and_respects_consent_internal_and_s
     assert_eq!(transport.posts().len(), 1);
 
     sender.set_internal(false);
-    sender.capture_crash("boom");
+    sender.capture_crash(
+        "token_test_value driver_one 192.168.1.50 driver@example.com /Users/driver/secret Bearer secret",
+    );
     let posts = transport.wait_for(2);
     assert_eq!(posts.len(), 2);
     let body: serde_json::Value = serde_json::from_str(&posts[1].1).unwrap();
     assert_eq!(body["event"], "$exception");
-    assert_eq!(body["properties"]["$exception_message"], "boom");
+    assert_eq!(body["properties"]["$exception_type"], "panic");
+    assert_eq!(body["properties"]["$exception_message"], "panic");
+    let raw = &posts[1].1;
+    for secret in [
+        "token_test_value",
+        "driver_one",
+        "192.168.1.50",
+        "driver@example.com",
+        "/Users/driver/secret",
+        "Bearer secret",
+    ] {
+        assert!(!raw.contains(secret), "crash payload leaked {secret}");
+    }
 }
 
 #[test]

@@ -291,6 +291,7 @@ enum PaletteCommand {
     ToggleSettingsSync,
     ToggleAnalyticsConsent,
     ToggleAutoPublish,
+    RetrySessionPersistence,
     CancelUpload,
     CancelDownload,
     ResendSignInCode,
@@ -381,7 +382,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 104] = [
+    const ALL: [Self; 105] = [
         Self::GoLibrary,
         Self::GoCommunity,
         Self::CommunitySignIn,
@@ -399,6 +400,7 @@ impl PaletteCommand {
         Self::ToggleSettingsSync,
         Self::ToggleAnalyticsConsent,
         Self::ToggleAutoPublish,
+        Self::RetrySessionPersistence,
         Self::CancelUpload,
         Self::CancelDownload,
         Self::ResendSignInCode,
@@ -507,6 +509,7 @@ impl PaletteCommand {
             Self::ToggleSettingsSync => "Toggle settings sync",
             Self::ToggleAnalyticsConsent => "Toggle usage analytics",
             Self::ToggleAutoPublish => "Toggle auto-publish for laps you own",
+            Self::RetrySessionPersistence => "Retry saving sign-in",
             Self::CancelUpload => "Cancel replay upload",
             Self::CancelDownload => "Cancel replay download",
             Self::ResendSignInCode => "Send a new community sign in code",
@@ -2022,6 +2025,7 @@ impl AppState {
     fn set_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
         self.player = None;
+        self.community_clear_overlay_state();
         self.overlay = None;
         self.close_replay_screen();
         if section == Section::Settings {
@@ -2538,14 +2542,20 @@ impl AppState {
                     opened_path = Some(path);
                     break;
                 }
-                FileRoute::ReplayVideo(path) => {
-                    if let Some(lap_id) = self.replay_target_lap(cx) {
+                FileRoute::ReplayVideo(path) => match self.replay_target_lap(cx) {
+                    Ok(Some(lap_id)) => {
                         self.start_replay_import_with_screen(&lap_id, path.clone(), cx);
                         opened_path = Some(path);
                         break;
                     }
-                    missing_lap = true;
-                }
+                    Ok(None) => {
+                        missing_lap = true;
+                    }
+                    Err(()) => {
+                        opened_path = Some(path);
+                        break;
+                    }
+                },
                 FileRoute::Unsupported(_) | FileRoute::Missing(_) => {}
             }
         }
@@ -4461,6 +4471,7 @@ impl AppState {
             | PaletteCommand::ToggleSettingsSync
             | PaletteCommand::ToggleAnalyticsConsent
             | PaletteCommand::ToggleAutoPublish
+            | PaletteCommand::RetrySessionPersistence
             | PaletteCommand::CancelUpload
             | PaletteCommand::CancelDownload
             | PaletteCommand::ResendSignInCode
@@ -7885,6 +7896,18 @@ fn settings_panel(title: &'static str) -> Div {
         )
 }
 
+fn delete_confirmation_text(detail: &str, published: bool) -> String {
+    if published {
+        format!(
+            "{detail}. This removes the telemetry, replay clip and metadata from this device. It cannot be undone. The published copy stays on the community server; unpublish it first to remove it there."
+        )
+    } else {
+        format!(
+            "{detail}. This removes the telemetry, replay clip and metadata. It cannot be undone."
+        )
+    }
+}
+
 fn settings_row(title: impl Into<SharedString>, description: &'static str) -> Div {
     let title: SharedString = title.into();
     div()
@@ -9371,10 +9394,11 @@ impl AppState {
     }
 
     fn render_confirm_delete(&self, cx: &mut Context<Self>) -> Div {
-        let detail = self
+        let summary = self
             .pending_delete
             .as_ref()
-            .and_then(|id| self.library.iter().find(|summary| &summary.lap_id == id))
+            .and_then(|id| self.library.iter().find(|summary| &summary.lap_id == id));
+        let detail = summary
             .map(|summary| {
                 format!(
                     "{} · {} · {}",
@@ -9384,14 +9408,21 @@ impl AppState {
                 )
             })
             .unwrap_or_else(|| "this lap".to_owned());
+        let message =
+            delete_confirmation_text(&detail, summary.is_some_and(|s| s.published.is_some()));
         overlay_shell("confirm-overlay")
             .track_focus(&self.overlay_handle)
-            .child(div().font_weight(FontWeight::BOLD).text_size(px(18.)).child("Delete lap?"))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .child("Delete lap?"),
+            )
             .child(
                 div()
                     .text_color(rgb(theme::MUTED))
                     .text_size(px(13.))
-                    .child(format!("{detail}. This removes the telemetry, replay clip and metadata. It cannot be undone.")),
+                    .child(message),
             )
             .child(
                 div()
@@ -9400,8 +9431,9 @@ impl AppState {
                     .gap(px(8.))
                     .pt(px(6.))
                     .child(
-                        action_button("cancel-delete", "Cancel", "Esc", false)
-                            .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx))),
+                        action_button("cancel-delete", "Cancel", "Esc", false).on_click(
+                            cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
+                        ),
                     )
                     .child(
                         action_button("confirm-delete", "Delete lap", "↵", true)

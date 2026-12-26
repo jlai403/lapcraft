@@ -26,7 +26,7 @@ pub use capture_runtime::CaptureRuntime;
 pub use catalog::Catalog;
 pub use community::{
     FetchReport, UnpublishReport, download_fetched_replay, fetch_lap_to_library,
-    fetched_replay_staging_path, local_remove_lap, unpublish_lap,
+    fetch_lap_to_library_cancelable, fetched_replay_staging_path, local_remove_lap, unpublish_lap,
 };
 pub use events::{
     RefreshResult, auto_tag_lap, event_suggestions, refresh_events, repair_championship_tags,

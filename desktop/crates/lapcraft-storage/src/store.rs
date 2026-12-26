@@ -320,6 +320,12 @@ impl LapStore {
     }
 
     pub fn write_samples(&self, id: &str, samples: &[Sample]) -> Result<(), LapError> {
+        if self
+            .load(id)
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            return Err(LapError::ReadOnly);
+        }
         let dir = self.lap_dir(id)?;
         fs::create_dir_all(&dir)?;
         write_atomic(&dir.join("lap.gt7lap"), &encode_telemetry(samples))?;
@@ -412,6 +418,12 @@ impl LapStore {
         if !self.has_lap(id) {
             return Err(LapError::MissingRecord);
         }
+        if self
+            .load(id)
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            return Err(LapError::ReadOnly);
+        }
         if !source.is_file() {
             return Err(LapError::MissingSource);
         }
@@ -432,6 +444,12 @@ impl LapStore {
     }
 
     pub fn discard_source(&self, id: &str) -> Result<bool, LapError> {
+        if self
+            .load(id)
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            return Err(LapError::ReadOnly);
+        }
         let dir = self.lap_dir(id)?;
         let existed = dir.join("source.mp4").is_file();
         let _ = fs::remove_file(dir.join("source.mp4"));
@@ -449,6 +467,9 @@ impl LapStore {
         let Some(record) = self.load(id) else {
             return Ok(None);
         };
+        if record.origin == LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
         if !trimmed.is_file() {
             return Err(LapError::MissingSource);
         }
@@ -523,11 +544,18 @@ impl LapStore {
         if !dir.is_dir() {
             return Ok(false);
         }
+        let record = self.load(id);
+        if record
+            .as_ref()
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            return Err(LapError::ReadOnly);
+        }
         let had_clip = ["replay.mp4", "source.mp4", "raw.mp4"]
             .iter()
             .any(|name| dir.join(name).is_file());
         delete_replay_artifacts(&dir);
-        if let Some(record) = self.load(id) {
+        if let Some(record) = record {
             self.save(
                 id,
                 &LapRecord {
@@ -601,6 +629,9 @@ impl LapStore {
         let Some(mut record) = self.load(id) else {
             return Ok(None);
         };
+        if record.origin == LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
         update(&mut record);
         self.save(id, &record)?;
         Ok(Some(LapRecord {

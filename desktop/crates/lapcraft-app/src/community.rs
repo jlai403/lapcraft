@@ -1,5 +1,6 @@
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lapcraft_community::{CommunityApi, CommunityError, download_clip_to_file, extract_lap_id};
 use lapcraft_formats::{LapOrigin, LapRecord};
@@ -28,6 +29,19 @@ pub fn fetch_lap_to_library(
     store: &LapStore,
     input: &str,
 ) -> Result<FetchReport, CommunityError> {
+    fetch_lap_to_library_cancelable(api, store, input, &AtomicBool::new(false))
+}
+
+pub fn fetch_lap_to_library_cancelable(
+    api: &dyn CommunityApi,
+    store: &LapStore,
+    input: &str,
+    cancel: &AtomicBool,
+) -> Result<FetchReport, CommunityError> {
+    let cancelled = || CommunityError::Failed("Fetch cancelled.".to_owned());
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
     let id = extract_lap_id(input).ok_or_else(|| CommunityError::Refused {
         code: "invalid_request".to_owned(),
         reason: None,
@@ -40,6 +54,9 @@ pub fn fetch_lap_to_library(
         });
     }
     let fetched = api.fetch(&id)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
     if fetched.id != id {
         return Err(CommunityError::Failed(
             "The server returned a different lap.".to_owned(),
@@ -54,6 +71,10 @@ pub fn fetch_lap_to_library(
             already_present: true,
             record: None,
         });
+    }
+    if cancel.load(Ordering::SeqCst) {
+        let _ = store.delete(&id);
+        return Err(cancelled());
     }
     Ok(FetchReport {
         id,

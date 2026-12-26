@@ -13,7 +13,7 @@ use lapcraft_domain::hud::{
     Calibration, HudBox, HudGlyphs, HudRead, HudSync, TIMER_CELLS, calibrate, frame_rect,
     gray_from_rgba, prepare, probe_positions, read, read_near,
 };
-use lapcraft_formats::{LapRecord, ReplayProfile};
+use lapcraft_formats::{LapOrigin, LapRecord, ReplayProfile};
 use lapcraft_media::{
     FrameImage, MediaError, extract_frame_at, extract_hud_frame, frame_times_us, keyframe_times_ms,
     probe_clip, transcode, trim_remux,
@@ -346,6 +346,15 @@ pub fn start_replay_save(
             });
             return;
         };
+        if record.origin == LapOrigin::Fetched {
+            let _ = events.send(ReplayEvent::SaveFinished {
+                lap_id: lap_id.to_owned(),
+                outcome: ReplaySaveOutcome::Failed {
+                    message: "Fetched laps are read-only.".to_owned(),
+                },
+            });
+            return;
+        }
         let Ok(dir) = store.lap_dir(lap_id) else {
             let _ = events.send(ReplayEvent::SaveFinished {
                 lap_id: lap_id.to_owned(),

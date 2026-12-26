@@ -697,14 +697,6 @@ fn update_metadata_rejects_fetched_laps_and_saves_edits() {
     assert_eq!(updated.brake_balance, Some(-1));
     assert_eq!(store.load("lap-1").unwrap().track_label, "Suzuka Circuit");
 
-    let mut record = store.load("lap-1").unwrap();
-    record.origin = lapcraft_formats::LapOrigin::Fetched;
-    store.save("lap-1", &record).unwrap();
-    assert!(matches!(
-        store.update_metadata("lap-1", |record| record.track_label = "Changed".to_owned()),
-        Err(LapError::ReadOnly)
-    ));
-    assert_eq!(store.load("lap-1").unwrap().track_label, "Suzuka Circuit");
     let event = store
         .set_event(
             "lap-1",
@@ -723,6 +715,82 @@ fn update_metadata_rejects_fetched_laps_and_saves_edits() {
         .unwrap()
         .unwrap();
     assert_eq!(event.event.unwrap().label, "Daily B");
+
+    let mut record = store.load("lap-1").unwrap();
+    record.origin = lapcraft_formats::LapOrigin::Fetched;
+    store.save("lap-1", &record).unwrap();
+    assert!(matches!(
+        store.update_metadata("lap-1", |record| record.track_label = "Changed".to_owned()),
+        Err(LapError::ReadOnly)
+    ));
+    assert_eq!(store.load("lap-1").unwrap().track_label, "Suzuka Circuit");
+}
+
+#[test]
+fn fetched_laps_reject_replay_and_metadata_mutations() {
+    let root = temp_root("fetched-readonly");
+    let store = LapStore::new(&root);
+    let id = "lap-fetched-1";
+    let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
+    store
+        .write_fetched(id, &fetched_record(id), &telemetry)
+        .unwrap();
+    let dir = root.join("laps").join(id);
+    fs::write(dir.join("replay.mp4"), b"downloaded-clip").unwrap();
+    fs::write(dir.join("source.mp4"), b"pending-source").unwrap();
+    let trimmed = root.join("trimmed.mp4");
+    fs::write(&trimmed, b"new-trimmed-clip").unwrap();
+    let external = root.join("external.mp4");
+    fs::write(&external, b"external").unwrap();
+
+    assert!(matches!(
+        store.set_tyre(id, Some(TyreCompound::RacingSoft)),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(
+        store.set_tcs(id, Some(2)),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(
+        store.set_brake_balance(id, Some(-1)),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(
+        store.set_driver(id, Some("driver".to_owned())),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(store.set_event(id, None), Err(LapError::ReadOnly)));
+    assert!(matches!(
+        store.rename_track(id, "Changed".to_owned()),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(
+        store.attach_clip(id, 100),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(
+        store.attach_trimmed_clip(id, &trimmed, 100),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(store.remove_replay(id), Err(LapError::ReadOnly)));
+    assert!(matches!(
+        store.copy_source(id, &external),
+        Err(LapError::ReadOnly)
+    ));
+    assert!(matches!(store.discard_source(id), Err(LapError::ReadOnly)));
+    assert!(matches!(
+        store.write_samples(id, &[Sample::test_sample(0, 1, 0)]),
+        Err(LapError::ReadOnly)
+    ));
+
+    let loaded = store.load(id).unwrap();
+    assert_eq!(loaded.track_label, "Suzuka Circuit");
+    assert_eq!(loaded.lead_in_ms, 0);
+    assert_eq!(
+        fs::read(dir.join("replay.mp4")).unwrap(),
+        b"downloaded-clip"
+    );
+    assert_eq!(fs::read(dir.join("source.mp4")).unwrap(), b"pending-source");
 }
 
 #[test]
