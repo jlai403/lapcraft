@@ -18,6 +18,7 @@ import io.github.jlai403.lapcraft.R
 import io.github.jlai403.lapcraft.app.MainActivity
 import io.github.jlai403.lapcraft.app.capture.LapSaver
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
+import io.github.jlai403.lapcraft.app.publish.AutoPublish
 import io.github.jlai403.lapcraft.app.recording.StreamNotificationText
 import io.github.jlai403.lapcraft.app.catalog.CarCatalog
 import io.github.jlai403.lapcraft.app.events.EventRefresh
@@ -166,6 +167,7 @@ class TelemetryService : Service() {
                     serviceScope.launch {
                         coordinator.state.collect {
                             capture.value = it
+                            if (it is CaptureState.Saved) AutoPublish.lapSaved(this@TelemetryService, it.lapId)
                             updateNotification(force = true)
                         }
                     }

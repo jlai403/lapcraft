@@ -36,11 +36,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.account.resolveAccountId
 import io.github.jlai403.lapcraft.app.catalog.lapStore
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
+import io.github.jlai403.lapcraft.app.publish.PublishJob
+import io.github.jlai403.lapcraft.app.publish.PublishKind
+import io.github.jlai403.lapcraft.app.publish.PublishOrigin
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
+import io.github.jlai403.lapcraft.app.publish.PublishStatus
+import io.github.jlai403.lapcraft.app.publish.statusLabel
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.community.api.BoardLap
 import io.github.jlai403.lapcraft.community.api.BoardSort
@@ -51,13 +58,11 @@ import io.github.jlai403.lapcraft.community.api.displayMessage
 import io.github.jlai403.lapcraft.community.fetch.FetchLap
 import io.github.jlai403.lapcraft.community.own.ReconcilePublishedRefs
 import io.github.jlai403.lapcraft.community.own.RestoreOwnLap
-import io.github.jlai403.lapcraft.community.publish.UploadClip
 import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.session.LapId
 import io.github.jlai403.lapcraft.core.session.LapSummary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 
 @Composable
 fun CommunityScreen(
@@ -95,8 +100,20 @@ fun CommunityScreen(
     var ownLaps by remember { mutableStateOf<List<BoardLap>>(emptyList()) }
     var localLaps by remember { mutableStateOf<List<LapSummary>>(emptyList()) }
     var accountId by remember { mutableStateOf<String?>(null) }
-    var uploadingId by remember { mutableStateOf<String?>(null) }
+    var uploadJobId by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
+    val publishJobs by PublishRuntime.jobs.collectAsStateWithLifecycle()
+    val uploadingJobs = publishJobs
+        .filter { it.kind == PublishKind.Replay && it.active }
+        .associateBy { it.lapId }
+    val uploadJob = publishJobs.firstOrNull { it.id == uploadJobId }
+
+    LaunchedEffect(uploadJob?.status) {
+        val job = uploadJob ?: return@LaunchedEffect
+        if (job.active) return@LaunchedEffect
+        status = job.statusLabel()
+        if (job.status == PublishStatus.Succeeded) reloadKey++
+    }
 
     val local = remember(laps) {
         laps.filter { store.hasLap(LapId(it.id)) }.map { it.id }.toSet()
@@ -213,6 +230,10 @@ fun CommunityScreen(
     }
 
     fun unpublish(row: BoardLap, local: LapSummary?) {
+        if (local != null) {
+            PublishRuntime.cancelForLap(context, local.lapId.value)
+            PublishRuntime.forgetServerId(context, local.lapId.value)
+        }
         scope.launch {
             when (val result = api.unpublish(row.id)) {
                 is CommunityOutcome.Ok -> {
@@ -243,18 +264,9 @@ fun CommunityScreen(
     }
 
     fun uploadReplay(lap: LapSummary) {
-        val publishedRef = lap.published ?: return
-        val replay = File(store.lapDir(lap.lapId), "replay.mp4")
-        uploadingId = publishedRef.id
-        status = "Uploading replay…"
-        scope.launch {
-            when (val result = UploadClip(api).upload(publishedRef.id, replay)) {
-                is CommunityOutcome.Ok -> status = "Replay uploaded."
-                else -> status = result.displayMessage
-            }
-            uploadingId = null
-            reloadKey++
-        }
+        if (lap.published == null) return
+        status = null
+        uploadJobId = PublishRuntime.enqueue(context, lap.lapId.value, PublishOrigin.Manual, PublishKind.Replay).id
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -325,7 +337,7 @@ fun CommunityScreen(
                 rows = ownLaps,
                 localFor = { localByPublishedId[it] },
                 profiles = profiles,
-                uploadingId = uploadingId,
+                uploadingJobs = uploadingJobs,
                 onUploadReplay = ::uploadReplay,
                 onUnpublish = ::unpublish,
                 onDownload = ::download,
@@ -569,7 +581,7 @@ private fun YoursContent(
     rows: List<BoardLap>,
     localFor: (String) -> LapSummary?,
     profiles: DriverProfileStore,
-    uploadingId: String?,
+    uploadingJobs: Map<String, PublishJob>,
     onUploadReplay: (LapSummary) -> Unit,
     onUnpublish: (BoardLap, LapSummary?) -> Unit,
     onDownload: (BoardLap) -> Unit,
@@ -613,12 +625,13 @@ private fun YoursContent(
                         ) { Text("Download") }
                     } else {
                         if (local.hasReplay) {
+                            val upload = uploadingJobs[local.lapId.value]
                             TextButton(
-                                enabled = uploadingId == null,
+                                enabled = uploadingJobs.isEmpty(),
                                 onClick = { onUploadReplay(local) },
                                 modifier = Modifier.testTag("yours-upload-${local.lapId.value}"),
                             ) {
-                                Text(if (uploadingId == local.published?.id) "Uploading…" else "Upload replay")
+                                Text(upload?.statusLabel() ?: "Upload replay")
                             }
                         }
                         TextButton(

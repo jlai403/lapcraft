@@ -35,8 +35,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.account.SettingsSync
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.core.capture.CaptureState
@@ -97,6 +99,13 @@ fun App(
         editingLapId = id
     }
     var analyticsPrompt by remember { mutableStateOf(!settings.analyticsPromptShown) }
+    var autoPublishPrompt by remember {
+        mutableStateOf(settings.autoPublishPromptPending && !settings.autoPublishPromptShown)
+    }
+    val publishJobs by PublishRuntime.jobs.collectAsStateWithLifecycle()
+    LaunchedEffect(publishJobs) {
+        if (settings.autoPublishPromptPending && !settings.autoPublishPromptShown) autoPublishPrompt = true
+    }
     var currentTyre by remember { mutableStateOf(settings.currentTyre) }
     var currentTcs by remember { mutableStateOf(settings.currentTcs) }
     var currentBrakeBalance by remember { mutableStateOf(settings.currentBrakeBalance) }
@@ -257,6 +266,38 @@ fun App(
                         onResumeSync = { lapId -> screen = Screen.ImportSync(lapId, null) },
                         developerTools = settings.developerTools,
                         onMessage = { msg -> android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show() },
+                    )
+                }
+                if (autoPublishPrompt) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            settings.autoPublishPromptShown = true
+                            settings.autoPublishPromptPending = false
+                            autoPublishPrompt = false
+                        },
+                        title = { Text("Auto publish?") },
+                        text = {
+                            Text(
+                                "Publish new laps you drove and upload their replays automatically " +
+                                    "while you are signed in. Laps without a track or driver stay local. " +
+                                    "You can change this in Settings.",
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                settings.autoPublish = true
+                                settings.autoPublishPromptShown = true
+                                settings.autoPublishPromptPending = false
+                                autoPublishPrompt = false
+                            }) { Text("Turn on") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                settings.autoPublishPromptShown = true
+                                settings.autoPublishPromptPending = false
+                                autoPublishPrompt = false
+                            }) { Text("Not now") }
+                        },
                     )
                 }
                 if (analyticsPrompt) {

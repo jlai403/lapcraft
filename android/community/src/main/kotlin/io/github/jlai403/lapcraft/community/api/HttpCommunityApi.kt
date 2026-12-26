@@ -163,6 +163,13 @@ class HttpCommunityApi(
         return CommunityOutcome.Ok(PublishedLap(lap.id, lap.publishedAt))
     }
 
+    override suspend fun publishStatus(serverId: String): CommunityOutcome<RemoteLap> {
+        val response = send("GET", "/v1/laps/$serverId")
+        if (!response.ok) return refused(response)
+        val lap = decode<LapBody>(response) ?: return CommunityOutcome.Failed("The server returned an unreadable lap.")
+        return CommunityOutcome.Ok(RemoteLap(lap.id, lap.state, lap.publishedAt))
+    }
+
     override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> {
         val body = json.encodeToString(ClipStartBody(bytes))
         val response = send("POST", "/v1/laps/$serverId/clip", body.encodeToByteArray(), JSON)

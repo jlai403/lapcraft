@@ -16,11 +16,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
 import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.displayMessage
@@ -37,6 +39,7 @@ internal fun AccountDialog(
     onSignedIn: (email: String, token: String) -> Unit = { _, _ -> },
     onSignedOut: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var address by remember { mutableStateOf(email) }
     var code by remember { mutableStateOf("") }
@@ -150,6 +153,7 @@ internal fun AccountDialog(
             if (signedIn) {
                 TextButton(
                     onClick = {
+                        PublishRuntime.cancelAuto(context)
                         tokens.clear()
                         onSignedOut()
                         onDismiss()

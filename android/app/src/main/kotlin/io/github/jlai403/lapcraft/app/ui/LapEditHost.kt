@@ -10,12 +10,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.jlai403.lapcraft.app.account.AccountIdentity
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.account.resolveAccountId
 import io.github.jlai403.lapcraft.app.catalog.CarCatalog
-import io.github.jlai403.lapcraft.app.community.PublishFlow
 import io.github.jlai403.lapcraft.app.catalog.lapStore
+import io.github.jlai403.lapcraft.app.publish.PublishKind
+import io.github.jlai403.lapcraft.app.publish.PublishOrigin
+import io.github.jlai403.lapcraft.app.publish.PublishRuntime
+import io.github.jlai403.lapcraft.app.publish.PublishStatus
+import io.github.jlai403.lapcraft.app.publish.statusLabel
 import io.github.jlai403.lapcraft.app.events.EventCache
 import io.github.jlai403.lapcraft.app.events.EventRefresh
 import io.github.jlai403.lapcraft.app.events.EventTagger
@@ -23,7 +28,6 @@ import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.app.track.TrackCatalog
 import io.github.jlai403.lapcraft.app.track.TrackNamer
-import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.core.events.CachedEvent
 import io.github.jlai403.lapcraft.core.events.EventSuggestion
@@ -65,22 +69,34 @@ fun LapEditHost(
     var suggestions by remember { mutableStateOf<List<EventSuggestion>>(emptyList()) }
     var reencoding by remember { mutableStateOf(false) }
     var reencodeResult by remember { mutableStateOf<Boolean?>(null) }
-    var publishing by remember { mutableStateOf(false) }
-    var publishMessage by remember { mutableStateOf<String?>(null) }
+    var publishNotice by remember { mutableStateOf<String?>(null) }
+    val publishJobs by PublishRuntime.jobs.collectAsStateWithLifecycle()
+    val publishJob = publishJobs.lastOrNull { it.lapId == lapId.value && it.kind == PublishKind.Lap }
+    val publishing = publishJob?.active == true
+    val publishMessage = publishNotice ?: publishJob
+        ?.takeIf { it.status == PublishStatus.Failed || it.status == PublishStatus.Canceled }
+        ?.statusLabel()
+
+    LaunchedEffect(publishJob?.id, publishJob?.status, accountId) {
+        if (publishJob?.status == PublishStatus.Succeeded) {
+            summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
+            publishNotice = null
+        }
+    }
 
     LaunchedEffect(lapId) {
         when (val identity = resolveAccountId(communityApi, tokens)) {
             is AccountIdentity.Resolved -> {
                 accountId = identity.accountId
-                publishMessage = null
+                publishNotice = null
             }
             AccountIdentity.SignedOut -> {
                 accountId = null
-                publishMessage = null
+                publishNotice = null
             }
             is AccountIdentity.Unavailable -> {
                 accountId = null
-                publishMessage = identity.message
+                publishNotice = identity.message
             }
         }
         summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
@@ -192,29 +208,22 @@ fun LapEditHost(
         publishMessage = publishMessage,
         onPublish = {
             if (publishing) return@EditLapSheet
-            publishing = true
-            publishMessage = null
+            publishNotice = null
             scope.launch {
                 val identity = resolveAccountId(communityApi, tokens)
                 val resolved = (identity as? AccountIdentity.Resolved)?.accountId
                 if (resolved == null) {
-                    publishing = false
                     val text = when (identity) {
                         AccountIdentity.SignedOut -> "Sign in from Settings to publish."
                         is AccountIdentity.Unavailable -> identity.message
                         is AccountIdentity.Resolved -> "Sign in from Settings to publish."
                     }
-                    publishMessage = text
+                    publishNotice = text
                     onMessage(text)
                     return@launch
                 }
                 accountId = resolved
-                val outcome = PublishFlow(store, communityApi, resolved) { psn ->
-                    psn?.let { profileStore.profile(it)?.countryCode }
-                }.publish(lapId) { publishMessage = it }
-                publishMessage = outcome.message
-                publishing = false
-                summary = withContext(Dispatchers.IO) { store.summaries(accountId).firstOrNull { it.lapId == lapId } }
+                PublishRuntime.enqueue(context, lapId.value, PublishOrigin.Manual, PublishKind.Lap)
             }
         },
     )
