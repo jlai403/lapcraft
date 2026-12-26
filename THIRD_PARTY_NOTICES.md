@@ -33,12 +33,12 @@ the car catalogue are provided by [GT GridStats](https://gt-gridstats.com).
 `desktop/crates/lapcraft-app/assets/car-catalog.json` contain the bundled car
 name catalogue generated from GT GridStats. The GridStats API key is
 optional and supplied by the user. Android stores it in the app-private
-`DriverProfileStore` preferences (`apiKey`); desktop stores it in the system
-credential store (macOS Keychain, Linux Secret Service) under the
-`gridstats-api-key` entry, or keeps it in memory for the session when that
-store is unavailable. It is never written to settings, archives, logs,
-diagnostics or analytics. Use of GT GridStats data is subject to GT GridStats
-terms.
+`DriverProfileStore` preferences under the `gridstats_api_key` key; desktop
+stores it in the system credential store (macOS Keychain, Linux Secret
+Service) under the `gridstats-api-key` entry, or keeps it in memory for the
+session when that store is unavailable. It is never written to settings,
+archives, logs, diagnostics or analytics. Use of GT GridStats data is subject
+to GT GridStats terms.
 
 The official [Gran Turismo 7 site](https://www.gran-turismo.com) provides the
 World Series championship schedule used by optional event tags.

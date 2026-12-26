@@ -4222,7 +4222,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if self.community_action_available() && !self.signed_in() {
-            self.set_section(Section::Community, window, cx);
+            self.open_section(Section::Community, window, cx);
             self.open_account_focus(window, cx);
         }
     }
@@ -4438,7 +4438,7 @@ pub(crate) fn run_community_palette(
                 app.set_notice("Already signed in", NoticeKind::Info);
                 cx.notify();
             } else {
-                app.set_section(Section::Community, window, cx);
+                app.open_section(Section::Community, window, cx);
                 app.open_account_focus(window, cx);
             }
         }

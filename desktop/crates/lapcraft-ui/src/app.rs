@@ -4859,7 +4859,9 @@ impl AppState {
             PaletteCommand::CycleSort => self.cycle_sort(cx),
             PaletteCommand::FocusSearch => {
                 if self.section != Section::Library {
-                    self.set_section(Section::Library, window, cx);
+                    self.open_section(Section::Library, window, cx);
+                } else if self.first_run_active() {
+                    self.complete_first_run(cx);
                 }
                 let handle = self.search_field.read(cx).focus_handle();
                 window.focus(&handle, cx);
