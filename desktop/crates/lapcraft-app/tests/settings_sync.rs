@@ -241,6 +241,7 @@ fn allowlist_matches_android_exact_keys_and_defaults() {
 
     let excluded = sync_excluded_keys();
     assert!(excluded.contains("ps5_ip"));
+    assert!(excluded.contains("first_run_complete"));
     assert!(excluded.contains("analytics_enabled"));
     assert!(excluded.contains("analytics_prompt_shown"));
     assert!(excluded.contains("analytics_internal"));
@@ -279,6 +280,7 @@ fn exclusive_keys_never_enter_snapshot_pushes_or_applied_state() {
 
     let mut remote = BTreeMap::from([
         ("ps5_ip".to_owned(), "10.0.0.1".to_owned()),
+        ("first_run_complete".to_owned(), "true".to_owned()),
         ("analytics_enabled".to_owned(), "false".to_owned()),
         ("analytics_internal".to_owned(), "false".to_owned()),
         ("developer_tools".to_owned(), "false".to_owned()),
@@ -296,6 +298,7 @@ fn exclusive_keys_never_enter_snapshot_pushes_or_applied_state() {
     sync.merge(&api, &mut settings, true);
 
     assert_eq!(settings.ps5_ip, "192.168.1.50");
+    assert!(!settings.first_run_complete);
     assert_eq!(settings.account_email, "driver@example.com");
     assert!(settings.analytics_enabled);
     assert!(settings.analytics_prompt_shown);

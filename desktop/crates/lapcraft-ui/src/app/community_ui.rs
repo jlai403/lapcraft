@@ -26,7 +26,6 @@ use super::{
 };
 use crate::theme;
 
-pub(crate) const COMMUNITY_BASE_URL: &str = "https://preview.api.lapcraft.jlai.ca";
 const COMMUNITY_LINK_BASE: &str = "https://lapcraft.jlai.ca/l/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4180,7 +4179,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_section(Section::Community, window, cx);
+        self.open_section(Section::Community, window, cx);
     }
 
     pub(crate) fn on_toggle_community_tab(
@@ -4223,7 +4222,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if self.community_action_available() && !self.signed_in() {
-            self.set_section(Section::Community, window, cx);
+            self.open_section(Section::Community, window, cx);
             self.open_account_focus(window, cx);
         }
     }
@@ -4433,13 +4432,13 @@ pub(crate) fn run_community_palette(
     cx: &mut Context<AppState>,
 ) -> bool {
     match command {
-        PaletteCommand::GoCommunity => app.set_section(Section::Community, window, cx),
+        PaletteCommand::GoCommunity => app.open_section(Section::Community, window, cx),
         PaletteCommand::CommunitySignIn => {
             if app.signed_in() {
                 app.set_notice("Already signed in", NoticeKind::Info);
                 cx.notify();
             } else {
-                app.set_section(Section::Community, window, cx);
+                app.open_section(Section::Community, window, cx);
                 app.open_account_focus(window, cx);
             }
         }

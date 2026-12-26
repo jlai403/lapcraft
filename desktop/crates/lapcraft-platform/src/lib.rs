@@ -3,6 +3,8 @@ use lapcraft_app::secrets::{SecretError, SecretStore};
 
 mod instance;
 mod status_item;
+mod update_feed;
+mod update_install;
 
 pub use instance::{
     INSTANCE_SEND_RETRY_INTERVAL, INSTANCE_SEND_RETRY_TIMEOUT, InstanceBridge, InstanceCommand,
@@ -14,6 +16,21 @@ pub use status_item::SystemStatusItem;
 pub use status_item::{
     ConnectionMenuState, MenuAction, MenuEntry, MenuState, StatusHandler, StatusItem,
     UnavailableStatusItem, system_status_item,
+};
+pub use update_feed::{
+    DownloadedUpdate, MAX_UPDATE_ASSET_BYTES, MAX_UPDATE_FEED_BYTES, UpdateAssetError,
+    UpdateDownloadError, UpdateDownloadEvent, UpdateDownloadHandle, UpdateFeed, UpdateFeedError,
+    UpdateProgress, UpdateRequest, UpdateResponse, UpdateTransport, UreqUpdateTransport,
+    VerifiedAsset, download_update_asset, fetch_and_verify_update, parse_update_feed,
+    staged_bundle_sha256, start_update_download, verify_staged_bundle, verify_update_asset_file,
+    verify_update_feed,
+};
+pub use update_install::{
+    InstallError, InstallFileOps, InstallOutcome, InstallPlan, InstallPlatform, MacBundleExtractor,
+    PACKAGE_MANAGER_ENV, RelaunchCommand, SystemInstallFileOps, SystemMacBundleExtractor,
+    clear_staged_update, install_verified_update, install_verified_update_with,
+    install_verified_update_with_extractor, recover_interrupted_update,
+    recover_interrupted_update_with,
 };
 
 pub trait ActivationPolicy: Send + Sync {

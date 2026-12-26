@@ -48,6 +48,8 @@ jobs:
           workspaces: desktop
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Check package script syntax
+        run: for script in scripts/*.sh; do sh -n "$script"; done
 
   test:
     name: desktop-test

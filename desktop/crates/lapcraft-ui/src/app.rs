@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -17,14 +17,17 @@ use lapcraft_app::analytics::AnalyticsSender;
 use lapcraft_app::secrets::MemorySecretStore;
 use lapcraft_app::secrets::{CommunitySession, GRIDSTATS_API_KEY, SecretError, SecretStore};
 use lapcraft_app::{
-    AnalyticsGate, CaptureConfig, CaptureEvent, CaptureHandle, CaptureRuntime, Catalog, FileRoute,
-    GridStatsClient, HttpTransport, LapEvent, LapEventType, LapStats, LibrarySort,
-    PS5_ADDRESS_NOTICE, PlaybackClock, PostHogSender, ProfileError, ReencodeEvent, ReencodeHandle,
-    RefreshResult, ReplayHandle, SettingsSync, UreqCommunityTransport, UreqTransport, auto_tag_lap,
+    AnalyticsGate, BuildChannel, BuildInfo, CaptureConfig, CaptureEvent, CaptureHandle,
+    CaptureRuntime, Catalog, FileRoute, GridStatsClient, HttpTransport, LapEvent, LapEventType,
+    LapStats, LibrarySort, PS5_ADDRESS_NOTICE, PlaybackClock, PostHogSender, ProfileError,
+    ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle, SettingsSync,
+    UpdateCheckCompletion, UpdateCoordinator, UpdateError, UpdateStatus, UpdateUnavailableReason,
+    UreqCommunityTransport, UreqTransport, VerifiedUpdate, auto_tag_lap,
     capture_config_from_settings, classify_path, classify_urls, event_suggestions,
     fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
     merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
     speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode, stats_at,
+    update_check_due, update_unavailable_reason,
 };
 use lapcraft_community::{CommunityApi, HttpCommunityApi};
 use lapcraft_domain::Sample;
@@ -40,8 +43,10 @@ use lapcraft_formats::{
     polyphony_region_folder_for_country, setup_label,
 };
 use lapcraft_platform::{
-    ActivationPolicy, INSTANCE_SEND_RETRY_INTERVAL, INSTANCE_SEND_RETRY_TIMEOUT, InstanceBridge,
-    InstanceError, SingleInstance,
+    ActivationPolicy, INSTANCE_SEND_RETRY_INTERVAL, INSTANCE_SEND_RETRY_TIMEOUT, InstallOutcome,
+    InstallPlan, InstanceBridge, InstanceError, SingleInstance, UpdateDownloadError,
+    UpdateDownloadEvent, UpdateDownloadHandle, UpdateFeedError, clear_staged_update,
+    fetch_and_verify_update, install_verified_update, start_update_download,
 };
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
@@ -58,8 +63,9 @@ use crate::replay_state::{ReplayImages, ReplayScreenState};
 #[cfg(test)]
 use crate::shell::NoopStatusItem;
 use crate::shell::{
-    ActivationConfig, AppServices, InstanceSource, Shell, ShellCommand, ShellOs,
-    instance_bridge_path, launch_command, register_app_quit,
+    ActivationConfig, AppServices, InstanceSource, Shell, ShellCommand, ShellOs, UpdateEnvironment,
+    instance_bridge_path, launch_command, recover_update_on_startup, register_app_quit,
+    update_staging_root,
 };
 use crate::theme;
 
@@ -177,6 +183,7 @@ actions!(
         ToggleAnalyticsInternal,
         OpenGridStats,
         OpenGranTurismo,
+        CheckForUpdates,
         FocusWindow,
         Quit,
     ]
@@ -226,6 +233,7 @@ enum Overlay {
     FetchLap,
     ConfirmUnpublish,
     ConfirmRemoveFetched,
+    UpdatePrompt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +278,11 @@ pub(crate) enum NoticeKind {
 struct Notice {
     text: String,
     kind: NoticeKind,
+}
+
+struct UpdateCheckMessage {
+    manual: bool,
+    result: Result<Option<VerifiedUpdate>, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,11 +391,12 @@ enum PaletteCommand {
     ToggleAnalyticsInternal,
     OpenGridStats,
     OpenGranTurismo,
+    CheckForUpdates,
     Quit,
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 105] = [
+    const ALL: [Self; 106] = [
         Self::GoLibrary,
         Self::GoCommunity,
         Self::CommunitySignIn,
@@ -487,6 +501,7 @@ impl PaletteCommand {
         Self::ToggleAnalyticsInternal,
         Self::OpenGridStats,
         Self::OpenGranTurismo,
+        Self::CheckForUpdates,
         Self::Quit,
     ];
 
@@ -596,6 +611,7 @@ impl PaletteCommand {
             Self::ToggleAnalyticsInternal => "Toggle analytics internal",
             Self::OpenGridStats => "Open GT GridStats",
             Self::OpenGranTurismo => "Open Gran Turismo 7",
+            Self::CheckForUpdates => "Check for updates",
             Self::Quit => "Quit LapCraft",
         }
     }
@@ -1329,6 +1345,12 @@ pub(crate) struct AppState {
     quit_warning: Option<QuitWarningKind>,
     overlay_focus: Vec<Option<FocusHandle>>,
     palette_selected: usize,
+    update_environment: UpdateEnvironment,
+    update_coordinator: UpdateCoordinator,
+    update_check_task: Option<Receiver<UpdateCheckMessage>>,
+    update_download: Option<UpdateDownloadHandle>,
+    update_install_task: Option<Receiver<Result<InstallOutcome, String>>>,
+    update_install_plan: Option<InstallPlan>,
     pending_delete: Option<String>,
     import_task: Option<Receiver<Result<ImportReport, String>>>,
     export_selected: HashSet<String>,
@@ -1516,6 +1538,7 @@ impl AppState {
             analytics: service_analytics,
             commands,
             command_rx: _,
+            update: update_environment,
         } = services.as_ref();
         let paths = paths.clone();
         let catalog = catalog.clone();
@@ -1523,24 +1546,29 @@ impl AppState {
         let secrets = secrets.clone();
         let service_analytics = service_analytics.clone();
         let commands = commands.clone();
+        let update_environment = update_environment.clone();
         let ActivationConfig {
             policy: activation_policy,
             hide_from_dock_supported,
         } = activation.clone();
         let store = LapStore::new(paths.data_dir.clone());
         let settings_path = paths.config_dir.join("settings.json");
-        let settings = Settings::load(&settings_path);
+        let mut settings = Settings::load(&settings_path);
+        let update_coordinator = UpdateCoordinator::new();
         let community_session = Arc::new(CommunitySession::new(secrets.clone()));
         let community_api = community_api.unwrap_or_else(|| {
             let session = community_session.clone();
             Arc::new(HttpCommunityApi::new(
-                community_ui::COMMUNITY_BASE_URL,
+                BuildInfo::current().api_base,
                 UreqCommunityTransport::new(),
                 move || session.token(),
             ))
         });
         let analytics_sender = analytics_sender.or(service_analytics).unwrap_or_else(|| {
-            Arc::new(PostHogSender::from_build_env(transport.clone(), "preview"))
+            Arc::new(PostHogSender::from_build_env(
+                transport.clone(),
+                BuildInfo::current().channel.as_str(),
+            ))
         });
         let analytics = AnalyticsGate::new(analytics_sender, &settings);
         let settings_sync = SettingsSync::load(paths.cache_dir.join("settings_sync.json"));
@@ -1551,6 +1579,10 @@ impl AppState {
         let summaries = store.summaries();
         let _ = repair_daily_tags(&store, &summaries);
         let library = store.summaries();
+        if !library.is_empty() && !settings.first_run_complete {
+            settings.first_run_complete = true;
+            let _ = settings.save(&settings_path);
+        }
         let focus_handle = cx.focus_handle().tab_stop(false);
         let nav_handles = Section::ALL
             .iter()
@@ -1657,6 +1689,12 @@ impl AppState {
             quit_warning: None,
             overlay_focus: Vec::new(),
             palette_selected: 0,
+            update_environment,
+            update_coordinator,
+            update_check_task: None,
+            update_download: None,
+            update_install_task: None,
+            update_install_plan: None,
             pending_delete: None,
             import_task: None,
             export_selected: HashSet::new(),
@@ -1709,6 +1747,7 @@ impl AppState {
         app.start_next_secret_op();
         app.maybe_start_stale_event_refresh(cx);
         app.refresh_diagnostics();
+        app.maybe_start_update_check(false, cx);
         app
     }
 
@@ -1898,6 +1937,10 @@ impl AppState {
         if self.poll_community_tasks(window, cx) {
             changed = true;
         }
+        if self.poll_update_tasks(window, cx) {
+            changed = true;
+        }
+        self.maybe_start_update_check(false, cx);
         if changed {
             cx.notify();
         }
@@ -2023,6 +2066,9 @@ impl AppState {
     }
 
     fn set_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::UpdatePrompt) {
+            return;
+        }
         self.section = section;
         self.player = None;
         self.community_clear_overlay_state();
@@ -2456,7 +2502,59 @@ impl AppState {
         cx.notify();
     }
 
+    fn first_run_active(&self) -> bool {
+        self.library.is_empty() && !self.settings.first_run_complete
+    }
+
+    fn complete_first_run(&mut self, cx: &mut Context<Self>) {
+        if self.settings.first_run_complete {
+            return;
+        }
+        self.settings.first_run_complete = true;
+        if !self.save_settings(cx) {
+            self.settings.first_run_complete = false;
+        }
+    }
+
+    fn open_first_run_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete_first_run(cx);
+        self.set_section(Section::Record, window, cx);
+    }
+
+    fn open_first_run_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.complete_first_run(cx);
+        self.open_overlay(Overlay::ImportArchive, window, cx);
+    }
+
+    fn open_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::UpdatePrompt) {
+            return;
+        }
+        if self.first_run_active() {
+            if section == Section::Record {
+                self.open_first_run_record(window, cx);
+                return;
+            }
+            self.complete_first_run(cx);
+        }
+        self.set_section(section, window, cx);
+    }
+
+    fn open_import_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return;
+        }
+        if self.first_run_active() {
+            self.open_first_run_import(window, cx);
+        } else {
+            self.open_overlay(Overlay::ImportArchive, window, cx);
+        }
+    }
+
     fn open_overlay(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
+        if overlay != Overlay::UpdatePrompt && self.update_prompt_active() {
+            return;
+        }
         if let Some(current) = self.overlay {
             if current == overlay {
                 return;
@@ -2487,7 +2585,8 @@ impl AppState {
             | Overlay::PublishLap
             | Overlay::FetchLap
             | Overlay::ConfirmUnpublish
-            | Overlay::ConfirmRemoveFetched => {
+            | Overlay::ConfirmRemoveFetched
+            | Overlay::UpdatePrompt => {
                 window.focus(&self.overlay_handle, cx);
             }
             Overlay::EditLap => {}
@@ -2535,7 +2634,11 @@ impl AppState {
         for route in supported {
             match route {
                 FileRoute::Archive(path) => {
-                    self.open_overlay(Overlay::ImportArchive, window, cx);
+                    if self.first_run_active() {
+                        self.open_first_run_import(window, cx);
+                    } else {
+                        self.open_overlay(Overlay::ImportArchive, window, cx);
+                    }
                     let text = path.to_string_lossy().into_owned();
                     self.import_field
                         .update(cx, |field, cx| field.set_text(&text, window, cx));
@@ -2635,9 +2738,29 @@ impl AppState {
         if self.overlay.is_none() {
             return;
         }
+        if self.overlay == Some(Overlay::UpdatePrompt)
+            && matches!(self.update_coordinator.status(), UpdateStatus::Installing)
+        {
+            return;
+        }
+        let was_update_prompt = self.overlay == Some(Overlay::UpdatePrompt);
         self.community_clear_overlay_state();
         let _ = self.overlay.take();
         self.quit_warning = None;
+        if was_update_prompt {
+            match self.update_coordinator.status() {
+                UpdateStatus::Available => self.update_coordinator.later(),
+                UpdateStatus::Downloading { .. } => {
+                    if let Some(handle) = self.update_download.take() {
+                        handle.cancel();
+                    }
+                    self.update_install_plan = None;
+                    self.update_coordinator.cancel_download();
+                    self.set_notice("Update cancelled", NoticeKind::Info);
+                }
+                _ => {}
+            }
+        }
         if let Some(restore) = self.overlay_focus.pop().flatten() {
             window.focus(&restore, cx);
         } else {
@@ -4045,6 +4168,12 @@ impl AppState {
             PaletteCommand::ToggleHideFromDock if !self.hide_from_dock_supported => {
                 Some("Unavailable on this platform")
             }
+            PaletteCommand::CheckForUpdates if self.update_unavailable_reason().is_some() => {
+                Some(match self.update_environment.build.channel {
+                    BuildChannel::Preview => "Unavailable in preview build",
+                    BuildChannel::Stable => "Unavailable in stable build",
+                })
+            }
             _ => None,
         }
     }
@@ -4157,8 +4286,11 @@ impl AppState {
         } else {
             "not signed in"
         };
+        let build = BuildInfo::current();
         self.diagnostics = format!(
-            "LapCraft diagnostics\nVersion: 0.1.0\nChannel: preview\nData folder: {}\nLaps: {}\nEvents cached: {}\nEvents last updated: {}\nSaved profiles: {}\nGridStats key: {key_state}\nCredential storage: {storage}\nEvent tags: {}\nAccount: {signed_in}\nSettings sync: {}\nUsage analytics: {}\nAnalytics internal: {}\n",
+            "LapCraft diagnostics\nVersion: {}\nChannel: {}\nData folder: {}\nLaps: {}\nEvents cached: {}\nEvents last updated: {}\nSaved profiles: {}\nGridStats key: {key_state}\nCredential storage: {storage}\nEvent tags: {}\nAccount: {signed_in}\nSettings sync: {}\nUsage analytics: {}\nAnalytics internal: {}\n",
+            build.version,
+            build.channel,
             self.paths.data_dir.display(),
             self.library.len(),
             self.event_cache.events.len(),
@@ -4194,10 +4326,421 @@ impl AppState {
         cx.notify();
     }
 
-    fn open_import_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_none() {
-            self.open_overlay(Overlay::ImportArchive, window, cx);
+    fn update_unavailable_reason(&self) -> Option<UpdateUnavailableReason> {
+        update_unavailable_reason(&self.update_environment.build)
+    }
+
+    fn update_now_ms(&self) -> i64 {
+        (self.update_environment.now_ms)()
+    }
+
+    fn update_prompt_active(&self) -> bool {
+        matches!(
+            self.update_coordinator.status(),
+            UpdateStatus::Available | UpdateStatus::Downloading { .. } | UpdateStatus::Installing
+        )
+    }
+
+    fn maybe_start_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.update_coordinator.status().is_busy() {
+            if manual {
+                self.set_notice("An update is already in progress", NoticeKind::Info);
+                cx.notify();
+            }
+            return;
         }
+        if !manual && self.update_coordinator.offer().is_some() {
+            return;
+        }
+        if let Some(reason) = self.update_unavailable_reason() {
+            if manual {
+                self.set_notice(
+                    reason.message(self.update_environment.build.channel),
+                    NoticeKind::Info,
+                );
+                cx.notify();
+            }
+            return;
+        }
+        let now_ms = self.update_now_ms();
+        if !manual && !update_check_due(self.settings.update_last_checked_ms, now_ms) {
+            return;
+        }
+        if !self.update_coordinator.begin_check(manual) {
+            return;
+        }
+        let build = self.update_environment.build;
+        let transport = self.update_environment.transport.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = fetch_and_verify_update(
+                transport.as_ref(),
+                build.update_feed_url,
+                build.public_key_b64,
+                build.channel,
+                build.version,
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                UpdateFeedError::Rejected(UpdateError::NotNewer { .. }) => Ok(None),
+                error => Err(error.to_string()),
+            });
+            let _ = sender.send(UpdateCheckMessage { manual, result });
+        });
+        self.update_check_task = Some(receiver);
+        cx.notify();
+    }
+
+    fn check_for_updates_manual(&mut self, cx: &mut Context<Self>) {
+        self.maybe_start_update_check(true, cx);
+    }
+
+    fn close_overlay_if_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::UpdatePrompt) {
+            self.close_overlay(window, cx);
+        }
+    }
+
+    fn later_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_coordinator.later();
+        self.close_overlay_if_update(window, cx);
+        cx.notify();
+    }
+
+    fn accept_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.update_coordinator.status(), UpdateStatus::Available) {
+            return;
+        }
+        let Some(update) = self.update_coordinator.offer().cloned() else {
+            return;
+        };
+        let staging_root = update_staging_root(&self.paths);
+        let plan = match (self.update_environment.resolve_plan)(&staging_root) {
+            Ok(plan) => plan,
+            Err(error) => {
+                let message = error.to_string();
+                self.update_coordinator.fail_offer(message.clone());
+                self.close_overlay_if_update(window, cx);
+                self.set_notice(
+                    format!("Could not install update: {message}"),
+                    NoticeKind::Error,
+                );
+                cx.notify();
+                return;
+            }
+        };
+        if let InstallPlan::PackageManagerOwned { manager } = plan {
+            self.update_coordinator
+                .finish_package_manager(manager.clone());
+            self.close_overlay_if_update(window, cx);
+            let channel = self.update_environment.build.channel;
+            self.set_notice(
+                format!("Updates for this {channel} build come from {manager}"),
+                NoticeKind::Info,
+            );
+            cx.notify();
+            return;
+        }
+        if let Err(error) = clear_staged_update(&plan) {
+            let message = error.to_string();
+            self.update_coordinator.fail_offer(message.clone());
+            self.close_overlay_if_update(window, cx);
+            self.set_notice(
+                format!("Could not prepare update install: {message}"),
+                NoticeKind::Error,
+            );
+            cx.notify();
+            return;
+        }
+        if !self.update_coordinator.begin_download() {
+            return;
+        }
+        self.update_install_plan = Some(plan);
+        let destination = update_download_path(&staging_root, &update);
+        let transport = self.update_environment.transport.clone();
+        self.update_download = Some(start_update_download(transport, update, destination));
+        cx.notify();
+    }
+
+    fn cancel_update_download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.update_download.take() {
+            handle.cancel();
+        }
+        self.update_install_plan = None;
+        self.update_coordinator.cancel_download();
+        self.close_overlay_if_update(window, cx);
+        self.set_notice("Update cancelled", NoticeKind::Info);
+        cx.notify();
+    }
+
+    fn poll_update_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if let Some(task) = self.update_check_task.as_ref() {
+            match task.try_recv() {
+                Ok(message) => {
+                    self.update_check_task = None;
+                    changed = true;
+                    self.handle_update_check_result(message, cx);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.update_check_task = None;
+                    changed = true;
+                    let manual = matches!(
+                        self.update_coordinator.status(),
+                        UpdateStatus::Checking { manual: true }
+                    );
+                    self.handle_update_check_result(
+                        UpdateCheckMessage {
+                            manual,
+                            result: Err("Update check stopped unexpectedly".to_owned()),
+                        },
+                        cx,
+                    );
+                }
+            }
+        }
+        let mut download_events = Vec::new();
+        if let Some(handle) = self.update_download.as_ref() {
+            while let Some(event) = handle.try_recv() {
+                let finished = matches!(event, UpdateDownloadEvent::Finished(_));
+                download_events.push(event);
+                if finished {
+                    break;
+                }
+            }
+        }
+        for event in download_events {
+            changed = true;
+            match event {
+                UpdateDownloadEvent::Progress(progress) => {
+                    self.update_coordinator
+                        .update_download_progress(progress.downloaded, progress.total);
+                }
+                UpdateDownloadEvent::Finished(result) => {
+                    self.update_download = None;
+                    match result {
+                        Ok(downloaded) => {
+                            self.start_update_install(downloaded, window, cx);
+                        }
+                        Err(UpdateDownloadError::Cancelled) => {
+                            self.update_install_plan = None;
+                            self.update_coordinator.cancel_download();
+                            self.close_overlay_if_update(window, cx);
+                            self.set_notice("Update cancelled", NoticeKind::Info);
+                        }
+                        Err(error) => {
+                            let message = error.to_string();
+                            self.update_install_plan = None;
+                            self.update_coordinator.fail_download(message.clone());
+                            self.close_overlay_if_update(window, cx);
+                            self.set_notice(
+                                format!("Could not download update: {message}"),
+                                NoticeKind::Error,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(task) = self.update_install_task.as_ref() {
+            match task.try_recv() {
+                Ok(result) => {
+                    self.update_install_task = None;
+                    changed = true;
+                    self.handle_update_install_result(result, window, cx);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.update_install_task = None;
+                    changed = true;
+                    self.handle_update_install_result(
+                        Err("Update installer stopped unexpectedly".to_owned()),
+                        window,
+                        cx,
+                    );
+                }
+            }
+        }
+        if self.overlay.is_none()
+            && matches!(self.update_coordinator.status(), UpdateStatus::Available)
+        {
+            self.open_overlay(Overlay::UpdatePrompt, window, cx);
+            changed = true;
+        }
+        changed
+    }
+
+    fn handle_update_check_result(&mut self, message: UpdateCheckMessage, cx: &mut Context<Self>) {
+        let now_ms = self.update_now_ms();
+        self.settings.update_last_checked_ms = now_ms;
+        let save_error = self.settings.save(&self.settings_path).err();
+        let completion = self.update_coordinator.finish_check(message.result);
+        match completion {
+            UpdateCheckCompletion::UpToDate => {
+                if message.manual {
+                    self.set_notice("LapCraft is up to date", NoticeKind::Info);
+                }
+            }
+            UpdateCheckCompletion::Available(_) => {}
+            UpdateCheckCompletion::Failed { manual, message } => {
+                if manual {
+                    self.set_notice(
+                        format!("Could not check for updates: {message}"),
+                        NoticeKind::Error,
+                    );
+                }
+            }
+        }
+        if message.manual
+            && let Some(error) = save_error
+        {
+            self.set_notice(
+                format!("Could not save settings: {error}"),
+                NoticeKind::Error,
+            );
+        }
+        self.refresh_diagnostics();
+        cx.notify();
+    }
+
+    fn start_update_install(
+        &mut self,
+        downloaded: lapcraft_platform::DownloadedUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(update) = self.update_coordinator.offer().cloned() else {
+            return;
+        };
+        let Some(plan) = self.update_install_plan.take() else {
+            let message = "Update install plan is missing".to_owned();
+            self.update_coordinator.fail_download(message.clone());
+            self.close_overlay_if_update(window, cx);
+            self.set_notice(
+                format!("Could not install update: {message}"),
+                NoticeKind::Error,
+            );
+            return;
+        };
+        if !self.update_coordinator.begin_install() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = install_verified_update(&plan, &downloaded.path, &update)
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+        self.update_install_task = Some(receiver);
+        cx.notify();
+    }
+
+    fn handle_update_install_result(
+        &mut self,
+        result: Result<InstallOutcome, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_install_plan = None;
+        match result {
+            Ok(InstallOutcome::Installed { relaunch, .. }) => {
+                self.update_coordinator.finish_installed();
+                self.close_overlay_if_update(window, cx);
+                self.set_notice(
+                    "Update installed. Restarting LapCraft.",
+                    NoticeKind::Success,
+                );
+                self.send_shell_command(ShellCommand::Relaunch(relaunch));
+            }
+            Ok(InstallOutcome::PackageManagerOwned { manager }) => {
+                self.update_coordinator
+                    .finish_package_manager(manager.clone());
+                self.close_overlay_if_update(window, cx);
+                let channel = self.update_environment.build.channel;
+                self.set_notice(
+                    format!("Updates for this {channel} build come from {manager}"),
+                    NoticeKind::Info,
+                );
+            }
+            Err(message) => {
+                self.update_coordinator.fail_install(message.clone());
+                self.close_overlay_if_update(window, cx);
+                self.set_notice(
+                    format!("Could not install update: {message}"),
+                    NoticeKind::Error,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn update_about_description(&self) -> String {
+        let channel = self.update_environment.build.channel;
+        if let Some(reason) = self.update_unavailable_reason() {
+            return reason.message(channel);
+        }
+        match self.update_coordinator.status() {
+            UpdateStatus::Idle | UpdateStatus::UpToDate => {
+                let last_progress = self.settings.update_last_checked_ms;
+                if last_progress > 0 {
+                    format!(
+                        "Check the {channel} channel for a newer version. Last checked {}.",
+                        format_event_timestamp(last_progress)
+                    )
+                } else {
+                    format!("Check the {channel} channel for a newer version.")
+                }
+            }
+            UpdateStatus::Checking { .. } => {
+                format!("Checking the {channel} channel for updates.")
+            }
+            UpdateStatus::Available => match self.update_coordinator.offer() {
+                Some(update) => format!(
+                    "Version {} is available on the {channel} channel.",
+                    update.version
+                ),
+                None => format!("An update is available on the {channel} channel."),
+            },
+            UpdateStatus::Downloading { downloaded, total } => match total {
+                Some(total) if *total > 0 => format!(
+                    "Downloading update: {} of {}.",
+                    format_bytes(*downloaded),
+                    format_bytes(*total)
+                ),
+                _ => format!("Downloading update: {}.", format_bytes(*downloaded)),
+            },
+            UpdateStatus::Installing => {
+                "Installing update. LapCraft restarts when installation finishes.".to_owned()
+            }
+            UpdateStatus::Installed { version } => {
+                format!("Version {version} installed. Restart LapCraft to use it.")
+            }
+            UpdateStatus::PackageManagerOwned { manager, .. } => {
+                format!("Updates for this {channel} build come from {manager}.")
+            }
+            UpdateStatus::Failed { message } => format!("Last update check failed: {message}."),
+        }
+    }
+
+    fn update_about_pill(&self) -> (&'static str, u32) {
+        if self.update_unavailable_reason().is_some() {
+            return ("Unavailable", theme::MUTED);
+        }
+        match self.update_coordinator.status() {
+            UpdateStatus::Idle | UpdateStatus::UpToDate => ("Check", theme::MINT),
+            UpdateStatus::Checking { .. } => ("Checking", theme::MUTED),
+            UpdateStatus::Available => ("Update available", theme::MINT),
+            UpdateStatus::Downloading { .. } => ("Downloading", theme::MINT),
+            UpdateStatus::Installing => ("Installing", theme::MUTED),
+            UpdateStatus::Installed { .. } => ("Installed", theme::MINT),
+            UpdateStatus::PackageManagerOwned { .. } => ("Package manager", theme::MUTED),
+            UpdateStatus::Failed { .. } => ("Retry", theme::MUTED),
+        }
+    }
+
+    fn open_import_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_import_overlay(window, cx);
     }
 
     fn open_export_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4239,7 +4782,10 @@ impl AppState {
                 || self.profile_task.is_some()
                 || self.secret_task.is_some()
                 || !self.secret_queue.is_empty()
-                || self.community_tasks_pending();
+                || self.community_tasks_pending()
+                || self.update_check_task.is_some()
+                || self.update_download.is_some()
+                || self.update_install_task.is_some();
             if !pending || Instant::now() >= deadline {
                 break;
             }
@@ -4258,10 +4804,16 @@ impl AppState {
             return;
         }
         match command {
-            PaletteCommand::GoLibrary => self.set_section(Section::Library, window, cx),
-            PaletteCommand::GoRecord => self.set_section(Section::Record, window, cx),
-            PaletteCommand::GoSettings => self.set_section(Section::Settings, window, cx),
-            PaletteCommand::ImportBackup => self.open_overlay(Overlay::ImportArchive, window, cx),
+            PaletteCommand::GoLibrary => self.open_section(Section::Library, window, cx),
+            PaletteCommand::GoRecord => self.open_section(Section::Record, window, cx),
+            PaletteCommand::GoSettings => self.open_section(Section::Settings, window, cx),
+            PaletteCommand::ImportBackup => {
+                if self.first_run_active() {
+                    self.open_first_run_import(window, cx);
+                } else {
+                    self.open_overlay(Overlay::ImportArchive, window, cx);
+                }
+            }
             PaletteCommand::Connect => {
                 if !self.capture.is_running() {
                     self.toggle_connection(cx);
@@ -4307,7 +4859,9 @@ impl AppState {
             PaletteCommand::CycleSort => self.cycle_sort(cx),
             PaletteCommand::FocusSearch => {
                 if self.section != Section::Library {
-                    self.set_section(Section::Library, window, cx);
+                    self.open_section(Section::Library, window, cx);
+                } else if self.first_run_active() {
+                    self.complete_first_run(cx);
                 }
                 let handle = self.search_field.read(cx).focus_handle();
                 window.focus(&handle, cx);
@@ -4455,6 +5009,7 @@ impl AppState {
             PaletteCommand::ToggleAnalyticsInternal => self.toggle_analytics_internal(cx),
             PaletteCommand::OpenGridStats => self.open_data_source(GRIDSTATS_URL, cx),
             PaletteCommand::OpenGranTurismo => self.open_data_source(GRAN_TURISMO_URL, cx),
+            PaletteCommand::CheckForUpdates => self.check_for_updates_manual(cx),
             PaletteCommand::GoCommunity
             | PaletteCommand::CommunitySignIn
             | PaletteCommand::CommunitySignOut
@@ -4653,11 +5208,11 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_section(Section::Library, window, cx);
+        self.open_section(Section::Library, window, cx);
     }
 
     fn on_select_record(&mut self, _: &SelectRecord, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_section(Section::Record, window, cx);
+        self.open_section(Section::Record, window, cx);
     }
 
     fn on_select_settings(
@@ -4666,7 +5221,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_section(Section::Settings, window, cx);
+        self.open_section(Section::Settings, window, cx);
     }
 
     fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
@@ -4764,6 +5319,12 @@ impl AppState {
             self.community_overlay_primary(window, cx);
             return;
         }
+        if self.overlay == Some(Overlay::UpdatePrompt) {
+            if matches!(self.update_coordinator.status(), UpdateStatus::Available) {
+                self.accept_update(window, cx);
+            }
+            return;
+        }
         if self.overlay.is_some() {
             return;
         }
@@ -4786,7 +5347,13 @@ impl AppState {
             return;
         }
         match self.section {
-            Section::Library => self.open_selected_lap(cx),
+            Section::Library => {
+                if self.first_run_active() {
+                    self.open_first_run_record(window, cx);
+                } else {
+                    self.open_selected_lap(cx);
+                }
+            }
             Section::Community => {
                 if self.community_signed_in() {
                     self.primary_community_row(window, cx);
@@ -4958,9 +5525,7 @@ impl AppState {
     }
 
     fn on_import_backup(&mut self, _: &ImportBackup, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_none() {
-            self.open_overlay(Overlay::ImportArchive, window, cx);
-        }
+        self.open_import_overlay(window, cx);
     }
 
     fn on_back_to_library(
@@ -5305,9 +5870,13 @@ impl AppState {
     fn on_record_connect(
         &mut self,
         _: &RecordConnect,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.overlay.is_none() && self.first_run_active() {
+            self.open_first_run_record(window, cx);
+            return;
+        }
         if self.section == Section::Record && self.overlay.is_none() {
             self.toggle_connection(cx);
         }
@@ -5551,6 +6120,15 @@ impl AppState {
         }
     }
 
+    fn on_check_for_updates(
+        &mut self,
+        _: &CheckForUpdates,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.check_for_updates_manual(cx);
+    }
+
     fn on_open_gridstats(
         &mut self,
         _: &OpenGridStats,
@@ -5589,6 +6167,7 @@ impl AppState {
 
 impl AppState {
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let build = BuildInfo::current();
         let listening = self.capture.is_running();
         let connected = listening && self.capture.snapshot().connected;
         let capture_label = if connected {
@@ -5651,14 +6230,17 @@ impl AppState {
                                             .font_weight(FontWeight::BLACK)
                                             .text_size(px(19.))
                                             .text_color(rgb(theme::TEXT))
-                                            .child("LapCraft"),
+                                            .child(build.app_name),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(10.))
                                             .font_family(theme::MONO)
                                             .text_color(rgb(theme::MUTED_DIM))
-                                            .child("DESKTOP PREVIEW"),
+                                            .child(format!(
+                                                "DESKTOP {}",
+                                                build.channel.as_str().to_ascii_uppercase()
+                                            )),
                                     ),
                             ),
                     )
@@ -5707,7 +6289,7 @@ impl AppState {
                             .cursor_pointer()
                             .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_section(section, window, cx)
+                                this.open_section(section, window, cx)
                             }))
                             .child(
                                 div()
@@ -5787,7 +6369,11 @@ impl AppState {
                                     .text_color(rgb(theme::CYAN))
                                     .text_size(px(10.))
                                     .font_family(theme::MONO)
-                                    .child("PREVIEW 0.1"),
+                                    .child(format!(
+                                        "{} {}",
+                                        build.channel.as_str().to_ascii_uppercase(),
+                                        build.version
+                                    )),
                             )
                             .child(
                                 div()
@@ -5949,7 +6535,76 @@ impl AppState {
             div()
         };
 
-        let body = if total == 0 {
+        let body = if total == 0 && self.first_run_active() {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(
+                    panel()
+                        .w(px(620.))
+                        .p(px(32.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .w(px(44.))
+                                .h(px(44.))
+                                .rounded_lg()
+                                .bg(rgba(0x2634d399))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(theme::MINT))
+                                .font_family(theme::MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .child("G7"),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(20.))
+                                .child("Welcome to LapCraft"),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme::MUTED))
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_align(gpui::TextAlign::Center)
+                                .child("Laps, telemetry and replay clips stay local on this device. No account is required. Usage analytics and crash reports stay off until you opt in from Settings."),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(theme::MUTED))
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_align(gpui::TextAlign::Center)
+                                .child("The PS5 address is only needed when you connect from Record. Set it in Settings."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .pt(px(8.))
+                                .child(
+                                    action_button("first-run-open-record", "Open Record", "C", true)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_first_run_record(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    action_button("first-run-import-backup", "Import backup", "I", false)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_first_run_import(window, cx)
+                                        })),
+                                ),
+                        ),
+                )
+        } else if total == 0 {
             div()
                 .flex()
                 .flex_1()
@@ -6791,6 +7446,17 @@ impl AppState {
         let profiles_refreshing = self.profile_task.is_some();
         let developer = self.settings.developer_tools;
         let analytics_internal = self.settings.analytics_internal.unwrap_or(false);
+        let update_description = self.update_about_description();
+        let (update_pill_label, update_pill_color) = self.update_about_pill();
+        let update_status = self.update_coordinator.status().clone();
+        let update_unavailable = self.update_unavailable_reason().is_some();
+        let update_show_prompt = matches!(update_status, UpdateStatus::Available);
+        let update_can_check = !update_unavailable
+            && !update_status.is_busy()
+            && !matches!(
+                update_status,
+                UpdateStatus::Available | UpdateStatus::Installed { .. }
+            );
 
         let mut owner_row = settings_row("Owner profile", "Profile from GT GridStats.");
         if let Some(profile) = owner.as_ref() {
@@ -7487,37 +8153,54 @@ impl AppState {
             }))
             .child(
                 settings_panel("ABOUT")
-                    .child(
-                        settings_row("Version", "LapCraft Desktop preview, channel preview.")
-                            .id("version-row")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _window, cx| this.tap_version(cx)))
-                            .child(
-                                div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme::MUTED))
-                                    .child("0.1.0 · preview"),
-                            ),
-                    )
-                    .child(
+                    .child({
+                        let build = BuildInfo::current();
+                        settings_row(
+                            "Version",
+                            format!("Desktop app for the {} channel.", build.channel),
+                        )
+                        .id("version-row")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _window, cx| this.tap_version(cx)))
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(format!(
+                                    "{} · {}",
+                                    build.version,
+                                    build.channel.as_str()
+                                )),
+                        )
+                    })
+                    .child({
+                        let build = BuildInfo::current();
                         settings_row("Channel", "Update channel for this build.").child(
                             div()
                                 .font_family(theme::MONO)
                                 .text_size(px(12.))
                                 .text_color(rgb(theme::MUTED))
-                                .child("preview"),
-                        ),
-                    )
-                    .child(
-                        settings_row("Build identity", "Version for this build.").child(
+                                .child(build.channel.as_str()),
+                        )
+                    })
+                    .child({
+                        let build = BuildInfo::current();
+                        settings_row(
+                            "Build identity",
+                            "Version and build number for this build.",
+                        )
+                        .child(
                             div()
                                 .font_family(theme::MONO)
                                 .text_size(px(12.))
                                 .text_color(rgb(theme::MUTED))
-                                .child("0.1.0"),
-                        ),
-                    )
+                                .child(format!(
+                                    "{} (build {})",
+                                    build.version, build.build_number
+                                )),
+                        )
+                    })
                     .child(
                         settings_row(
                             "Data folder",
@@ -7556,13 +8239,32 @@ impl AppState {
                         }))
                         .child(pill("Open", theme::MINT, rgba(0x2634d399))),
                     )
-                    .child(
-                        settings_row(
-                            "Check for updates",
-                            "Updates are not enabled in this preview build",
-                        )
-                        .child(pill("Disabled", theme::MUTED, rgb(theme::PANEL_RAISED))),
-                    )
+                    .child({
+                        let mut row = settings_row("Check for updates", update_description)
+                            .id("settings-check-for-updates");
+                        if update_show_prompt {
+                            row = row.cursor_pointer().on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    if matches!(
+                                        this.update_coordinator.status(),
+                                        UpdateStatus::Available
+                                    ) && this.overlay.is_none()
+                                    {
+                                        this.open_overlay(Overlay::UpdatePrompt, window, cx);
+                                    }
+                                },
+                            ));
+                        } else if update_can_check {
+                            row = row.cursor_pointer().on_click(cx.listener(
+                                |this, _, _window, cx| this.check_for_updates_manual(cx),
+                            ));
+                        }
+                        row.child(pill(
+                            update_pill_label,
+                            update_pill_color,
+                            rgb(theme::PANEL_RAISED),
+                        ))
+                    })
                     .child(
                         settings_row(
                             "Copy diagnostics",
@@ -7579,7 +8281,7 @@ impl AppState {
                     .child(
                         settings_row(
                             "GT GridStats",
-                            "Driver profiles, ratings, event data and the car catalogue.",
+                            "Driver profiles, DR/SR ratings, Daily Race and Time Trial data, and the car catalogue.",
                         )
                         .id("settings-data-gridstats")
                         .cursor_pointer()
@@ -7591,7 +8293,7 @@ impl AppState {
                     .child(
                         settings_row(
                             "Gran Turismo 7",
-                            "Official GT7 site and championship schedule.",
+                            "Official GT7 site and World Series championship schedule.",
                         )
                         .id("settings-data-gt7")
                         .cursor_pointer()
@@ -7599,6 +8301,14 @@ impl AppState {
                             this.open_data_source(GRAN_TURISMO_URL, cx)
                         }))
                         .child(pill("gran-turismo.com", theme::MUTED, rgb(theme::PANEL_RAISED))),
+                    )
+                    .child(
+                        settings_row(
+                            "Acknowledgements",
+                            "LapCraft is GPL-3.0-only. FFmpeg libraries are LGPL 2.1 or later, or GPL 2.0 or later when built with GPL components. Geist and Geist Mono use SIL OFL 1.1. THIRD_PARTY_NOTICES.md ships with the app.",
+                        )
+                        .id("ack-acknowledgements")
+                        .child(pill("Bundled", theme::MUTED, rgb(theme::PANEL_RAISED))),
                     )
                     .child(
                         div()
@@ -7719,6 +8429,24 @@ fn format_clock(ms: i32) -> String {
     let seconds = (ms % 60_000) / 1_000;
     let millis = ms % 1_000;
     format!("{minutes}:{seconds:02}.{millis:03}")
+}
+
+fn update_download_path(staging_root: &Path, update: &VerifiedUpdate) -> PathBuf {
+    let name = update
+        .manifest
+        .url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    let name = if name.is_empty() || name == "." || name == ".." {
+        "update-download"
+    } else {
+        name
+    };
+    staging_root.join(name)
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -7908,8 +8636,9 @@ fn delete_confirmation_text(detail: &str, published: bool) -> String {
     }
 }
 
-fn settings_row(title: impl Into<SharedString>, description: &'static str) -> Div {
+fn settings_row(title: impl Into<SharedString>, description: impl Into<SharedString>) -> Div {
     let title: SharedString = title.into();
+    let description: SharedString = description.into();
     div()
         .py(px(10.))
         .flex()
@@ -9228,13 +9957,20 @@ impl AppState {
                     .child("Keyboard shortcuts"),
             )
             .child(shortcut_row(
-                format!("{modifier}1  {modifier}3  {modifier}4"),
-                "Library, Record or Settings",
+                format!("{modifier}1  {modifier}2  {modifier}3  {modifier}4"),
+                "Library, Community, Record or Settings",
             ))
             .child(shortcut_row(format!("{modifier}K"), "Command palette"))
             .child(shortcut_row("F1 or ?", "Shortcut help"))
+            .child(shortcut_row(
+                "Palette: Check for updates",
+                "Run a manual update check",
+            ))
             .child(shortcut_row("Tab / Shift-Tab", "Move focus"))
-            .child(shortcut_row("↑ ↓  ·  Enter", "Select and open a lap"))
+            .child(shortcut_row(
+                "↑ ↓  ·  Enter",
+                "Select and open a lap, or open Record from first run",
+            ))
             .child(shortcut_row(
                 "/  ·  S  ·  I",
                 "Search, sort or import a backup",
@@ -9265,15 +10001,15 @@ impl AppState {
                 "Compare laps, back to library, close",
             ))
             .child(shortcut_row(
-                "E  ·  ⌘E  ·  ⌘⇧X",
+                format!("E  ·  {modifier}E  ·  {modifier}⇧X"),
                 "Edit lap, export library archive, export CSV",
             ))
             .child(shortcut_row(
-                "⌘⇧T  ·  ⌘⇧C  ·  ⌘⇧B  ·  ⌘⇧E",
+                format!("{modifier}⇧T  ·  {modifier}⇧C  ·  {modifier}⇧B  ·  {modifier}⇧E"),
                 "In edit lap: tyre, TCS, brake balance, event kind",
             ))
             .child(shortcut_row(
-                "⌘⇧V  ·  ⌘⇧D",
+                format!("{modifier}⇧V  ·  {modifier}⇧D"),
                 "In edit lap: cycle event or driver suggestion",
             ))
             .child(shortcut_row("U  ·  ⇧H", "Imperial units, telemetry HUD"))
@@ -9318,34 +10054,37 @@ impl AppState {
                 "Community, browse or Yours",
             ))
             .child(shortcut_row(
-                "/  ·  ⌘⇧F  ·  ⌘⇧K",
+                format!("/  ·  {modifier}⇧F  ·  {modifier}⇧K"),
                 "Community search, kind filter, sort",
             ))
             .child(shortcut_row(
-                "⌘⇧R  ·  ⌘⇧M",
+                format!("{modifier}⇧R  ·  {modifier}⇧M"),
                 "Retry Community browse, load more",
             ))
             .child(shortcut_row(
-                "⌘⇧I  ·  ⌘⇧O",
+                format!("{modifier}⇧I  ·  {modifier}⇧O"),
                 "Sign in to Community, sign out",
             ))
             .child(shortcut_row(
-                "⌘⇧P  ·  ⌘⇧U  ·  ⌘⇧L",
+                format!("{modifier}⇧P  ·  {modifier}⇧U  ·  {modifier}⇧L"),
                 "Publish, upload replay, unpublish",
             ))
             .child(shortcut_row(
-                "⌘⇧W  ·  ⌘⇧J",
+                format!("{modifier}⇧W  ·  {modifier}⇧J"),
                 "Download fetched replay, remove fetched lap",
             ))
             .child(shortcut_row(
-                "⌘⇧Y  ·  ⌘⇧G  ·  ⌘⇧N",
+                format!("{modifier}⇧Y  ·  {modifier}⇧G  ·  {modifier}⇧N"),
                 "Settings sync, usage analytics, sync settings now",
             ))
             .child(shortcut_row(
-                "⌘⇧H  ·  ⌘⇧Z  ·  ⌘⇧Q",
+                format!("{modifier}⇧H  ·  {modifier}⇧Z  ·  {modifier}⇧Q"),
                 "Auto-publish, cancel replay upload or download",
             ))
-            .child(shortcut_row("⌘⇧2", "Send a new community sign in code"))
+            .child(shortcut_row(
+                format!("{modifier}⇧2"),
+                "Send a new community sign in code",
+            ))
             .child(
                 div()
                     .pt(px(6.))
@@ -9353,6 +10092,102 @@ impl AppState {
                     .text_color(rgb(theme::MUTED_DIM))
                     .child("Single-key shortcuts do not fire while typing in a field."),
             )
+    }
+
+    fn render_update_prompt(&self, cx: &mut Context<Self>) -> Div {
+        let Some(update) = self.update_coordinator.offer() else {
+            return div();
+        };
+        let status = self.update_coordinator.status().clone();
+        let version = update.version.clone();
+        let notes = update.notes.trim().to_owned();
+        let channel = self.update_environment.build.channel;
+        let title = match status {
+            UpdateStatus::Downloading { .. } => "Downloading update",
+            UpdateStatus::Installing => "Installing update",
+            _ => "Update available",
+        };
+        let mut panel = overlay_shell("update-prompt-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .text_size(px(13.))
+                    .child(format!("Version {version} for the {channel} channel.")),
+            );
+        match status {
+            UpdateStatus::Available => {
+                let notes_text = if notes.is_empty() {
+                    "No release notes were provided.".to_owned()
+                } else {
+                    notes
+                };
+                panel = panel
+                    .child(
+                        div()
+                            .text_color(rgb(theme::TEXT))
+                            .text_size(px(13.))
+                            .child(notes_text),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .pt(px(6.))
+                            .child(
+                                action_button("update-later", "Later", "Esc", false).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.later_update(window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                action_button("update-install", "Install", "↵", true).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.accept_update(window, cx)
+                                    }),
+                                ),
+                            ),
+                    );
+            }
+            UpdateStatus::Downloading { downloaded, total } => {
+                let fraction = total
+                    .filter(|total| *total > 0)
+                    .map_or(0.0, |total| downloaded as f32 / total as f32);
+                let value = match total {
+                    Some(total) => {
+                        format!("{} / {}", format_bytes(downloaded), format_bytes(total))
+                    }
+                    None => format_bytes(downloaded),
+                };
+                panel = panel
+                    .child(bar_row("Downloaded", fraction, theme::MINT, value))
+                    .child(div().flex().justify_end().gap(px(8.)).pt(px(6.)).child(
+                        action_button("update-cancel", "Cancel", "Esc", false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.cancel_update_download(window, cx)
+                            }),
+                        ),
+                    ));
+            }
+            UpdateStatus::Installing => {
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(theme::MUTED))
+                        .text_size(px(13.))
+                        .child("LapCraft will restart when the update finishes installing."),
+                );
+            }
+            _ => {}
+        }
+        panel
     }
 
     fn render_quit_warning(&self, cx: &mut Context<Self>) -> Div {
@@ -10282,6 +11117,7 @@ impl Render for AppState {
             .on_action(cx.listener(Self::on_toggle_analytics_internal))
             .on_action(cx.listener(Self::on_open_gridstats))
             .on_action(cx.listener(Self::on_open_gran_turismo))
+            .on_action(cx.listener(Self::on_check_for_updates))
             .on_action(cx.listener(Self::on_focus_window))
             .on_action(cx.listener(Self::on_quit))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -10327,6 +11163,7 @@ impl Render for AppState {
             Some(Overlay::ConfirmRemoveFetched) => {
                 root = root.child(self.render_confirm_remove_fetched(cx))
             }
+            Some(Overlay::UpdatePrompt) => root = root.child(self.render_update_prompt(cx)),
             None => {}
         }
 
@@ -11814,8 +12651,9 @@ fn queue_initial_open_paths(commands: &Sender<ShellCommand>, paths: Vec<PathBuf>
 }
 
 pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui::Result<()> {
-    let paths = default_paths();
-    let lock = match SingleInstance::acquire(&paths.cache_dir, crate::shell::INSTANCE_ID) {
+    let build = BuildInfo::current();
+    let paths = default_paths(build.channel);
+    let lock = match SingleInstance::acquire(&paths.cache_dir, build.app_id) {
         Ok(lock) => lock,
         Err(InstanceError::AlreadyRunning) => {
             if let Err(error) = InstanceBridge::send_retrying(
@@ -11838,6 +12676,11 @@ pub fn run_app(secrets: Arc<dyn SecretStore>, launch_args: Vec<PathBuf>) -> gpui
             .into());
         }
     };
+    if let Err(error) =
+        recover_update_on_startup(&paths, lapcraft_platform::InstallPlan::for_current_app)
+    {
+        eprintln!("lapcraft: could not recover interrupted update: {error}");
+    }
     let bridge = match InstanceBridge::bind(instance_bridge_path(&paths)) {
         Ok(bridge) => Some(bridge),
         Err(error) => {
@@ -11943,11 +12786,13 @@ mod tests {
     use lapcraft_formats::{
         LapRecord, ReplayAudio, ReplayCodec, ReplayKeyframes, ReplayPreset, ReplayResolution,
     };
+    use lapcraft_platform::{InstallError, UpdateRequest, UpdateResponse, UpdateTransport};
     use lapcraft_storage::LapStore;
     use std::collections::VecDeque;
     use std::fs;
+    use std::io::{self, Read};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -12334,6 +13179,198 @@ mod tests {
             vec![PaletteCommand::CaptureLap, PaletteCommand::CancelCapture]
         );
         assert!(filter_palette("no such command").is_empty());
+    }
+
+    #[test]
+    fn palette_covers_each_command_once_with_unique_labels() {
+        let mut labels = HashSet::new();
+        assert_eq!(PaletteCommand::ALL.len(), 106);
+        for command in PaletteCommand::ALL {
+            let label = command.label();
+            assert!(!label.trim().is_empty());
+            assert!(labels.insert(label), "duplicate palette label: {label}");
+            assert!(
+                filter_palette(&label.to_lowercase()).contains(&command),
+                "palette query did not find: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_run_intro_actions_persist_without_enabling_analytics_or_capture() {
+        let paths = temp_paths("first-run-record");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths.clone(), |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert!(app.first_run_active());
+                assert!(!app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(app.overlay.is_none());
+                assert!(!app.capture.is_running());
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_first_run_record(window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(!app.capture.is_running());
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+
+        let paths = temp_paths("first-run-import");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_first_run_import(window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+    }
+
+    #[test]
+    fn first_run_shortcuts_c_and_i_complete_intro_from_library() {
+        let paths = temp_paths("first-run-c-shortcut");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("c");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(app.overlay.is_none());
+                assert!(!app.capture.is_running());
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+
+        let paths = temp_paths("first-run-i-shortcut");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("i");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Library);
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+    }
+
+    #[test]
+    fn first_run_palette_and_sidebar_routes_complete_intro() {
+        let paths = temp_paths("first-run-palette-record");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("go to record", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(app.overlay.is_none());
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+            });
+        });
+
+        let paths = temp_paths("first-run-palette-import");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("import library backup", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert!(app.settings.first_run_complete);
+            });
+        });
+
+        let paths = temp_paths("first-run-sidebar-record");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_section(Section::Record, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(app.overlay.is_none());
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+
+        let paths = temp_paths("first-run-sidebar-settings");
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_section(Section::Settings, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Settings);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+            });
+        });
+    }
+
+    #[test]
+    fn first_run_enter_opens_record_and_library_with_laps_skips_intro() {
+        let paths = temp_paths("first-run-enter");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+            });
+        });
+
+        let paths = temp_paths("first-run-existing-laps");
+        save_lap(
+            &paths,
+            "lap-existing",
+            "2026-11-22T10:00:00Z",
+            90_000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0)],
+        );
+        with_app(paths, |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert!(!app.first_run_active());
+                assert!(app.settings.first_run_complete);
+            });
+        });
     }
 
     #[test]
@@ -16146,5 +17183,986 @@ mod tests {
             .unwrap();
         assert_eq!(overlay, Some(Overlay::ImportArchive));
         assert_eq!(content, archive.display().to_string());
+    }
+
+    const UPDATE_PUBLIC_KEY: &str = "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=";
+    const UPDATE_FEED_JSON: &str = r#"{"manifest":{"channel":"preview","version":"0.2.0","build":200,"url":"https://updates.example.test/LapCraft-Preview.AppImage","notes":"Faster lap review.","sha256":"c6ccb462c9d9e8e29674c883eb3f0b89ec15079ec0c39acdab70e4311f140d34"},"signature":"zwEkQzV8Z8B5xcUgik648dYn+UFwxnfnHRGqdsMZZJLcEsYavxKauSVZPzoE8jShcaRsXI5Ny19+nqw2otBfCw=="}"#;
+    const UPDATE_FEED_URL: &str = "https://updates.example.test/desktop-latest.json";
+    const UPDATE_ASSET_URL: &str = "https://updates.example.test/LapCraft-Preview.AppImage";
+    const UPDATE_BODY: &[u8] = b"new-appimage-payload";
+
+    fn update_build(
+        channel: BuildChannel,
+        feed_url: &'static str,
+        public_key: &'static str,
+    ) -> BuildInfo {
+        BuildInfo {
+            channel,
+            app_id: channel.app_id(),
+            app_name: channel.app_name(),
+            data_dir_name: channel.data_dir_name(),
+            api_base: "https://updates.example.test",
+            update_feed_url: feed_url,
+            version: "0.1.0",
+            build_number: 100,
+            public_key_b64: public_key,
+        }
+    }
+
+    enum FakeUpdateReply {
+        Ok {
+            status: u16,
+            content_length: Option<u64>,
+            body: Vec<u8>,
+            chunk_size: usize,
+        },
+        Polling {
+            first_chunk: Vec<u8>,
+            content_length: Option<u64>,
+        },
+        Error(String),
+    }
+
+    impl FakeUpdateReply {
+        fn ok(body: impl Into<Vec<u8>>) -> Self {
+            let body = body.into();
+            Self::Ok {
+                status: 200,
+                content_length: Some(body.len() as u64),
+                body,
+                chunk_size: 1024,
+            }
+        }
+
+        fn chunked(body: impl Into<Vec<u8>>, chunk_size: usize) -> Self {
+            let body = body.into();
+            Self::Ok {
+                status: 200,
+                content_length: Some(body.len() as u64),
+                body,
+                chunk_size,
+            }
+        }
+
+        fn polling(first_chunk: Vec<u8>, content_length: Option<u64>) -> Self {
+            Self::Polling {
+                first_chunk,
+                content_length,
+            }
+        }
+
+        fn error(message: &str) -> Self {
+            Self::Error(message.to_owned())
+        }
+    }
+
+    struct ChunkReader {
+        data: Vec<u8>,
+        offset: usize,
+        chunk_size: usize,
+    }
+
+    impl Read for ChunkReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.offset >= self.data.len() {
+                return Ok(0);
+            }
+            let count = buffer
+                .len()
+                .min(self.chunk_size)
+                .min(self.data.len() - self.offset);
+            buffer[..count].copy_from_slice(&self.data[self.offset..self.offset + count]);
+            self.offset += count;
+            Ok(count)
+        }
+    }
+
+    struct PollingReader {
+        first_chunk: Vec<u8>,
+        sent_first: bool,
+    }
+
+    impl Read for PollingReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if !self.sent_first {
+                self.sent_first = true;
+                let count = buffer.len().min(self.first_chunk.len());
+                buffer[..count].copy_from_slice(&self.first_chunk[..count]);
+                return Ok(count);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            Err(io::Error::from(io::ErrorKind::WouldBlock))
+        }
+    }
+
+    struct FakeUpdateTransport {
+        requests: Mutex<Vec<UpdateRequest>>,
+        replies: Mutex<VecDeque<FakeUpdateReply>>,
+    }
+
+    impl FakeUpdateTransport {
+        fn new(replies: impl IntoIterator<Item = FakeUpdateReply>) -> Arc<Self> {
+            Arc::new(Self {
+                requests: Mutex::new(Vec::new()),
+                replies: Mutex::new(replies.into_iter().collect()),
+            })
+        }
+
+        fn requests(&self) -> Vec<UpdateRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.requests()
+                .into_iter()
+                .map(|request| request.url)
+                .collect()
+        }
+    }
+
+    impl UpdateTransport for FakeUpdateTransport {
+        fn get(&self, request: &UpdateRequest) -> Result<UpdateResponse, String> {
+            self.requests.lock().unwrap().push(request.clone());
+            let reply = self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| FakeUpdateReply::Error("unexpected request".to_owned()));
+            match reply {
+                FakeUpdateReply::Ok {
+                    status,
+                    content_length,
+                    body,
+                    chunk_size,
+                } => Ok(UpdateResponse {
+                    status,
+                    content_length,
+                    body: Box::new(ChunkReader {
+                        data: body,
+                        offset: 0,
+                        chunk_size,
+                    }),
+                }),
+                FakeUpdateReply::Polling {
+                    first_chunk,
+                    content_length,
+                } => Ok(UpdateResponse {
+                    status: 200,
+                    content_length,
+                    body: Box::new(PollingReader {
+                        first_chunk,
+                        sent_first: false,
+                    }),
+                }),
+                FakeUpdateReply::Error(message) => Err(message),
+            }
+        }
+    }
+
+    fn update_services(
+        paths: AppPaths,
+        transport: Arc<dyn UpdateTransport>,
+        build: BuildInfo,
+        resolve_plan: impl Fn(&Path) -> Result<InstallPlan, InstallError> + Send + Sync + 'static,
+    ) -> Arc<AppServices> {
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(current_time_ms);
+        update_services_with_clock(paths, transport, build, clock, resolve_plan)
+    }
+
+    fn update_services_with_clock(
+        paths: AppPaths,
+        transport: Arc<dyn UpdateTransport>,
+        build: BuildInfo,
+        now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+        resolve_plan: impl Fn(&Path) -> Result<InstallPlan, InstallError> + Send + Sync + 'static,
+    ) -> Arc<AppServices> {
+        Arc::new(
+            AppServices::new(
+                paths,
+                Arc::new(MemorySecretStore::new()),
+                Arc::new(CaptureRuntime::new()),
+                ActivationConfig::noop(),
+                Arc::new(NoopStatusItem),
+            )
+            .with_update(UpdateEnvironment {
+                build,
+                transport,
+                resolve_plan: Arc::new(resolve_plan),
+                now_ms,
+            }),
+        )
+    }
+
+    fn with_update_app(
+        services: Arc<AppServices>,
+        test: impl FnOnce(Entity<AppState>, &mut VisualTestContext),
+    ) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) =
+            app.add_window_view(|window, cx| AppState::new_with_services(services, window, cx));
+        test(entity, cx);
+    }
+
+    fn accept_update_for(entity: &Entity<AppState>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.accept_update(window, cx));
+        });
+    }
+
+    fn cancel_update_for(entity: &Entity<AppState>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| app.cancel_update_download(window, cx));
+        });
+    }
+
+    fn no_update_partials(root: &Path) -> bool {
+        match fs::read_dir(root) {
+            Ok(entries) => entries
+                .flatten()
+                .all(|entry| !entry.file_name().to_string_lossy().ends_with(".partial")),
+            Err(_) => true,
+        }
+    }
+
+    #[test]
+    fn update_check_schedule_and_availability_name_channel() {
+        assert!(update_check_due(0, 1_000));
+        let checked = 10_000;
+        assert!(!update_check_due(
+            checked,
+            checked + lapcraft_app::UPDATE_CHECK_INTERVAL_MS - 1
+        ));
+        assert!(update_check_due(
+            checked,
+            checked + lapcraft_app::UPDATE_CHECK_INTERVAL_MS
+        ));
+
+        let preview_missing_key = update_build(BuildChannel::Preview, UPDATE_FEED_URL, "");
+        let reason = update_unavailable_reason(&preview_missing_key).expect("missing key");
+        let message = reason.message(BuildChannel::Preview);
+        assert!(message.contains("unavailable"));
+        assert!(message.contains("preview"));
+        assert!(message.contains("signing key"));
+
+        let stable_missing_feed = update_build(
+            BuildChannel::Stable,
+            "https://updates.example.test/stable.json",
+            UPDATE_PUBLIC_KEY,
+        );
+        assert_eq!(update_unavailable_reason(&stable_missing_feed), None);
+        let mut broken_feed = stable_missing_feed;
+        broken_feed.update_feed_url = "";
+        let reason = update_unavailable_reason(&broken_feed).expect("missing feed");
+        assert_eq!(reason, UpdateUnavailableReason::MissingFeed);
+        let message = reason.message(BuildChannel::Stable);
+        assert!(message.contains("unavailable"));
+        assert!(message.contains("stable"));
+        assert!(message.contains("no update feed is configured"));
+        assert!(!message.contains("HTTPS"));
+
+        let mut insecure_feed = stable_missing_feed;
+        insecure_feed.update_feed_url = "http://updates.example.test/stable.json";
+        let reason = update_unavailable_reason(&insecure_feed).expect("insecure feed");
+        assert_eq!(reason, UpdateUnavailableReason::InsecureFeed);
+        let message = reason.message(BuildChannel::Stable);
+        assert!(message.contains("unavailable"));
+        assert!(message.contains("stable"));
+        assert!(message.contains("HTTPS"));
+        assert!(!message.contains("no update feed is configured"));
+
+        let mut preview_insecure = preview_missing_key;
+        preview_insecure.public_key_b64 = UPDATE_PUBLIC_KEY;
+        preview_insecure.update_feed_url = "http://updates.example.test/preview.json";
+        assert_eq!(
+            update_unavailable_reason(&preview_insecure),
+            Some(UpdateUnavailableReason::InsecureFeed)
+        );
+    }
+
+    #[test]
+    fn update_launch_check_respects_24h_interval_and_manual_check_runs() {
+        let paths = temp_paths("update-interval-recent");
+        Settings {
+            update_last_checked_ms: current_time_ms() - 1_000,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let transport = FakeUpdateTransport::new([FakeUpdateReply::ok(UPDATE_FEED_JSON)]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let services = update_services(paths, transport.clone(), build, |_| {
+            Ok(InstallPlan::PackageManagerOwned {
+                manager: "AUR".to_owned(),
+            })
+        });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            assert!(transport.requests().is_empty());
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Idle);
+            });
+
+            entity.update(cx, |app, cx| app.check_for_updates_manual(cx));
+            drive_app(&entity, cx);
+            assert_eq!(transport.urls(), vec![UPDATE_FEED_URL.to_owned()]);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+                assert_eq!(app.update_coordinator.offer().unwrap().version, "0.2.0");
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Available);
+            });
+        });
+
+        let paths = temp_paths("update-interval-stale");
+        Settings {
+            update_last_checked_ms: current_time_ms()
+                - lapcraft_app::UPDATE_CHECK_INTERVAL_MS
+                - 1_000,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let transport = FakeUpdateTransport::new([FakeUpdateReply::ok(UPDATE_FEED_JSON)]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let services = update_services(paths.clone(), transport.clone(), build, |_| {
+            Ok(InstallPlan::PackageManagerOwned {
+                manager: "AUR".to_owned(),
+            })
+        });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            assert_eq!(transport.urls(), vec![UPDATE_FEED_URL.to_owned()]);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+            });
+        });
+        assert!(Settings::load(&paths.config_dir.join("settings.json")).update_last_checked_ms > 0);
+    }
+
+    #[test]
+    fn automatic_update_check_failure_is_quiet_and_manual_failure_shows_error() {
+        let paths = temp_paths("update-auto-manual-error");
+        let transport = FakeUpdateTransport::new([
+            FakeUpdateReply::error("network offline"),
+            FakeUpdateReply::error("network offline"),
+        ]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let services = update_services(paths.clone(), transport.clone(), build, |_| {
+            Ok(InstallPlan::PackageManagerOwned {
+                manager: "AUR".to_owned(),
+            })
+        });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            assert_eq!(transport.requests().len(), 1);
+            entity.read_with(cx, |app, _| {
+                assert!(app.notice.is_none());
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Idle);
+            });
+            assert!(
+                Settings::load(&paths.config_dir.join("settings.json")).update_last_checked_ms > 0
+            );
+
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("check for updates", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            drive_app(&entity, cx);
+            assert_eq!(transport.requests().len(), 2);
+            entity.read_with(cx, |app, _| {
+                let notice = app.notice.as_ref().expect("manual error notice");
+                assert_eq!(notice.kind, NoticeKind::Error);
+                assert!(notice.text.contains("Could not check for updates"));
+                assert!(notice.text.contains("network offline"));
+                assert!(matches!(
+                    app.update_coordinator.status(),
+                    UpdateStatus::Failed { .. }
+                ));
+            });
+        });
+    }
+
+    #[test]
+    fn update_prompt_offer_skips_install_until_accept_and_later_dismisses() {
+        let paths = temp_paths("update-later");
+        let installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
+        fs::write(&installed, b"old-binary").unwrap();
+        let transport = FakeUpdateTransport::new([FakeUpdateReply::ok(UPDATE_FEED_JSON)]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let install_path = installed.clone();
+        let services = update_services(paths, transport.clone(), build, move |_| {
+            Ok(InstallPlan::LinuxAppImage {
+                installed_path: install_path.clone(),
+            })
+        });
+        with_update_app(services.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            assert_eq!(transport.urls(), vec![UPDATE_FEED_URL.to_owned()]);
+            assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+                let offer = app.update_coordinator.offer().unwrap();
+                assert_eq!(offer.version, "0.2.0");
+                assert_eq!(offer.notes, "Faster lap review.");
+            });
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.later_update(window, cx));
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Idle);
+                assert!(app.update_coordinator.offer().is_none());
+            });
+            assert_eq!(transport.requests().len(), 1);
+            assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
+            assert_eq!(services.try_recv_command(), None);
+        });
+    }
+
+    #[test]
+    fn update_accept_downloads_verifies_installs_and_requests_relaunch() {
+        let paths = temp_paths("update-install");
+        let installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
+        fs::write(&installed, b"old-binary").unwrap();
+        let transport = FakeUpdateTransport::new([
+            FakeUpdateReply::ok(UPDATE_FEED_JSON),
+            FakeUpdateReply::chunked(UPDATE_BODY.to_vec(), 4),
+        ]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let install_path = installed.clone();
+        let services = update_services(paths.clone(), transport.clone(), build, move |_| {
+            Ok(InstallPlan::LinuxAppImage {
+                installed_path: install_path.clone(),
+            })
+        });
+        with_update_app(services.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            assert_eq!(transport.requests().len(), 1);
+            assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+            });
+
+            accept_update_for(&entity, cx);
+            drive_app(&entity, cx);
+            let requests = transport.requests();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0].url, UPDATE_FEED_URL);
+            assert_eq!(requests[0].accept, "application/json");
+            assert_eq!(requests[1].url, UPDATE_ASSET_URL);
+            assert_eq!(requests[1].accept, "application/octet-stream");
+            assert_eq!(fs::read(&installed).unwrap(), UPDATE_BODY);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(
+                    app.update_coordinator.status(),
+                    &UpdateStatus::Installed {
+                        version: "0.2.0".to_owned()
+                    }
+                );
+            });
+            match services.try_recv_command() {
+                Some(ShellCommand::Relaunch(command)) => {
+                    assert_eq!(command.program, installed);
+                    assert!(command.args.is_empty());
+                }
+                other => panic!("expected relaunch command, got {other:?}"),
+            }
+            assert!(
+                Settings::load(&paths.config_dir.join("settings.json")).update_last_checked_ms > 0
+            );
+        });
+    }
+
+    #[test]
+    fn update_download_failure_shows_error_notice_and_leaves_installed_app() {
+        let paths = temp_paths("update-download-failure");
+        let installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
+        fs::write(&installed, b"old-binary").unwrap();
+        let transport = FakeUpdateTransport::new([
+            FakeUpdateReply::ok(UPDATE_FEED_JSON),
+            FakeUpdateReply::ok(b"tampered-update".to_vec()),
+        ]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let install_path = installed.clone();
+        let services = update_services(paths.clone(), transport.clone(), build, move |_| {
+            Ok(InstallPlan::LinuxAppImage {
+                installed_path: install_path.clone(),
+            })
+        });
+        with_update_app(services.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            accept_update_for(&entity, cx);
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                let notice = app.notice.as_ref().expect("download error notice");
+                assert_eq!(notice.kind, NoticeKind::Error);
+                assert!(notice.text.contains("Could not download update"));
+                assert!(notice.text.contains("checksum mismatch"));
+                assert!(matches!(
+                    app.update_coordinator.status(),
+                    UpdateStatus::Failed { .. }
+                ));
+            });
+            assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
+            assert_eq!(services.try_recv_command(), None);
+            assert!(no_update_partials(&update_staging_root(&paths)));
+        });
+    }
+
+    #[test]
+    fn update_install_failure_shows_error_notice_and_keeps_installed_app() {
+        let paths = temp_paths("update-install-failure");
+        let missing_installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
+        let transport = FakeUpdateTransport::new([
+            FakeUpdateReply::ok(UPDATE_FEED_JSON),
+            FakeUpdateReply::chunked(UPDATE_BODY.to_vec(), 4),
+        ]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let install_path = missing_installed.clone();
+        let services = update_services(paths.clone(), transport, build, move |_| {
+            Ok(InstallPlan::LinuxAppImage {
+                installed_path: install_path.clone(),
+            })
+        });
+        with_update_app(services.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            accept_update_for(&entity, cx);
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                let notice = app.notice.as_ref().expect("install error notice");
+                assert_eq!(notice.kind, NoticeKind::Error);
+                assert!(notice.text.contains("Could not install update"));
+                assert!(matches!(
+                    app.update_coordinator.status(),
+                    UpdateStatus::Failed { .. }
+                ));
+            });
+            assert!(!missing_installed.exists());
+            assert_eq!(services.try_recv_command(), None);
+        });
+    }
+
+    #[test]
+    fn update_package_manager_owned_install_names_manager_without_download() {
+        let paths = temp_paths("update-package-manager");
+        let installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
+        fs::write(&installed, b"old-binary").unwrap();
+        let transport = FakeUpdateTransport::new([FakeUpdateReply::ok(UPDATE_FEED_JSON)]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let services = update_services(paths, transport.clone(), build, |_| {
+            Ok(InstallPlan::PackageManagerOwned {
+                manager: "AUR".to_owned(),
+            })
+        });
+        with_update_app(services.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            accept_update_for(&entity, cx);
+            drive_app(&entity, cx);
+            assert_eq!(transport.urls(), vec![UPDATE_FEED_URL.to_owned()]);
+            assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                let notice = app.notice.as_ref().expect("package manager notice");
+                assert_eq!(notice.kind, NoticeKind::Info);
+                assert!(notice.text.contains("AUR"));
+                assert!(notice.text.contains("preview"));
+                assert_eq!(
+                    app.update_coordinator.status(),
+                    &UpdateStatus::PackageManagerOwned {
+                        version: "0.2.0".to_owned(),
+                        manager: "AUR".to_owned(),
+                    }
+                );
+            });
+            assert_eq!(services.try_recv_command(), None);
+        });
+    }
+
+    #[test]
+    fn update_download_cancel_cleans_partial_and_closes_prompt() {
+        let paths = temp_paths("update-cancel");
+        let installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
+        fs::write(&installed, b"old-binary").unwrap();
+        let transport = FakeUpdateTransport::new([
+            FakeUpdateReply::ok(UPDATE_FEED_JSON),
+            FakeUpdateReply::polling(UPDATE_BODY[..4].to_vec(), Some(UPDATE_BODY.len() as u64)),
+        ]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let install_path = installed.clone();
+        let services = update_services(paths.clone(), transport.clone(), build, move |_| {
+            Ok(InstallPlan::LinuxAppImage {
+                installed_path: install_path.clone(),
+            })
+        });
+        with_update_app(services.clone(), |entity, cx| {
+            drive_app(&entity, cx);
+            accept_update_for(&entity, cx);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                cx.update(|window, cx| {
+                    entity.update(cx, |app, cx| app.tick(window, cx));
+                });
+                let downloading = entity.read_with(cx, |app, _| {
+                    matches!(
+                        app.update_coordinator.status(),
+                        UpdateStatus::Downloading { downloaded, .. } if *downloaded > 0
+                    )
+                });
+                if downloading {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "download did not report progress"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+                assert!(matches!(
+                    app.update_coordinator.status(),
+                    UpdateStatus::Downloading { .. }
+                ));
+            });
+
+            cancel_update_for(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Idle);
+                let notice = app.notice.as_ref().expect("cancel notice");
+                assert_eq!(notice.text, "Update cancelled");
+            });
+            assert_eq!(fs::read(&installed).unwrap(), b"old-binary");
+            let staging = update_staging_root(&paths);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !no_update_partials(&staging) {
+                assert!(Instant::now() < deadline, "partial file not cleaned");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(services.try_recv_command(), None);
+        });
+    }
+
+    #[test]
+    fn update_unavailable_about_and_palette_name_channel_without_requests() {
+        let paths = temp_paths("update-unavailable");
+        let transport = FakeUpdateTransport::new(Vec::new());
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, "");
+        let services = update_services(paths, transport.clone(), build, |_| {
+            Ok(InstallPlan::PackageManagerOwned {
+                manager: "AUR".to_owned(),
+            })
+        });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            assert!(transport.requests().is_empty());
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.update_about_pill().0, "Unavailable");
+                let description = app.update_about_description();
+                assert!(description.contains("unavailable"));
+                assert!(description.contains("preview"));
+                assert!(description.contains("signing key"));
+                assert_eq!(
+                    app.palette_command_unavailable(PaletteCommand::CheckForUpdates),
+                    Some("Unavailable in preview build")
+                );
+            });
+            assert_eq!(
+                filter_palette("check for updates"),
+                vec![PaletteCommand::CheckForUpdates]
+            );
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("check for updates", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                let notice = app.notice.as_ref().expect("unavailable notice");
+                assert_eq!(notice.kind, NoticeKind::Info);
+                assert!(notice.text.contains("unavailable"));
+                assert!(notice.text.contains("preview"));
+                assert!(notice.text.contains("signing key"));
+            });
+            assert!(transport.requests().is_empty());
+        });
+    }
+
+    #[test]
+    fn manual_update_check_up_to_date_shows_notice() {
+        let paths = temp_paths("update-up-to-date");
+        Settings {
+            update_last_checked_ms: current_time_ms() - 1_000,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let transport = FakeUpdateTransport::new([FakeUpdateReply::ok(UPDATE_FEED_JSON)]);
+        let mut build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        build.version = "0.2.0";
+        let services = update_services(paths, transport.clone(), build, |_| {
+            Ok(InstallPlan::PackageManagerOwned {
+                manager: "AUR".to_owned(),
+            })
+        });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            assert!(transport.requests().is_empty());
+            entity.update(cx, |app, cx| app.check_for_updates_manual(cx));
+            drive_app(&entity, cx);
+            assert_eq!(transport.urls(), vec![UPDATE_FEED_URL.to_owned()]);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::UpToDate);
+                let notice = app.notice.as_ref().expect("up to date notice");
+                assert_eq!(notice.kind, NoticeKind::Info);
+                assert_eq!(notice.text, "LapCraft is up to date");
+            });
+        });
+    }
+
+    #[test]
+    fn periodic_update_check_runs_after_24h_while_window_stays_open() {
+        let paths = temp_paths("update-periodic");
+        let last_checked = 999_000_i64;
+        Settings {
+            update_last_checked_ms: last_checked,
+            ..Settings::default()
+        }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        let clock = Arc::new(AtomicI64::new(1_000_000));
+        let clock_value = clock.clone();
+        let now_ms: Arc<dyn Fn() -> i64 + Send + Sync> =
+            Arc::new(move || clock_value.load(Ordering::SeqCst));
+        let transport = FakeUpdateTransport::new([FakeUpdateReply::error("offline")]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let services =
+            update_services_with_clock(paths.clone(), transport.clone(), build, now_ms, |_| {
+                Ok(InstallPlan::PackageManagerOwned {
+                    manager: "AUR".to_owned(),
+                })
+            });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            assert!(transport.requests().is_empty());
+            clock.store(1_000_000 + 3_600_000, Ordering::SeqCst);
+            drive_app(&entity, cx);
+            assert!(transport.requests().is_empty());
+
+            let due = last_checked + lapcraft_app::UPDATE_CHECK_INTERVAL_MS + 1;
+            clock.store(due, Ordering::SeqCst);
+            drive_app(&entity, cx);
+            assert_eq!(transport.urls(), vec![UPDATE_FEED_URL.to_owned()]);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Idle);
+                assert_eq!(app.settings.update_last_checked_ms, due);
+            });
+
+            clock.store(due + 3_600_000, Ordering::SeqCst);
+            drive_app(&entity, cx);
+            assert_eq!(transport.requests().len(), 1);
+            clock.store(
+                due + lapcraft_app::UPDATE_CHECK_INTERVAL_MS + 1,
+                Ordering::SeqCst,
+            );
+            drive_app(&entity, cx);
+            assert_eq!(transport.requests().len(), 2);
+        });
+    }
+
+    #[test]
+    fn update_prompt_blocks_palette_and_help_during_download() {
+        let paths = temp_paths("update-block-download");
+        let installed = paths.data_dir.join("LapCraft-Preview-x86_64.AppImage");
+        fs::write(&installed, b"old-binary").unwrap();
+        let transport = FakeUpdateTransport::new([
+            FakeUpdateReply::ok(UPDATE_FEED_JSON),
+            FakeUpdateReply::polling(UPDATE_BODY[..4].to_vec(), Some(UPDATE_BODY.len() as u64)),
+        ]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let install_path = installed.clone();
+        let services = update_services(paths.clone(), transport, build, move |_| {
+            Ok(InstallPlan::LinuxAppImage {
+                installed_path: install_path.clone(),
+            })
+        });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            accept_update_for(&entity, cx);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                cx.update(|window, cx| {
+                    entity.update(cx, |app, cx| app.tick(window, cx));
+                });
+                let downloading = entity.read_with(cx, |app, _| {
+                    matches!(
+                        app.update_coordinator.status(),
+                        UpdateStatus::Downloading { downloaded, .. } if *downloaded > 0
+                    )
+                });
+                if downloading {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "download did not report progress"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cx.simulate_keystrokes("secondary-k");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+            });
+            cx.simulate_keystrokes("f1");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+                assert!(matches!(
+                    app.update_coordinator.status(),
+                    UpdateStatus::Downloading { .. }
+                ));
+            });
+            cx.simulate_keystrokes("secondary-4");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Library);
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+            });
+            cancel_update_for(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Idle);
+            });
+            let staging = update_staging_root(&paths);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !no_update_partials(&staging) {
+                assert!(Instant::now() < deadline, "partial file not cleaned");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+
+    #[test]
+    fn update_prompt_stays_visible_during_install_and_ignores_dismiss() {
+        let paths = temp_paths("update-block-install");
+        let transport = FakeUpdateTransport::new([FakeUpdateReply::ok(UPDATE_FEED_JSON)]);
+        let build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        let services = update_services(paths, transport, build, |_| {
+            Ok(InstallPlan::PackageManagerOwned {
+                manager: "AUR".to_owned(),
+            })
+        });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+            });
+            entity.update(cx, |app, _| {
+                assert!(app.update_coordinator.begin_download());
+                assert!(app.update_coordinator.begin_install());
+            });
+            cx.simulate_keystrokes("secondary-k");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+            });
+            cx.simulate_keystrokes("f1");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.open_overlay(Overlay::Help, window, cx));
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Installing);
+            });
+        });
+    }
+
+    #[test]
+    fn manual_update_check_preserves_save_failure_notice() {
+        let paths = temp_paths("update-save-failure");
+        let transport = FakeUpdateTransport::new([
+            FakeUpdateReply::ok(UPDATE_FEED_JSON),
+            FakeUpdateReply::ok(UPDATE_FEED_JSON),
+        ]);
+        let mut build = update_build(BuildChannel::Preview, UPDATE_FEED_URL, UPDATE_PUBLIC_KEY);
+        build.version = "0.2.0";
+        fs::remove_dir_all(&paths.config_dir).unwrap();
+        fs::write(&paths.config_dir, b"not a directory").unwrap();
+        let services = update_services(paths, transport.clone(), build, |_| {
+            Ok(InstallPlan::PackageManagerOwned {
+                manager: "AUR".to_owned(),
+            })
+        });
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            assert_eq!(transport.requests().len(), 1);
+            entity.read_with(cx, |app, _| {
+                assert!(app.notice.is_none());
+            });
+            entity.update(cx, |app, cx| app.check_for_updates_manual(cx));
+            drive_app(&entity, cx);
+            assert_eq!(transport.requests().len(), 2);
+            entity.read_with(cx, |app, _| {
+                let notice = app.notice.as_ref().expect("save failure notice");
+                assert_eq!(notice.kind, NoticeKind::Error);
+                assert!(notice.text.contains("Could not save settings"));
+                assert!(!notice.text.contains("LapCraft is up to date"));
+            });
+        });
+    }
+
+    #[test]
+    fn default_test_services_use_inert_update_environment() {
+        let paths = temp_paths("update-test-isolation");
+        let services = Arc::new(AppServices::new(
+            paths,
+            Arc::new(MemorySecretStore::new()),
+            Arc::new(CaptureRuntime::new()),
+            ActivationConfig::noop(),
+            Arc::new(NoopStatusItem),
+        ));
+        assert_eq!(
+            update_unavailable_reason(&services.update.build),
+            Some(UpdateUnavailableReason::MissingSigningKey)
+        );
+        let request = UpdateRequest {
+            url: UPDATE_FEED_URL.to_owned(),
+            accept: "application/json",
+        };
+        let error = match services.update.transport.get(&request) {
+            Ok(_) => panic!("default test update transport must stay inert"),
+            Err(error) => error,
+        };
+        assert!(error.contains("disabled in tests"));
+        with_update_app(services, |entity, cx| {
+            drive_app(&entity, cx);
+            entity.read_with(cx, |app, _| {
+                assert!(app.notice.is_none());
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.update_coordinator.status(), &UpdateStatus::Idle);
+                assert_eq!(app.update_about_pill().0, "Unavailable");
+            });
+        });
     }
 }

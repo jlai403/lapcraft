@@ -720,6 +720,138 @@ fn fixture_clip() -> Vec<u8> {
 }
 
 #[test]
+fn first_run_intro_never_signs_in_or_enables_analytics() {
+    let paths = temp_paths("community-first-run");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let secrets = Arc::new(MemorySecretStore::new());
+    with_community_app(
+        paths,
+        secrets,
+        api.clone(),
+        analytics.clone(),
+        |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert!(app.first_run_active());
+                assert!(!app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert!(app.settings.account_email.is_empty());
+                assert!(!app.community_signed_in());
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(analytics.events().is_empty());
+            });
+            assert!(api.calls().is_empty());
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.open_first_run_record(window, cx));
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert!(app.settings.account_email.is_empty());
+                assert!(!app.community_signed_in());
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(analytics.events().is_empty());
+            });
+            assert!(api.calls().is_empty());
+
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| app.open_first_run_import(window, cx));
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert!(!app.settings.analytics_enabled);
+                assert!(app.settings.account_email.is_empty());
+                assert!(!app.community_signed_in());
+                assert!(analytics.events().is_empty());
+            });
+            assert!(api.calls().is_empty());
+        },
+    );
+}
+
+#[test]
+fn first_run_community_sign_in_routes_complete_intro_without_requests() {
+    let paths = temp_paths("community-first-run-shortcut");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let secrets = Arc::new(MemorySecretStore::new());
+    let settings_path = paths.config_dir.join("settings.json");
+    with_community_app(
+        paths,
+        secrets.clone(),
+        api.clone(),
+        analytics.clone(),
+        |entity, cx| {
+            cx.simulate_keystrokes("secondary-shift-i");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Community);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.community_signed_in());
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(app.settings.account_email.is_empty());
+                assert!(analytics.events().is_empty());
+            });
+            assert!(api.calls().is_empty());
+            assert!(
+                fs::read_to_string(&settings_path)
+                    .unwrap()
+                    .contains("\"first_run_complete\": true")
+            );
+        },
+    );
+
+    let paths = temp_paths("community-first-run-palette");
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let analytics = Arc::new(RecordingAnalytics::default());
+    let secrets = Arc::new(MemorySecretStore::new());
+    let settings_path = paths.config_dir.join("settings.json");
+    with_community_app(
+        paths,
+        secrets.clone(),
+        api.clone(),
+        analytics.clone(),
+        |entity, cx| {
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("sign in to community", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Community);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.community_signed_in());
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(app.settings.account_email.is_empty());
+                assert!(analytics.events().is_empty());
+            });
+            assert!(api.calls().is_empty());
+            assert!(
+                fs::read_to_string(&settings_path)
+                    .unwrap()
+                    .contains("\"first_run_complete\": true")
+            );
+        },
+    );
+}
+
+#[test]
 fn signed_out_community_makes_no_requests_until_sign_in() {
     let paths = temp_paths("community-signed-out");
     let api = Arc::new(FakeApi::with_profile(

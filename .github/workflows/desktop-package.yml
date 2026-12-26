@@ -5,6 +5,10 @@ on:
     paths:
       - 'desktop/**'
       - 'docs/branding/launcher-icon-master.jpg'
+      - 'docs/branding/ic_launcher_playstore.png'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'LICENSE'
+      - 'licenses/**'
       - '.github/workflows/desktop-package.yml'
   push:
     branches:
@@ -12,8 +16,21 @@ on:
     paths:
       - 'desktop/**'
       - 'docs/branding/launcher-icon-master.jpg'
+      - 'docs/branding/ic_launcher_playstore.png'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'LICENSE'
+      - 'licenses/**'
       - '.github/workflows/desktop-package.yml'
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Build channel
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - stable
 
 permissions:
   contents: read
@@ -36,6 +53,62 @@ jobs:
           fetch-depth: 0
       - name: Check Intel runner
         run: test "$(uname -m)" = "x86_64"
+      - name: Build identity
+        id: identity
+        env:
+          CHANNEL_INPUT: ${{ inputs.channel || 'preview' }}
+          KEY_PREVIEW: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
+          KEY_STABLE: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          build=$(git rev-list --count HEAD)
+          case "$CHANNEL_INPUT" in
+            preview)
+              channel=preview
+              key="$KEY_PREVIEW"
+              app="LapCraft Preview"
+              app_id=io.github.jlai403.lapcraft.preview
+              dmg=desktop/dist/LapCraft-Preview.dmg
+              appimage=desktop/dist/LapCraft-Preview-x86_64.AppImage
+              artifact=LapCraft-Preview
+              feed=https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json
+              ;;
+            stable)
+              channel=stable
+              key="$KEY_STABLE"
+              app="LapCraft"
+              app_id=io.github.jlai403.lapcraft
+              dmg=desktop/dist/LapCraft.dmg
+              appimage=desktop/dist/LapCraft-x86_64.AppImage
+              artifact=LapCraft
+              feed=https://github.com/jlai403/lapcraft/releases/latest/download/desktop-latest.json
+              ;;
+            *)
+              echo "invalid channel: $CHANNEL_INPUT" >&2
+              exit 2
+              ;;
+          esac
+          {
+            echo "LAPCRAFT_CHANNEL=$channel"
+            echo "LAPCRAFT_BUILD_NUMBER=$build"
+            echo "LAPCRAFT_UPDATE_PUBLIC_KEY=$key"
+          } >> "$GITHUB_ENV"
+          {
+            echo "channel=$channel"
+            echo "version=$version"
+            echo "build=$build"
+            echo "dmg=$dmg"
+            echo "appimage=$appimage"
+            echo "artifact=$artifact"
+            echo "app=$app"
+            echo "app_id=$app_id"
+            echo "feed=$feed"
+            if [ -n "$key" ]; then
+              echo "key_state=configured"
+            else
+              echo "key_state=missing"
+            fi
+          } >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: aarch64-apple-darwin
@@ -65,32 +138,160 @@ jobs:
         run: cargo build --release --target aarch64-apple-darwin -p lapcraft
       - name: Check app architecture
         run: lipo -archs desktop/target/aarch64-apple-darwin/release/lapcraft | grep -qx arm64
-      - name: Package preview DMG
+      - name: Package DMG
         env:
           FFMPEG_PREFIX: ${{ github.workspace }}/desktop/.ffmpeg-arm64
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/crates/lapcraft/Cargo.toml | head -1)
-          build=$(git rev-list --count HEAD)
           ./desktop/scripts/package-macos.sh \
             desktop/target/aarch64-apple-darwin/release/lapcraft \
-            "$version" \
-            "$build" \
+            "${{ steps.identity.outputs.version }}" \
+            "${{ steps.identity.outputs.build }}" \
             desktop/dist \
-            docs/branding/launcher-icon-master.jpg
-      - name: Upload preview DMG
+            docs/branding/launcher-icon-master.jpg \
+            "${{ steps.identity.outputs.channel }}" \
+            "$LAPCRAFT_UPDATE_PUBLIC_KEY"
+      - name: Upload DMG
         uses: actions/upload-artifact@v7
         with:
-          name: LapCraft-Preview-unsigned-dmg
-          path: desktop/dist/LapCraft-Preview-unsigned.dmg
+          name: ${{ steps.identity.outputs.artifact }}-dmg
+          path: ${{ steps.identity.outputs.dmg }}
           if-no-files-found: error
           retention-days: 14
       - name: Write download instructions
         run: |
           {
-            echo "### LapCraft Preview DMG"
+            echo "### ${{ steps.identity.outputs.app }} ${{ steps.identity.outputs.version }} (${{ steps.identity.outputs.channel }})"
             echo
-            echo "Download the artifact named LapCraft-Preview-unsigned-dmg from this run."
+            echo "Download the artifact named ${{ steps.identity.outputs.artifact }}-dmg from this run."
             echo
-            echo "Extract the zip, open the DMG, and drag LapCraft Preview to Applications."
-            echo "This build is ad-hoc signed and not notarized. On first launch, allow it in System Settings > Privacy & Security, then open it again."
+            echo "Open the DMG and drag ${{ steps.identity.outputs.app }} to Applications."
+            echo "This build is ad-hoc signed and not notarized. On first launch, open System Settings > Privacy & Security and choose Open Anyway for ${{ steps.identity.outputs.app }}, then open it again."
+            echo "Do not disable Gatekeeper."
+            echo
+            echo "App ID: \`${{ steps.identity.outputs.app_id }}\`"
+            echo "Build identity: \`${{ steps.identity.outputs.version }}\` (build \`${{ steps.identity.outputs.build }}\`)"
+            echo "Update feed: ${{ steps.identity.outputs.feed }}"
+            echo "Update signing key: ${{ steps.identity.outputs.key_state }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  package-linux:
+    name: desktop-package-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Build identity
+        id: identity
+        env:
+          CHANNEL_INPUT: ${{ inputs.channel || 'preview' }}
+          KEY_PREVIEW: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
+          KEY_STABLE: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          build=$(git rev-list --count HEAD)
+          case "$CHANNEL_INPUT" in
+            preview)
+              channel=preview
+              key="$KEY_PREVIEW"
+              app="LapCraft Preview"
+              app_id=io.github.jlai403.lapcraft.preview
+              dmg=desktop/dist/LapCraft-Preview.dmg
+              appimage=desktop/dist/LapCraft-Preview-x86_64.AppImage
+              artifact=LapCraft-Preview
+              feed=https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json
+              ;;
+            stable)
+              channel=stable
+              key="$KEY_STABLE"
+              app="LapCraft"
+              app_id=io.github.jlai403.lapcraft
+              dmg=desktop/dist/LapCraft.dmg
+              appimage=desktop/dist/LapCraft-x86_64.AppImage
+              artifact=LapCraft
+              feed=https://github.com/jlai403/lapcraft/releases/latest/download/desktop-latest.json
+              ;;
+            *)
+              echo "invalid channel: $CHANNEL_INPUT" >&2
+              exit 2
+              ;;
+          esac
+          {
+            echo "LAPCRAFT_CHANNEL=$channel"
+            echo "LAPCRAFT_BUILD_NUMBER=$build"
+            echo "LAPCRAFT_UPDATE_PUBLIC_KEY=$key"
+          } >> "$GITHUB_ENV"
+          {
+            echo "channel=$channel"
+            echo "version=$version"
+            echo "build=$build"
+            echo "appimage=$appimage"
+            echo "artifact=$artifact"
+            echo "app=$app"
+            echo "app_id=$app_id"
+            echo "feed=$feed"
+            if [ -n "$key" ]; then
+              echo "key_state=configured"
+            else
+              echo "key_state=missing"
+            fi
+          } >> "$GITHUB_OUTPUT"
+      - name: Install Linux dependencies
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y
+          build-essential pkg-config clang libclang-dev libasound2-dev
+          ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswresample-dev
+          libswscale-dev libfontconfig-dev libfreetype-dev libwayland-dev
+          libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libx11-dev
+          libvulkan1 patchelf
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Build release app
+        working-directory: desktop
+        run: cargo build --release -p lapcraft
+      - name: Install appimagetool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          cd "$RUNNER_TEMP"
+          ./appimagetool --appimage-extract
+          echo "APPIMAGETOOL=$RUNNER_TEMP/squashfs-root/AppRun" >> "$GITHUB_ENV"
+      - name: Package AppImage
+        env:
+          FFMPEG_LIB_DIR: /usr/lib/x86_64-linux-gnu
+          FFMPEG_LICENSE_DIR: /usr/share/doc/ffmpeg
+        run: |
+          ./desktop/scripts/package-linux-appimage.sh \
+            desktop/target/release/lapcraft \
+            "${{ steps.identity.outputs.version }}" \
+            "${{ steps.identity.outputs.build }}" \
+            desktop/dist \
+            docs/branding/ic_launcher_playstore.png \
+            "${{ steps.identity.outputs.channel }}" \
+            "$LAPCRAFT_UPDATE_PUBLIC_KEY"
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.identity.outputs.artifact }}-appimage
+          path: ${{ steps.identity.outputs.appimage }}
+          if-no-files-found: error
+          retention-days: 14
+      - name: Write download instructions
+        run: |
+          {
+            echo "### ${{ steps.identity.outputs.app }} ${{ steps.identity.outputs.version }} (${{ steps.identity.outputs.channel }})"
+            echo
+            echo "Download the artifact named ${{ steps.identity.outputs.artifact }}-appimage from this run."
+            echo
+            echo "Make it executable and run it. AppImage builds update themselves from the ${{ steps.identity.outputs.channel }} channel."
+            echo "AUR packages are updated by the package manager and never replace their own files."
+            echo
+            echo "App ID: \`${{ steps.identity.outputs.app_id }}\`"
+            echo "Build identity: \`${{ steps.identity.outputs.version }}\` (build \`${{ steps.identity.outputs.build }}\`)"
+            echo "Update feed: ${{ steps.identity.outputs.feed }}"
+            echo "Update signing key: ${{ steps.identity.outputs.key_state }}"
           } >> "$GITHUB_STEP_SUMMARY"
