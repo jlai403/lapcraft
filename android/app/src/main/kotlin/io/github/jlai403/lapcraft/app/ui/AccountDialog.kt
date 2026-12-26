@@ -64,8 +64,21 @@ internal fun AccountDialog(
                 when (val result = api.signIn(target, code.trim())) {
                     is CommunityOutcome.Ok -> {
                         tokens.save(result.value)
-                        onSignedIn(target, result.value)
-                        onDismiss()
+                        when (val profile = api.me()) {
+                            is CommunityOutcome.Ok -> {
+                                tokens.saveAccountId(profile.value.id)
+                                onSignedIn(target, result.value)
+                                onDismiss()
+                            }
+                            is CommunityOutcome.Refused -> {
+                                tokens.clear()
+                                error = profile.displayMessage
+                            }
+                            is CommunityOutcome.Failed -> {
+                                tokens.clear()
+                                error = profile.message
+                            }
+                        }
                     }
                     is CommunityOutcome.Refused -> error = result.displayMessage
                     is CommunityOutcome.Failed -> error = result.message

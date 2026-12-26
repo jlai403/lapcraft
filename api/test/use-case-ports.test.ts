@@ -4,6 +4,7 @@ import { browseCommunity } from '../src/application/browse-community'
 import { beginClipUpload, openClip } from '../src/application/clip'
 import { createLap } from '../src/application/create-lap'
 import { getLapTelemetry } from '../src/application/get-lap'
+import { listOwnLaps } from '../src/application/own-laps'
 import { publishLap } from '../src/application/publish-lap'
 import { storeTelemetry } from '../src/application/store-telemetry'
 import { unpublishLap } from '../src/application/unpublish-lap'
@@ -136,6 +137,7 @@ describe('use case ports', () => {
     const services: Pick<RequestServices, 'communityQuery'> = {
       communityQuery: {
         browse: async () => ({ rows: [], next: null }),
+        ownPublished: async () => ({ rows: [], next: null }),
       },
     }
 
@@ -150,6 +152,20 @@ describe('use case ports', () => {
         after: null,
       }),
     ).resolves.toEqual({ rows: [], next: null })
+  })
+
+  it('accepts only the own laps ports', async () => {
+    const services: Pick<RequestServices, 'communityQuery'> = {
+      communityQuery: {
+        browse: async () => ({ rows: [], next: null }),
+        ownPublished: async () => ({ rows: [], next: null }),
+      },
+    }
+
+    await expect(listOwnLaps(services, { accountId, after: null })).resolves.toEqual({
+      rows: [],
+      next: null,
+    })
   })
 
   it('accepts only the create lap ports', async () => {

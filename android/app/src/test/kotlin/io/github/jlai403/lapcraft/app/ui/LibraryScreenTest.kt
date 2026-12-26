@@ -24,6 +24,8 @@ import io.github.jlai403.lapcraft.core.events.EventTag
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
 import io.github.jlai403.lapcraft.core.session.LapStore
 import io.github.jlai403.lapcraft.core.session.LapId
+import io.github.jlai403.lapcraft.core.session.PublishedRef
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.core.tire.TyreCompound
@@ -50,6 +52,7 @@ class LibraryScreenTest {
 
     @Before
     fun clearState() {
+        AccountTokenStore(context).clear()
         DriverProfileStore(context).clear()
         SettingsStore(context).previewEmptyLibrary = false
         java.io.File(context.filesDir, "laps").deleteRecursively()
@@ -459,6 +462,58 @@ class LibraryScreenTest {
             compose.onAllNodesWithText("Delete lap?").fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(0, opened)
+    }
+
+    @Test
+    fun `deleting a published lap says it stays in the community until unpublish`() {
+        AccountTokenStore(context).saveAccountId("acct-a")
+        SessionFixtures.install(context, SessionFixtures.session(lapTimesMs = listOf(90_000)))
+        LapStore(context.filesDir).markPublished(
+            LapId("session-1"),
+            PublishedRef("lap-1", "2026-12-12T00:00:00Z", "acct-a"),
+        )
+
+        compose.setContent {
+            LapCraftTheme { LibraryScreen(onOpenLap = { _ -> }) }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("1:30.000").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("lap-card").performTouchInput { swipeLeft() }
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Delete lap?").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(
+            "It stays in the community until you unpublish it.",
+            substring = true,
+        ).assertExists()
+    }
+
+    @Test
+    fun `deleting a lap published by another account says who keeps it`() {
+        AccountTokenStore(context).saveAccountId("acct-b")
+        SessionFixtures.install(context, SessionFixtures.session(lapTimesMs = listOf(90_000)))
+        LapStore(context.filesDir).markPublished(
+            LapId("session-1"),
+            PublishedRef("lap-1", "2026-12-12T00:00:00Z", "acct-a"),
+        )
+
+        compose.setContent {
+            LapCraftTheme { LibraryScreen(onOpenLap = { _ -> }) }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("1:30.000").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("lap-card").performTouchInput { swipeLeft() }
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Delete lap?").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(
+            "It stays in the community under the account that published it.",
+            substring = true,
+        ).assertExists()
     }
 
     @Test

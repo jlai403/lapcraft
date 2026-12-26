@@ -17,11 +17,12 @@ enum class LapOrigin {
 data class PublishedRef(
     val id: String,
     val publishedAt: String? = null,
+    val accountId: String? = null,
 )
 
 @Serializable
 data class LapRecord(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val capturedAt: String,
     val lapTimeMs: Int,
     val lapTimeSource: LapTimeSource = LapTimeSource.Reported,

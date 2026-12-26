@@ -92,6 +92,7 @@ interface CommunityApi {
         sort: BoardSort,
         cursor: String?,
     ): CommunityOutcome<BoardPage>
+    suspend fun ownLaps(cursor: String? = null): CommunityOutcome<BoardPage>
     suspend fun createDraft(record: LapRecord, serverId: String): CommunityOutcome<Unit>
     suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray): CommunityOutcome<Unit>
     suspend fun publish(serverId: String): CommunityOutcome<PublishedLap>

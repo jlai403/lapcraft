@@ -403,7 +403,7 @@ class SettingsScreenTest {
     @Test
     fun `signing in adopts the account PSN`() {
         val api = FakeAccountApi().apply {
-            meResult = CommunityOutcome.Ok(AccountProfile("driver@example.com", "skino2024"))
+            meResult = CommunityOutcome.Ok(AccountProfile("account-1", "driver@example.com", "skino2024"))
         }
         compose.setContent {
             LapCraftTheme {
@@ -421,13 +421,14 @@ class SettingsScreenTest {
         }
         assertEquals("skino2024", DriverProfileStore(context).owner()?.psnId)
         assertEquals("driver@example.com", SettingsStore(context).accountEmail)
+        assertEquals("account-1", AccountTokenStore(context).accountId())
     }
 
     @Test
     fun `an account without a PSN takes the device PSN`() {
         DriverProfileStore(context).setOwner(DriverProfile("local_driver", "Local", "CA"))
         val api = FakeAccountApi().apply {
-            meResult = CommunityOutcome.Ok(AccountProfile("driver@example.com", null))
+            meResult = CommunityOutcome.Ok(AccountProfile("account-1", "driver@example.com", null))
         }
         compose.setContent {
             LapCraftTheme { SettingsScreen(accountApi = api) }
@@ -442,7 +443,7 @@ class SettingsScreenTest {
     @Test
     fun `saving a PSN pushes it to the account`() {
         val api = FakeAccountApi().apply {
-            meResult = CommunityOutcome.Ok(AccountProfile("driver@example.com", null))
+            meResult = CommunityOutcome.Ok(AccountProfile("account-1", "driver@example.com", null))
         }
         compose.setContent {
             LapCraftTheme { SettingsScreen(accountApi = api) }
@@ -462,7 +463,7 @@ class SettingsScreenTest {
     @Test
     fun `signing out keeps the local driver`() {
         val api = FakeAccountApi().apply {
-            meResult = CommunityOutcome.Ok(AccountProfile("driver@example.com", "skino2024"))
+            meResult = CommunityOutcome.Ok(AccountProfile("account-1", "driver@example.com", "skino2024"))
         }
         compose.setContent {
             LapCraftTheme {
@@ -475,12 +476,14 @@ class SettingsScreenTest {
 
         signIn()
         compose.waitUntil(TIMEOUT) { DriverProfileStore(context).owner()?.psnId == "skino2024" }
+        assertEquals("account-1", AccountTokenStore(context).accountId())
 
         compose.onNodeWithTag("settings-account").performScrollTo().performClick()
         compose.onNodeWithTag("settings-account-signout").performClick()
 
         assertEquals("skino2024", DriverProfileStore(context).owner()?.psnId)
         assertEquals("", SettingsStore(context).accountEmail)
+        assertNull(AccountTokenStore(context).accountId())
     }
 
     private fun signIn() {
@@ -495,7 +498,8 @@ class SettingsScreenTest {
     }
 
     private class FakeAccountApi : CommunityApi {
-        var meResult: CommunityOutcome<AccountProfile> = CommunityOutcome.Ok(AccountProfile("", null))
+        var meResult: CommunityOutcome<AccountProfile> =
+            CommunityOutcome.Ok(AccountProfile("account-1", "", null))
         var pushedPsn: String? = null
 
         override suspend fun requestCode(email: String) = CommunityOutcome.Ok(Unit)
@@ -504,7 +508,7 @@ class SettingsScreenTest {
 
         override suspend fun setPsn(psn: String?): CommunityOutcome<AccountProfile> {
             pushedPsn = psn
-            return CommunityOutcome.Ok(AccountProfile("driver@example.com", psn))
+            return CommunityOutcome.Ok(AccountProfile("account-1", "driver@example.com", psn))
         }
 
         override suspend fun settings(): CommunityOutcome<Map<String, String>> = CommunityOutcome.Ok(emptyMap())
@@ -519,6 +523,7 @@ class SettingsScreenTest {
             sort: BoardSort,
             cursor: String?,
         ): CommunityOutcome<BoardPage> = CommunityOutcome.Failed("not used")
+        override suspend fun ownLaps(cursor: String?) = CommunityOutcome.Ok(BoardPage(emptyList(), null))
 
         override suspend fun createDraft(record: LapRecord, serverId: String) = CommunityOutcome.Ok(Unit)
         override suspend fun uploadTelemetry(record: LapRecord, serverId: String, bytes: ByteArray) =

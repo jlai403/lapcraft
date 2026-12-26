@@ -140,6 +140,11 @@ describe('clips', () => {
     expect(completed.status).toBe(200)
     expect(((await completed.json()) as { bytes: number }).bytes).toBe(bytes.byteLength)
 
+    const own = await call('/v1/me/laps', {}, owner)
+    expect(own.status).toBe(200)
+    const ownPage = (await own.json()) as { laps: Array<{ id: string; hasClip: boolean }> }
+    expect(ownPage.laps.find((lap) => lap.id === id)?.hasClip).toBe(true)
+
     const key = `accounts/${ownerId}/laps/${id}/clip.mp4`
     expect(await bindings.OBJECTS.head(key)).not.toBeNull()
 

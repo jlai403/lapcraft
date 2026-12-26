@@ -19,6 +19,9 @@ import io.github.jlai403.lapcraft.core.events.EventKind
 import io.github.jlai403.lapcraft.core.events.EventTag
 import io.github.jlai403.lapcraft.core.profile.DriverProfile
 import io.github.jlai403.lapcraft.core.session.LapId
+import io.github.jlai403.lapcraft.core.session.LapStore
+import io.github.jlai403.lapcraft.core.session.PublishedRef
+import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.core.tire.TyreCompound
@@ -42,6 +45,7 @@ class LapPlayerScreenTest {
 
     @Before
     fun resetPlaybackPreferences() {
+        AccountTokenStore(context).clear()
         SettingsStore(context).defaultPlaybackSpeed = 1f
         SettingsStore(context).telemetryHud = true
     }
@@ -74,6 +78,59 @@ class LapPlayerScreenTest {
         compose.onNodeWithText("1×").assertExists()
         assertEquals(0, compose.onAllNodesWithTag("frame-back").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithTag("frame-forward").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `an own published lap without a local replay offers a replay download`() {
+        val tokens = AccountTokenStore(context)
+        tokens.save("token")
+        tokens.saveAccountId("acct-a")
+        SessionFixtures.install(
+            context,
+            SessionFixtures.session(lapTimesMs = listOf(90_000), withReplay = false),
+        )
+        LapStore(context.filesDir).markPublished(
+            LapId("session-1"),
+            PublishedRef("lap-1", "2026-12-12T00:00:00Z", "acct-a"),
+        )
+
+        compose.setContent {
+            LapCraftTheme {
+                LapPlayerScreen(
+                    lapId = LapId("session-1"),
+                    onBack = {},
+                    onImportSync = {},
+                )
+            }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Download replay").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun `a captured unpublished lap without a replay does not offer a replay download`() {
+        AccountTokenStore(context).saveAccountId("acct-a")
+        SessionFixtures.install(
+            context,
+            SessionFixtures.session(lapTimesMs = listOf(90_000), withReplay = false),
+        )
+
+        compose.setContent {
+            LapCraftTheme {
+                LapPlayerScreen(
+                    lapId = LapId("session-1"),
+                    onBack = {},
+                    onImportSync = {},
+                )
+            }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("No replay attached").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(0, compose.onAllNodesWithText("Download replay").fetchSemanticsNodes().size)
     }
 
     @Test

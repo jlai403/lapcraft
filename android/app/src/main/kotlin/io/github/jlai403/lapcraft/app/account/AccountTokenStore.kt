@@ -10,29 +10,52 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class AccountTokenStore(context: Context) {
+class AccountTokenStore internal constructor(
+    context: Context,
+    private val cipher: TokenCipher,
+) {
+    constructor(context: Context) : this(context, KeystoreTokenCipher())
+
     private val prefs = context.getSharedPreferences("account", Context.MODE_PRIVATE)
 
     fun token(): String? = prefs.getString(KEY, null)?.let { sealed ->
-        runCatching { open(sealed) }.getOrNull()
+        runCatching { cipher.open(sealed) }.getOrNull()
     }
 
     fun save(token: String) {
-        runCatching { prefs.edit().putString(KEY, seal(token)).apply() }
+        runCatching { prefs.edit().putString(KEY, cipher.seal(token)).apply() }
+    }
+
+    fun accountId(): String? = prefs.getString(ACCOUNT_KEY, null)
+
+    fun saveAccountId(id: String) {
+        prefs.edit().putString(ACCOUNT_KEY, id).apply()
     }
 
     fun clear() {
-        prefs.edit().remove(KEY).apply()
+        prefs.edit().remove(KEY).remove(ACCOUNT_KEY).apply()
     }
 
-    private fun seal(value: String): String {
+    private companion object {
+        const val KEY = "session_token"
+        const val ACCOUNT_KEY = "account_id"
+    }
+}
+
+internal interface TokenCipher {
+    fun seal(value: String): String
+    fun open(sealed: String): String
+}
+
+private class KeystoreTokenCipher : TokenCipher {
+    override fun seal(value: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val payload = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(payload, Base64.NO_WRAP)
     }
 
-    private fun open(sealed: String): String {
+    override fun open(sealed: String): String {
         val payload = Base64.decode(sealed, Base64.NO_WRAP)
         val iv = payload.copyOfRange(0, IV_BYTES)
         val body = payload.copyOfRange(IV_BYTES, payload.size)
@@ -61,6 +84,5 @@ class AccountTokenStore(context: Context) {
         const val ALIAS = "lapcraft-account"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
-        const val KEY = "session_token"
     }
 }

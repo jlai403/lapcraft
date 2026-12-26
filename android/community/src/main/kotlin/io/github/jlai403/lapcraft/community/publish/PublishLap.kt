@@ -16,6 +16,7 @@ data class PublishReport(
 class PublishLap(
     private val store: LapStore,
     private val api: CommunityApi,
+    private val accountId: String,
 ) {
     suspend fun publish(lapId: LapId): CommunityOutcome<PublishReport> {
         val record = store.load(lapId) ?: return CommunityOutcome.Failed("This lap is no longer on the device.")
@@ -41,7 +42,7 @@ class PublishLap(
         return when (val result = api.publish(serverId)) {
             is CommunityOutcome.Ok -> {
                 val published = result.value
-                store.markPublished(lapId, PublishedRef(published.id, published.publishedAt))
+                store.markPublished(lapId, PublishedRef(published.id, published.publishedAt, accountId))
                 CommunityOutcome.Ok(PublishReport(id = published.id, publishedAt = published.publishedAt))
             }
             is CommunityOutcome.Refused -> result

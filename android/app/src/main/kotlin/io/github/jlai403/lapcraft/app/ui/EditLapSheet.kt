@@ -687,18 +687,22 @@ internal fun EditLapSheet(
                 )
             }
 
-            if (LapAction.Publish in lap.actions || lap.published != null) {
+            if (lap.publishedHere || lap.publishedElsewhere || LapAction.Publish in lap.actions) {
                 EditRow(
                     label = "Published",
                     value = {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                if (lap.published == null) "Only on this device." else "Published.",
+                                when {
+                                    lap.publishedHere -> "Published."
+                                    lap.publishedElsewhere -> "Published by another account."
+                                    else -> "Only on this device."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (lap.published == null) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
+                                color = if (lap.publishedHere || lap.publishedElsewhere) {
                                     MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                             )
                             publishMessage?.let {
@@ -711,7 +715,7 @@ internal fun EditLapSheet(
                         }
                     },
                     actions = {
-                        if (lap.published == null) {
+                        if (LapAction.Publish in lap.actions) {
                             GhostPill(
                                 text = if (publishing) "Publishing…" else "Publish",
                                 onClick = onPublish,

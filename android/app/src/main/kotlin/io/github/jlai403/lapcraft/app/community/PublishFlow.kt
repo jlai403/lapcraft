@@ -12,6 +12,7 @@ import java.io.File
 class PublishFlow(
     private val store: LapStore,
     private val api: CommunityApi,
+    private val accountId: String,
     private val driverCountryFor: (String?) -> String? = { null },
 ) {
     data class Outcome(
@@ -28,7 +29,7 @@ class PublishFlow(
             if (country != null) store.save(lapId, record.copy(driverCountry = country))
         }
 
-        val result = runCatching { PublishLap(store, api).publish(lapId) }.getOrNull()
+        val result = runCatching { PublishLap(store, api, accountId).publish(lapId) }.getOrNull()
             ?: return Outcome("Publishing did not finish.", published = false)
         if (result !is CommunityOutcome.Ok) return Outcome(result.displayMessage, published = false)
 

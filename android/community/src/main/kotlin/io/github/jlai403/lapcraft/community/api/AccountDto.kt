@@ -3,6 +3,7 @@ package io.github.jlai403.lapcraft.community.api
 import kotlinx.serialization.Serializable
 
 data class AccountProfile(
+    val id: String,
     val email: String,
     val psn: String?,
 )
