@@ -4179,7 +4179,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_section(Section::Community, window, cx);
+        self.open_section(Section::Community, window, cx);
     }
 
     pub(crate) fn on_toggle_community_tab(
@@ -4432,7 +4432,7 @@ pub(crate) fn run_community_palette(
     cx: &mut Context<AppState>,
 ) -> bool {
     match command {
-        PaletteCommand::GoCommunity => app.set_section(Section::Community, window, cx),
+        PaletteCommand::GoCommunity => app.open_section(Section::Community, window, cx),
         PaletteCommand::CommunitySignIn => {
             if app.signed_in() {
                 app.set_notice("Already signed in", NoticeKind::Info);

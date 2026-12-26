@@ -48,12 +48,16 @@ case "$channel" in
 esac
 
 valid_public_key() {
-  [ "${#1}" -eq 44 ] || return 1
   case "$1" in
     *[!A-Za-z0-9+/=]*) return 1 ;;
-    *=) return 0 ;;
-    *) return 1 ;;
   esac
+  if ! printf '%s' "$1" | base64 -d >/dev/null 2>&1; then
+    return 1
+  fi
+  count=$(printf '%s' "$1" | base64 -d 2>/dev/null | wc -c | tr -d ' ')
+  [ "$count" -eq 32 ] || return 1
+  encoded=$(printf '%s' "$1" | base64 -d 2>/dev/null | base64 | tr -d '\n')
+  [ "$encoded" = "$1" ]
 }
 
 if [ -n "$public_key" ] && ! valid_public_key "$public_key"; then
@@ -76,6 +80,12 @@ for input in "$binary" "$icon_src"; do
     exit 1
   fi
 done
+
+build_marker="LAPCRAFT_BUILD_CHANNEL=$channel"
+if ! grep -qF "$build_marker" "$binary"; then
+  echo "binary build channel does not match $channel; rebuild with LAPCRAFT_CHANNEL=$channel" >&2
+  exit 2
+fi
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/../.." && pwd)

@@ -81,7 +81,7 @@ The DMG is ad-hoc signed, not signed with a Developer ID, and not notarized. All
 
 Never disable Gatekeeper globally. Open Anyway allows only this app and keeps Gatekeeper on for everything else. Do not remove quarantine flags from other apps.
 
-First run explains local-first use: laps stay on this Mac, no account is required, and usage analytics and crash reports stay off until you opt in. The PS5 address is only needed when you connect from Record. Update prompts show the version and release notes before installing, verify the pinned EdDSA key, channel and version, and leave the installed app runnable if verification or installation fails.
+First run explains local-first use: laps stay on this Mac, no account is required, and usage analytics and crash reports stay off until you opt in. The PS5 address is only needed when you connect from Record and is set in Settings. Update prompts show the version and release notes before installing, verify the pinned EdDSA key, channel and version, and leave the installed app runnable if verification or installation fails.
 
 ### Linux AppImage and AUR
 
@@ -94,7 +94,7 @@ chmod +x LapCraft-x86_64.AppImage
 
 The AppImage replaces its own file atomically only after verification. The AUR package is stable-only and package-manager owned. When LapCraft runs from an AUR install (no `APPIMAGE` environment variable, or `LAPCRAFT_PACKAGE_MANAGER=AUR`), it reports that updates come from AUR and never replaces its own files. Update through the package manager.
 
-The AppImage packaging script accepts the channel and pinned update public key and can mark a package-managed build for acceptance:
+The AppImage packaging script accepts the channel and pinned update public key and can mark a package-managed build for acceptance. Build and package preview and stable separately; the scripts check the binary's embedded `LAPCRAFT_BUILD_CHANNEL` marker and reject a mismatched channel:
 
 ```sh
 cd desktop
@@ -107,19 +107,25 @@ cd ..
   desktop/target/release/lapcraft 0.1.0 393 desktop/dist \
   docs/branding/ic_launcher_playstore.png preview "$KEY"
 
+cd desktop
+LAPCRAFT_CHANNEL=stable LAPCRAFT_BUILD_NUMBER=393 \
+LAPCRAFT_UPDATE_PUBLIC_KEY="$KEY" \
+cargo build --release -p lapcraft
+cd ..
+
 LAPCRAFT_PACKAGE_MANAGER=AUR \
 ./desktop/scripts/package-linux-appimage.sh \
   desktop/target/release/lapcraft 0.1.0 393 desktop/dist \
   docs/branding/ic_launcher_playstore.png stable "$KEY"
 ```
 
-`package-linux-appimage.sh` bundles the `libav*` and `libsw*` shared libraries from `FFMPEG_LIB_DIR` or `$FFMPEG_PREFIX/lib`, embeds notices and licences, and writes `BUILD-INFO.txt`. `package-macos.sh` accepts the same channel and key arguments, embeds `Resources/THIRD_PARTY_NOTICES.md`, `LICENSE`, `Resources/licenses` and `BUILD-INFO.txt`, and emits `LapCraft.dmg` or `LapCraft-Preview.dmg`. Both scripts require a pinned key for stable builds and derive the feed URL from the channel.
+`package-linux-appimage.sh` bundles the `libav*` and `libsw*` shared libraries from `FFMPEG_LIB_DIR` or `$FFMPEG_PREFIX/lib` and resolves their non-base `ldd` dependency closure into the AppImage, excluding glibc, the dynamic loader, vdso and core libc companion libraries (`libc`, `libm`, `libdl`, `libpthread`, `librt`, `libresolv`, `libutil`, `libnsl`, `libanl`). The supported Linux base is Ubuntu 24.04 or newer, Debian 13 or newer, current Fedora and Arch/Omarchy, and acceptance on the T2 Omarchy machine still checks execution. The script embeds notices and licences and writes `BUILD-INFO.txt`. `package-macos.sh` accepts the same channel and key arguments, embeds `Resources/THIRD_PARTY_NOTICES.md`, `LICENSE`, `Resources/licenses` and `BUILD-INFO.txt`, and emits `LapCraft.dmg` or `LapCraft-Preview.dmg`. Both scripts require a pinned key for stable builds, decode it with `base64 -d` and require exactly 32 bytes, derive the feed URL from the channel, and reject a binary built for a different channel. The binary also prints its marker with `--build-info`.
 
 Build inputs for both channels:
 
-- `LAPCRAFT_CHANNEL`: `preview` or `stable`; selects app ID, title, data folder, API base, feed URL and package names.
+- `LAPCRAFT_CHANNEL`: `preview` or `stable`; selects app ID, title, data folder, API base, feed URL, package names and the embedded binary channel marker.
 - `LAPCRAFT_BUILD_NUMBER`: unsigned integer shown as the build identity and in the macOS bundle version.
-- `LAPCRAFT_UPDATE_PUBLIC_KEY`: base64 Ed25519 public key pinned in the build. Updates are unavailable when it is empty.
+- `LAPCRAFT_UPDATE_PUBLIC_KEY`: base64 Ed25519 public key pinned in the build, decoded to 32 bytes by packaging. Updates are unavailable when it is empty.
 - Update feed: `desktop-latest.json` with `{"manifest":{...},"signature":"<base64>"}` signed over the manifest JSON. The manifest pins `channel`, `version`, `build`, `url`, `notes`, `sha256` and, for macOS app bundles, the signed `staged_sha256` digest. Feed and asset URLs must use HTTPS.
 
 CI builds the preview DMG and AppImage on pull requests and `main`; `Desktop package` workflow dispatch can select `stable`. The workflow reads optional repository variables `LAPCRAFT_UPDATE_PUBLIC_KEY`, or channel-specific `LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW` and `LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE`.

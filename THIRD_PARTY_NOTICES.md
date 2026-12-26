@@ -8,7 +8,7 @@ packages.
 
 ## GT7 track signatures
 
-`app/src/main/assets/track-signatures.json` and
+`android/app/src/main/assets/track-signatures.json` and
 `desktop/crates/lapcraft-app/assets/track-signatures.json` are derived from the
 track signature data in [jbhoorasingh/gt7-datalogger-track-data](https://github.com/jbhoorasingh/gt7-datalogger-track-data),
 which is dedicated to the public domain under **CC0 1.0 Universal**.
@@ -19,7 +19,7 @@ driving order) and the reverse configuration (`reverse`). The circuit names are 
 about Gran Turismo 7, a product of Polyphony Digital / Sony Interactive Entertainment, included
 for identification only. This project is not affiliated with or endorsed by either.
 
-The racing-line fixture in `app/src/test/resources/road-atlanta-line.json` is a thinned copy of
+The racing-line fixture in `android/app/src/test/resources/road-atlanta-line.json` is a thinned copy of
 the Road Atlanta capture published by
 [zetetos/gt-telemetry](https://github.com/zetetos/gt-telemetry), used under the MIT licence.
 
@@ -32,8 +32,13 @@ the car catalogue are provided by [GT GridStats](https://gt-gridstats.com).
 `android/app/src/main/assets/car-catalog.json` and
 `desktop/crates/lapcraft-app/assets/car-catalog.json` contain the bundled car
 name catalogue generated from GT GridStats. The GridStats API key is
-optional, supplied by the user and stored in the system credential store. Use
-of GT GridStats data is subject to GT GridStats terms.
+optional and supplied by the user. Android stores it in the app-private
+`DriverProfileStore` preferences (`apiKey`); desktop stores it in the system
+credential store (macOS Keychain, Linux Secret Service) under the
+`gridstats-api-key` entry, or keeps it in memory for the session when that
+store is unavailable. It is never written to settings, archives, logs,
+diagnostics or analytics. Use of GT GridStats data is subject to GT GridStats
+terms.
 
 The official [Gran Turismo 7 site](https://www.gran-turismo.com) provides the
 World Series championship schedule used by optional event tags.
@@ -51,11 +56,14 @@ GPL components and builds the shared libraries under the LGPL 2.1 or later,
 with the licence text copied into the app bundle.
 
 Linux AppImage builds bundle the shared `libavcodec`, `libavformat`,
-`libavutil`, `libswscale` and `libswresample` libraries inside the image. The
-licence of those libraries follows the distribution FFmpeg build they come
-from; builds with GPL components are GPL 2.0 or later, compatible with
-LapCraft's GPL-3.0-only licence. The packaging scripts copy the FFmpeg licence
-texts from the build prefix or distribution files into the package.
+`libavutil`, `libswscale` and `libswresample` libraries and their non-base
+shared-library dependencies inside the image. The packaging script resolves
+the dependency closure with `ldd`, excluding glibc, the dynamic loader and
+core libc companion libraries. The licence of those libraries follows the
+distribution FFmpeg build they come from; builds with GPL components are GPL
+2.0 or later, compatible with LapCraft's GPL-3.0-only licence. The packaging
+scripts copy the FFmpeg licence texts from the build prefix or distribution
+files into the package.
 
 FFmpeg licence texts and source information ship with the desktop packages
 in `Resources/licenses` on macOS and `usr/share/doc/lapcraft/licenses` in the
@@ -69,16 +77,17 @@ and `usr/share/doc/lapcraft/licenses` in the Linux AppImage.
 
 ## Desktop Rust crates
 
-The desktop workspace depends directly on the following crates. Versions and
-transitive dependencies are pinned in `desktop/Cargo.lock`; each crate keeps
-its own licence.
+The desktop workspace depends directly on the following crates, and
+`ffmpeg-next` pulls in the transitive FFmpeg binding crate `ffmpeg-sys-next`.
+Versions and transitive dependencies are pinned in `desktop/Cargo.lock`; each
+crate keeps its own licence.
 
 | Crate | Licence |
 | --- | --- |
 | `base64` | MIT OR Apache-2.0 |
 | `cpal` | Apache-2.0 |
 | `ffmpeg-next` | WTFPL |
-| `ffmpeg-sys-next` | WTFPL |
+| `ffmpeg-sys-next` (transitive via `ffmpeg-next`) | WTFPL |
 | `gpui` | Apache-2.0 |
 | `gpui_platform` | Apache-2.0 |
 | `image` | MIT OR Apache-2.0 |

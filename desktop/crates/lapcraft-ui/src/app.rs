@@ -2526,6 +2526,31 @@ impl AppState {
         self.open_overlay(Overlay::ImportArchive, window, cx);
     }
 
+    fn open_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::UpdatePrompt) {
+            return;
+        }
+        if self.first_run_active() {
+            if section == Section::Record {
+                self.open_first_run_record(window, cx);
+                return;
+            }
+            self.complete_first_run(cx);
+        }
+        self.set_section(section, window, cx);
+    }
+
+    fn open_import_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            return;
+        }
+        if self.first_run_active() {
+            self.open_first_run_import(window, cx);
+        } else {
+            self.open_overlay(Overlay::ImportArchive, window, cx);
+        }
+    }
+
     fn open_overlay(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
         if overlay != Overlay::UpdatePrompt && self.update_prompt_active() {
             return;
@@ -2609,7 +2634,11 @@ impl AppState {
         for route in supported {
             match route {
                 FileRoute::Archive(path) => {
-                    self.open_overlay(Overlay::ImportArchive, window, cx);
+                    if self.first_run_active() {
+                        self.open_first_run_import(window, cx);
+                    } else {
+                        self.open_overlay(Overlay::ImportArchive, window, cx);
+                    }
                     let text = path.to_string_lossy().into_owned();
                     self.import_field
                         .update(cx, |field, cx| field.set_text(&text, window, cx));
@@ -4711,9 +4740,7 @@ impl AppState {
     }
 
     fn open_import_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_none() {
-            self.open_overlay(Overlay::ImportArchive, window, cx);
-        }
+        self.open_import_overlay(window, cx);
     }
 
     fn open_export_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4777,10 +4804,16 @@ impl AppState {
             return;
         }
         match command {
-            PaletteCommand::GoLibrary => self.set_section(Section::Library, window, cx),
-            PaletteCommand::GoRecord => self.set_section(Section::Record, window, cx),
-            PaletteCommand::GoSettings => self.set_section(Section::Settings, window, cx),
-            PaletteCommand::ImportBackup => self.open_overlay(Overlay::ImportArchive, window, cx),
+            PaletteCommand::GoLibrary => self.open_section(Section::Library, window, cx),
+            PaletteCommand::GoRecord => self.open_section(Section::Record, window, cx),
+            PaletteCommand::GoSettings => self.open_section(Section::Settings, window, cx),
+            PaletteCommand::ImportBackup => {
+                if self.first_run_active() {
+                    self.open_first_run_import(window, cx);
+                } else {
+                    self.open_overlay(Overlay::ImportArchive, window, cx);
+                }
+            }
             PaletteCommand::Connect => {
                 if !self.capture.is_running() {
                     self.toggle_connection(cx);
@@ -5173,11 +5206,11 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_section(Section::Library, window, cx);
+        self.open_section(Section::Library, window, cx);
     }
 
     fn on_select_record(&mut self, _: &SelectRecord, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_section(Section::Record, window, cx);
+        self.open_section(Section::Record, window, cx);
     }
 
     fn on_select_settings(
@@ -5186,7 +5219,7 @@ impl AppState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_section(Section::Settings, window, cx);
+        self.open_section(Section::Settings, window, cx);
     }
 
     fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
@@ -5490,9 +5523,7 @@ impl AppState {
     }
 
     fn on_import_backup(&mut self, _: &ImportBackup, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay.is_none() {
-            self.open_overlay(Overlay::ImportArchive, window, cx);
-        }
+        self.open_import_overlay(window, cx);
     }
 
     fn on_back_to_library(
@@ -5837,9 +5868,13 @@ impl AppState {
     fn on_record_connect(
         &mut self,
         _: &RecordConnect,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.overlay.is_none() && self.first_run_active() {
+            self.open_first_run_record(window, cx);
+            return;
+        }
         if self.section == Section::Record && self.overlay.is_none() {
             self.toggle_connection(cx);
         }
@@ -6252,7 +6287,7 @@ impl AppState {
                             .cursor_pointer()
                             .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_section(section, window, cx)
+                                this.open_section(section, window, cx)
                             }))
                             .child(
                                 div()
@@ -6546,7 +6581,7 @@ impl AppState {
                                 .text_size(px(13.))
                                 .line_height(px(20.))
                                 .text_align(gpui::TextAlign::Center)
-                                .child("The PS5 address is only needed when you connect from Record. You can set it in Settings or from the prompt on Record."),
+                                .child("The PS5 address is only needed when you connect from Record. Set it in Settings."),
                         )
                         .child(
                             div()
@@ -13202,6 +13237,109 @@ mod tests {
                 assert_eq!(app.settings.ps5_ip, "");
             });
             assert!(Settings::load(&settings_path).first_run_complete);
+        });
+    }
+
+    #[test]
+    fn first_run_shortcuts_c_and_i_complete_intro_from_library() {
+        let paths = temp_paths("first-run-c-shortcut");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("c");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+                assert!(app.overlay.is_none());
+                assert!(!app.capture.is_running());
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+
+        let paths = temp_paths("first-run-i-shortcut");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("i");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Library);
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+    }
+
+    #[test]
+    fn first_run_palette_and_sidebar_routes_complete_intro() {
+        let paths = temp_paths("first-run-palette-record");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("go to record", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(app.overlay.is_none());
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+            });
+        });
+
+        let paths = temp_paths("first-run-palette-import");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("import library backup", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive));
+                assert!(app.settings.first_run_complete);
+            });
+        });
+
+        let paths = temp_paths("first-run-sidebar-record");
+        let settings_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_section(Section::Record, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Record);
+                assert!(app.settings.first_run_complete);
+                assert!(app.overlay.is_none());
+                assert!(!app.settings.analytics_enabled);
+                assert_eq!(app.settings.ps5_ip, "");
+            });
+            assert!(Settings::load(&settings_path).first_run_complete);
+        });
+
+        let paths = temp_paths("first-run-sidebar-settings");
+        with_app(paths, |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.open_section(Section::Settings, window, cx);
+                });
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.section, Section::Settings);
+                assert!(app.settings.first_run_complete);
+                assert!(!app.settings.analytics_enabled);
+            });
         });
     }
 

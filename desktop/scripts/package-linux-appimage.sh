@@ -59,12 +59,16 @@ case "$channel" in
 esac
 
 valid_public_key() {
-  [ "${#1}" -eq 44 ] || return 1
   case "$1" in
     *[!A-Za-z0-9+/=]*) return 1 ;;
-    *=) return 0 ;;
-    *) return 1 ;;
   esac
+  if ! printf '%s' "$1" | base64 -d >/dev/null 2>&1; then
+    return 1
+  fi
+  count=$(printf '%s' "$1" | base64 -d 2>/dev/null | wc -c | tr -d ' ')
+  [ "$count" -eq 32 ] || return 1
+  encoded=$(printf '%s' "$1" | base64 -d 2>/dev/null | base64 | tr -d '\n')
+  [ "$encoded" = "$1" ]
 }
 
 if [ -n "$public_key" ] && ! valid_public_key "$public_key"; then
@@ -87,6 +91,12 @@ for input in "$binary" "$icon_src"; do
     exit 1
   fi
 done
+
+build_marker="LAPCRAFT_BUILD_CHANNEL=$channel"
+if ! grep -qF "$build_marker" "$binary"; then
+  echo "binary build channel does not match $channel; rebuild with LAPCRAFT_CHANNEL=$channel" >&2
+  exit 2
+fi
 
 appimagetool=${APPIMAGETOOL:-appimagetool}
 if ! command -v "$appimagetool" >/dev/null 2>&1; then
@@ -128,13 +138,50 @@ ffmpeg_lib_dir=${FFMPEG_LIB_DIR:-}
 if [ -z "$ffmpeg_lib_dir" ] && [ -n "${FFMPEG_PREFIX:-}" ]; then
   ffmpeg_lib_dir="$FFMPEG_PREFIX/lib"
 fi
+queue="$work/ldd-queue"
+done_libs="$work/ldd-done"
+ldd_log="$work/ldd-output"
+: > "$queue"
+: > "$done_libs"
 if [ -n "$ffmpeg_lib_dir" ] && [ -d "$ffmpeg_lib_dir" ]; then
   for family in libavcodec libavformat libavutil libswscale libswresample; do
     for library in "$ffmpeg_lib_dir/$family".so*; do
       [ -e "$library" ] || continue
       cp -a "$library" "$lib_dir/"
+      resolved=$(readlink -f "$library" 2>/dev/null || printf '%s' "$library")
+      printf '%s\n' "$resolved" >> "$queue"
     done
   done
+  while [ -s "$queue" ]; do
+    current=$(head -n 1 "$queue")
+    tail -n +2 "$queue" > "$work/ldd-queue-next"
+    mv "$work/ldd-queue-next" "$queue"
+    base=$(basename "$current")
+    case "$base" in
+      libc.so.* | libm.so.* | libdl.so.* | libpthread.so.* | librt.so.* | libresolv.so.* | libutil.so.* | libnsl.so.* | libanl.so.* | ld-linux*.so.* | ld-musl*.so.* | linux-vdso.so.*)
+        continue
+        ;;
+    esac
+    if grep -qxF "$base" "$done_libs"; then
+      continue
+    fi
+    printf '%s\n' "$base" >> "$done_libs"
+    if [ ! -e "$lib_dir/$base" ]; then
+      cp -L "$current" "$lib_dir/$base"
+    fi
+    if ! ldd "$current" > "$ldd_log" 2>/dev/null; then
+      echo "could not inspect dependencies of $current" >&2
+      exit 1
+    fi
+    if grep -q 'not found' "$ldd_log"; then
+      echo "missing dependency for $current" >&2
+      grep 'not found' "$ldd_log" >&2
+      exit 1
+    fi
+    awk '{ if ($2 == "=>" && $3 ~ /^\//) print $3; else if ($1 ~ /^\//) print $1 }' "$ldd_log" >> "$queue"
+  done
+else
+  echo "warning: FFMPEG_LIB_DIR is unset; FFmpeg libraries are not bundled" >&2
 fi
 if [ -n "${FFMPEG_LICENSE_DIR:-}" ] && [ -d "$FFMPEG_LICENSE_DIR" ]; then
   for file in "$FFMPEG_LICENSE_DIR/"*; do
@@ -208,6 +255,7 @@ rm -f "$image"
 ARCH=x86_64 "$appimagetool" --no-appstream "$appdir" "$image"
 test -f "$image"
 printf 'APPIMAGE_SIZE %s\n' "$(du -h "$image" | awk '{print $1}')"
+printf 'BUNDLED_LIBRARIES %s\n' "$(find "$lib_dir" -maxdepth 1 -type f | wc -l | tr -d ' ')"
 printf 'BUILD_IDENTITY %s %s %s %s %s\n' "$channel" "$app_id" "$version" "$build" "$package_mode"
 printf 'NOTICES %s\n' "$update_summary"
 echo "$image"
