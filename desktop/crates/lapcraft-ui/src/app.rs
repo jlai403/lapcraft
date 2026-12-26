@@ -1,0 +1,4858 @@
+use std::borrow::Cow;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Action, App, AppContext as _, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle,
+    FontWeight, KeyBinding, KeyBindingContextPredicate, PathBuilder, QuitMode, Render,
+    SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    actions, canvas, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+};
+use lapcraft_app::{
+    CaptureConfig, CaptureEvent, CaptureHandle, Catalog, LapStats, LibrarySort, PlaybackClock,
+    ReplayHandle, TelemetryUiState, fastest_per_track, format_lap_time, interpolate_sample,
+    lap_stats_line, sort_summaries, speed_unit, speed_value, start_capture, stats_at,
+};
+use lapcraft_domain::Sample;
+use lapcraft_formats::{LapRecord, setup_label};
+use lapcraft_storage::{
+    AppPaths, ImportReport, LapStore, LapSummary, Settings, default_paths, import_archive,
+};
+
+use crate::input::{
+    Backspace, Copy, Cut, Delete, End, Home, Left, Paste, Right, SelectAll, SelectLeft,
+    SelectRight, TextField,
+};
+use crate::replay_state::{ReplayImages, ReplayScreenState};
+use crate::theme;
+
+mod replay_ui;
+
+actions!(
+    lapcraft_app,
+    [
+        SelectLibrary,
+        SelectRecord,
+        SelectSettings,
+        OpenPalette,
+        OpenHelp,
+        CloseTop,
+        FocusNext,
+        FocusPrev,
+        Primary,
+        TextPrimary,
+        TextNavigatePrev,
+        TextNavigateNext,
+        LibraryUp,
+        LibraryDown,
+        CycleSort,
+        FocusSearch,
+        RequestDelete,
+        ImportBackup,
+        BackToLibrary,
+        TogglePlay,
+        StepBack,
+        StepForward,
+        BigStepBack,
+        BigStepForward,
+        SeekStart,
+        SeekEnd,
+        CycleSpeed,
+        RecordConnect,
+        RecordCapture,
+        ReplayImport,
+        ReplayRetry,
+        ReplayManual,
+        ReplayReview,
+        ReplayAdvanced,
+        ReplayPresetNext,
+        ReplayResolutionNext,
+        ReplayCodecNext,
+        ReplayKeyframesNext,
+        ReplayAudioNext,
+        ReplayDiscard,
+        ReplaySave,
+        Quit,
+    ]
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Library,
+    Record,
+    Settings,
+}
+
+impl Section {
+    const ALL: [Self; 3] = [Self::Library, Self::Record, Self::Settings];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Library => "Library",
+            Self::Record => "Record",
+            Self::Settings => "Settings",
+        }
+    }
+
+    fn shortcut(self) -> &'static str {
+        match self {
+            Self::Library => "⌘1",
+            Self::Record => "⌘3",
+            Self::Settings => "⌘4",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Overlay {
+    Palette,
+    Help,
+    ConfirmDelete,
+    ImportArchive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoticeKind {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+struct Notice {
+    text: String,
+    kind: NoticeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaletteCommand {
+    GoLibrary,
+    GoRecord,
+    GoSettings,
+    ImportBackup,
+    Connect,
+    Disconnect,
+    CaptureLap,
+    CancelCapture,
+    OpenSelected,
+    DeleteSelected,
+    CycleSort,
+    FocusSearch,
+    TogglePlay,
+    StepBack,
+    StepForward,
+    BigStepBack,
+    BigStepForward,
+    SeekStart,
+    SeekEnd,
+    CycleSpeed,
+    BackToLibrary,
+    ToggleUnits,
+    ToggleHud,
+    SavePs5,
+    ClearPs5,
+    ShowHelp,
+    OpenReplay,
+    ResumeReplaySync,
+    RemoveReplay,
+    SaveReplayClip,
+    RetryHudSync,
+    ManualReplayStart,
+    ReviewReplayFrames,
+    ToggleReplayQuality,
+    CycleReplayPreset,
+    CycleReplayResolution,
+    CycleReplayCodec,
+    CycleReplayKeyframes,
+    CycleReplayAudio,
+    DiscardPendingClip,
+    CycleDefaultPreset,
+    CycleDefaultResolution,
+    CycleDefaultCodec,
+    CycleDefaultKeyframes,
+    CycleDefaultAudio,
+    Quit,
+}
+
+impl PaletteCommand {
+    const ALL: [Self; 46] = [
+        Self::GoLibrary,
+        Self::GoRecord,
+        Self::GoSettings,
+        Self::ImportBackup,
+        Self::Connect,
+        Self::Disconnect,
+        Self::CaptureLap,
+        Self::CancelCapture,
+        Self::OpenSelected,
+        Self::DeleteSelected,
+        Self::CycleSort,
+        Self::FocusSearch,
+        Self::TogglePlay,
+        Self::StepBack,
+        Self::StepForward,
+        Self::BigStepBack,
+        Self::BigStepForward,
+        Self::SeekStart,
+        Self::SeekEnd,
+        Self::CycleSpeed,
+        Self::BackToLibrary,
+        Self::ToggleUnits,
+        Self::ToggleHud,
+        Self::SavePs5,
+        Self::ClearPs5,
+        Self::ShowHelp,
+        Self::OpenReplay,
+        Self::ResumeReplaySync,
+        Self::RemoveReplay,
+        Self::SaveReplayClip,
+        Self::RetryHudSync,
+        Self::ManualReplayStart,
+        Self::ReviewReplayFrames,
+        Self::ToggleReplayQuality,
+        Self::CycleReplayPreset,
+        Self::CycleReplayResolution,
+        Self::CycleReplayCodec,
+        Self::CycleReplayKeyframes,
+        Self::CycleReplayAudio,
+        Self::DiscardPendingClip,
+        Self::CycleDefaultPreset,
+        Self::CycleDefaultResolution,
+        Self::CycleDefaultCodec,
+        Self::CycleDefaultKeyframes,
+        Self::CycleDefaultAudio,
+        Self::Quit,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::GoLibrary => "Go to Library",
+            Self::GoRecord => "Go to Record",
+            Self::GoSettings => "Go to Settings",
+            Self::ImportBackup => "Import library backup",
+            Self::Connect => "Connect to PS5",
+            Self::Disconnect => "Disconnect from PS5",
+            Self::CaptureLap => "Capture this lap",
+            Self::CancelCapture => "Cancel capture",
+            Self::OpenSelected => "Open selected lap",
+            Self::DeleteSelected => "Delete selected lap",
+            Self::CycleSort => "Cycle library sort",
+            Self::FocusSearch => "Search library",
+            Self::TogglePlay => "Play or pause lap",
+            Self::StepBack => "Step back 0.1 s",
+            Self::StepForward => "Step forward 0.1 s",
+            Self::BigStepBack => "Step back 1 s",
+            Self::BigStepForward => "Step forward 1 s",
+            Self::SeekStart => "Go to lap start",
+            Self::SeekEnd => "Go to lap end",
+            Self::CycleSpeed => "Cycle playback speed",
+            Self::BackToLibrary => "Back to library",
+            Self::ToggleUnits => "Toggle imperial units",
+            Self::ToggleHud => "Toggle telemetry HUD",
+            Self::SavePs5 => "Save PS5 address",
+            Self::ClearPs5 => "Clear PS5 address",
+            Self::ShowHelp => "Show keyboard shortcuts",
+            Self::OpenReplay => "Add or replace replay",
+            Self::ResumeReplaySync => "Resume replay sync",
+            Self::RemoveReplay => "Remove replay from lap",
+            Self::SaveReplayClip => "Save replay clip",
+            Self::RetryHudSync => "Retry replay HUD sync",
+            Self::ManualReplayStart => "Set replay start frame manually",
+            Self::ReviewReplayFrames => "Review replay frames",
+            Self::ToggleReplayQuality => "Toggle replay quality controls",
+            Self::CycleReplayPreset => "Cycle replay quality preset",
+            Self::CycleReplayResolution => "Cycle replay resolution",
+            Self::CycleReplayCodec => "Cycle replay codec",
+            Self::CycleReplayKeyframes => "Cycle replay keyframes",
+            Self::CycleReplayAudio => "Cycle replay audio",
+            Self::DiscardPendingClip => "Discard pending replay clip",
+            Self::CycleDefaultPreset => "Cycle default replay preset",
+            Self::CycleDefaultResolution => "Cycle default replay resolution",
+            Self::CycleDefaultCodec => "Cycle default replay codec",
+            Self::CycleDefaultKeyframes => "Cycle default replay keyframes",
+            Self::CycleDefaultAudio => "Cycle default replay audio",
+            Self::Quit => "Quit LapCraft",
+        }
+    }
+}
+
+fn filter_palette(query: &str) -> Vec<PaletteCommand> {
+    let query = query.trim().to_lowercase();
+    PaletteCommand::ALL
+        .into_iter()
+        .filter(|command| query.is_empty() || command.label().to_lowercase().contains(&query))
+        .collect()
+}
+
+struct PlayerVisuals {
+    speed: Vec<(f32, f32)>,
+    throttle: Vec<(f32, f32)>,
+    brake: Vec<(f32, f32)>,
+    track: Vec<(f32, f32)>,
+    track_center: (f32, f32),
+    track_span: f32,
+}
+
+struct PlayerState {
+    lap_id: String,
+    record: LapRecord,
+    samples: Vec<Sample>,
+    start_nanos: i64,
+    duration_ms: i32,
+    clock: PlaybackClock,
+    stats: Option<LapStats>,
+    visuals: PlayerVisuals,
+    last_tick: Instant,
+    has_replay: bool,
+}
+
+impl PlayerState {
+    fn load(lap_id: &str, record: LapRecord, raw_samples: Vec<Sample>, has_replay: bool) -> Self {
+        let mut start = record.start_tick_nanos;
+        let mut end = record.end_tick_nanos;
+        if end <= start && !raw_samples.is_empty() {
+            start = raw_samples.first().map_or(0, |sample| sample.time_nanos);
+            end = raw_samples.last().map_or(start, |sample| sample.time_nanos);
+        }
+        let mut samples: Vec<Sample> = if end > start {
+            raw_samples
+                .into_iter()
+                .filter(|sample| sample.time_nanos >= start && sample.time_nanos <= end)
+                .collect()
+        } else {
+            raw_samples
+        };
+        samples.sort_by_key(|sample| sample.time_nanos);
+        let span_ms = if end > start {
+            ((end - start) / 1_000_000) as i32
+        } else {
+            record.lap_time_ms
+        };
+        let duration_ms = if span_ms > 0 && (span_ms - record.lap_time_ms).abs() <= 2000 {
+            span_ms
+        } else {
+            record.lap_time_ms.max(1)
+        };
+        let stats = stats_at(&samples, start, record.lap_time_ms);
+        let visuals = build_visuals(&samples, start, end, record.lap_time_ms);
+        Self {
+            lap_id: lap_id.to_owned(),
+            record,
+            samples,
+            start_nanos: start,
+            duration_ms: duration_ms.max(1),
+            clock: PlaybackClock::new(duration_ms.max(1)),
+            stats,
+            visuals,
+            last_tick: Instant::now(),
+            has_replay,
+        }
+    }
+
+    fn current_sample(&self) -> Option<Sample> {
+        interpolate_sample(&self.samples, self.start_nanos, self.clock.lap_time_ms)
+    }
+
+    fn cursor_fraction(&self) -> f32 {
+        (self.clock.lap_time_ms as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
+    }
+
+    fn current_track_point(&self) -> Option<(f32, f32)> {
+        let sample = self.current_sample()?;
+        let (center_x, center_z) = self.visuals.track_center;
+        let span = self.visuals.track_span.max(1.0);
+        let x = ((sample.position_x - center_x) / span + 0.5).clamp(0.0, 1.0);
+        let y = ((sample.position_z - center_z) / span + 0.5).clamp(0.0, 1.0);
+        Some((x, y))
+    }
+}
+
+fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> PlayerVisuals {
+    let span_nanos = if end > start {
+        end - start
+    } else {
+        (lap_time_ms.max(1) as i64) * 1_000_000
+    };
+    let step = (samples.len() / 700).max(1);
+    let x_of =
+        |sample: &Sample| ((sample.time_nanos - start) as f32 / span_nanos as f32).clamp(0.0, 1.0);
+    let max_speed = samples
+        .iter()
+        .map(|sample| sample.speed_mps)
+        .fold(1.0f32, f32::max)
+        .max(1.0);
+    let mut speed = Vec::new();
+    let mut throttle = Vec::new();
+    let mut brake = Vec::new();
+    let mut push = |sample: &Sample| {
+        let x = x_of(sample);
+        speed.push((x, (sample.speed_mps / max_speed).clamp(0.0, 1.0)));
+        throttle.push((x, (sample.throttle as f32 / 255.0).clamp(0.0, 1.0)));
+        brake.push((x, (sample.brake as f32 / 255.0).clamp(0.0, 1.0)));
+    };
+    for sample in samples.iter().step_by(step) {
+        push(sample);
+    }
+    if samples.len() > 1
+        && !(samples.len() - 1).is_multiple_of(step)
+        && let Some(last) = samples.last()
+    {
+        push(last);
+    }
+
+    let min_x = samples
+        .iter()
+        .map(|sample| sample.position_x)
+        .fold(f32::MAX, f32::min);
+    let max_x = samples
+        .iter()
+        .map(|sample| sample.position_x)
+        .fold(f32::MIN, f32::max);
+    let min_z = samples
+        .iter()
+        .map(|sample| sample.position_z)
+        .fold(f32::MAX, f32::min);
+    let max_z = samples
+        .iter()
+        .map(|sample| sample.position_z)
+        .fold(f32::MIN, f32::max);
+    let (center_x, center_z) = if samples.is_empty() {
+        (0.0, 0.0)
+    } else {
+        ((min_x + max_x) / 2.0, (min_z + max_z) / 2.0)
+    };
+    let track_span = if samples.is_empty() {
+        1.0
+    } else {
+        (max_x - min_x).max(max_z - min_z).max(1.0)
+    };
+    let track_step = (samples.len() / 1400).max(1);
+    let mut track = Vec::new();
+    let mut push_track = |sample: &Sample| {
+        track.push((
+            ((sample.position_x - center_x) / track_span + 0.5).clamp(0.0, 1.0),
+            ((sample.position_z - center_z) / track_span + 0.5).clamp(0.0, 1.0),
+        ));
+    };
+    for sample in samples.iter().step_by(track_step) {
+        push_track(sample);
+    }
+    if samples.len() > 1
+        && !(samples.len() - 1).is_multiple_of(track_step)
+        && let Some(last) = samples.last()
+    {
+        push_track(last);
+    }
+    PlayerVisuals {
+        speed,
+        throttle,
+        brake,
+        track,
+        track_center: (center_x, center_z),
+        track_span,
+    }
+}
+
+struct AppState {
+    paths: AppPaths,
+    store: LapStore,
+    catalog: Arc<Catalog>,
+    settings: Settings,
+    settings_path: PathBuf,
+    section: Section,
+    library: Vec<LapSummary>,
+    library_selected: usize,
+    sort: LibrarySort,
+    player: Option<PlayerState>,
+    capture: Option<CaptureHandle>,
+    capture_state: TelemetryUiState,
+    notice: Option<Notice>,
+    overlay: Option<Overlay>,
+    overlay_focus: Vec<Option<FocusHandle>>,
+    palette_selected: usize,
+    pending_delete: Option<String>,
+    import_task: Option<Receiver<Result<ImportReport, String>>>,
+    replay_screen: Option<ReplayScreenState>,
+    replay_images: ReplayImages,
+    replay_job: Option<ReplayHandle>,
+    stills_job: Option<ReplayHandle>,
+    focus_handle: FocusHandle,
+    nav_handles: Vec<FocusHandle>,
+    search_field: Entity<TextField>,
+    ps5_field: Entity<TextField>,
+    import_field: Entity<TextField>,
+    palette_field: Entity<TextField>,
+    overlay_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+    _tick_task: Task<()>,
+}
+
+impl AppState {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_paths(default_paths(), window, cx)
+    }
+
+    fn new_with_paths(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = LapStore::new(paths.data_dir.clone());
+        let settings_path = paths.config_dir.join("settings.json");
+        let settings = Settings::load(&settings_path);
+        let catalog = Arc::new(Catalog::new());
+        let library = store.summaries();
+        let focus_handle = cx.focus_handle().tab_stop(false);
+        let nav_handles = Section::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                cx.focus_handle()
+                    .tab_index((index + 1) as isize)
+                    .tab_stop(true)
+            })
+            .collect();
+        let search_field =
+            cx.new(|cx| TextField::new(cx, "search-field", "Search track, car or driver", 4));
+        let ps5_field = cx.new(|cx| TextField::new(cx, "ps5-field", "192.168.1.50", 4));
+        let import_field =
+            cx.new(|cx| TextField::new(cx, "import-field", "Path to library backup .zip", 4));
+        let palette_field = cx.new(|cx| TextField::new(cx, "palette-field", "Type a command", 4));
+        let overlay_handle = cx.focus_handle().tab_index(5).tab_stop(false);
+        let search_sub = cx.observe(&search_field, |this, _, cx| {
+            this.library_selected = 0;
+            cx.notify();
+        });
+        let palette_sub = cx.observe(&palette_field, |this, _, cx| {
+            this.palette_selected = 0;
+            cx.notify();
+        });
+        window.focus(&focus_handle, cx);
+        let executor = cx.background_executor().clone();
+        let tick_task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                executor.timer(Duration::from_millis(16)).await;
+                let alive = this.update_in(cx, |app, window, cx| app.tick(window, cx));
+                match alive {
+                    Ok(()) => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        Self {
+            paths,
+            store,
+            catalog,
+            settings,
+            settings_path,
+            section: Section::Library,
+            library,
+            library_selected: 0,
+            sort: LibrarySort::Newest,
+            player: None,
+            capture: None,
+            capture_state: TelemetryUiState::default(),
+            notice: None,
+            overlay: None,
+            overlay_focus: Vec::new(),
+            palette_selected: 0,
+            pending_delete: None,
+            import_task: None,
+            replay_screen: None,
+            replay_images: ReplayImages::new(),
+            replay_job: None,
+            stills_job: None,
+            focus_handle,
+            nav_handles,
+            search_field,
+            ps5_field,
+            import_field,
+            palette_field,
+            overlay_handle,
+            _subscriptions: vec![search_sub, palette_sub],
+            _tick_task: tick_task,
+        }
+    }
+
+    fn tick(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if let Some(player) = self.player.as_mut() {
+            let elapsed_ms = player.last_tick.elapsed().as_secs_f32() * 1000.0;
+            if elapsed_ms > 0.0 {
+                player.last_tick = Instant::now();
+            }
+            if player.clock.playing {
+                player.clock.tick(elapsed_ms);
+                changed = true;
+            }
+        }
+        let mut capture_events = Vec::new();
+        if let Some(handle) = self.capture.as_ref() {
+            while let Ok(event) = handle.events.try_recv() {
+                capture_events.push(event);
+            }
+        }
+        for event in capture_events {
+            changed = true;
+            self.handle_capture_event(event);
+        }
+        if let Some(task) = self.import_task.as_ref() {
+            match task.try_recv() {
+                Ok(result) => {
+                    self.import_task = None;
+                    changed = true;
+                    match result {
+                        Ok(report) => {
+                            self.refresh_library();
+                            self.notice = Some(Notice {
+                                text: format!(
+                                    "Backup imported: {} laps, {} skipped, {} failed",
+                                    report.laps, report.skipped, report.failed
+                                ),
+                                kind: if report.failed > 0 {
+                                    NoticeKind::Info
+                                } else {
+                                    NoticeKind::Success
+                                },
+                            });
+                        }
+                        Err(error) => {
+                            self.notice = Some(Notice {
+                                text: error,
+                                kind: NoticeKind::Error,
+                            });
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.import_task = None;
+                    changed = true;
+                    self.notice = Some(Notice {
+                        text: "Backup import stopped unexpectedly".to_owned(),
+                        kind: NoticeKind::Error,
+                    });
+                }
+            }
+        }
+        if self.poll_replay_jobs(cx) {
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn handle_capture_event(&mut self, event: CaptureEvent) {
+        match event {
+            CaptureEvent::State(state) => self.capture_state = state,
+            CaptureEvent::LapSaved { lap_time_ms, .. } => {
+                self.refresh_library();
+                self.notice = Some(Notice {
+                    text: format!("Lap saved · {}", format_lap_time(lap_time_ms)),
+                    kind: NoticeKind::Success,
+                });
+            }
+            CaptureEvent::Error(error) => {
+                self.notice = Some(Notice {
+                    text: error,
+                    kind: NoticeKind::Error,
+                });
+            }
+            CaptureEvent::Stopped => {
+                self.capture_state = TelemetryUiState::default();
+            }
+        }
+    }
+
+    fn refresh_library(&mut self) {
+        self.library = self.store.summaries();
+        let count = self.library.len();
+        if count == 0 {
+            self.library_selected = 0;
+        } else if self.library_selected >= count {
+            self.library_selected = count - 1;
+        }
+    }
+
+    fn set_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = section;
+        self.player = None;
+        self.overlay = None;
+        self.close_replay_screen();
+        if section == Section::Settings {
+            let ps5 = self.settings.ps5_ip.clone();
+            self.ps5_field
+                .update(cx, |field, cx| field.set_text(&ps5, window, cx));
+        }
+        if section == Section::Library {
+            self.refresh_library();
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn set_notice(&mut self, text: impl Into<String>, kind: NoticeKind) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            kind,
+        });
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.settings.save(&self.settings_path) {
+            self.set_notice(
+                format!("Could not save settings: {error}"),
+                NoticeKind::Error,
+            );
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn library_rows(&self, cx: &App) -> Vec<LapSummary> {
+        let query = self.search_field.read(cx).content().trim().to_lowercase();
+        let filtered: Vec<LapSummary> = self
+            .library
+            .iter()
+            .filter(|summary| {
+                if query.is_empty() {
+                    return true;
+                }
+                let haystack = format!(
+                    "{} {} {} {} {}",
+                    summary.track_label,
+                    summary.track_id,
+                    summary.car_name,
+                    summary.driver_psn_id.as_deref().unwrap_or(""),
+                    summary
+                        .event
+                        .as_ref()
+                        .map(|event| event.label.as_str())
+                        .unwrap_or("")
+                )
+                .to_lowercase();
+                haystack.contains(&query)
+            })
+            .cloned()
+            .collect();
+        let sorted = sort_summaries(&filtered, self.sort);
+        if self.sort == LibrarySort::Track {
+            return sorted;
+        }
+        let mut order: Vec<String> = Vec::new();
+        for summary in &sorted {
+            let key = summary.track_key();
+            if !order.contains(&key) {
+                order.push(key);
+            }
+        }
+        let mut grouped = Vec::with_capacity(sorted.len());
+        for key in &order {
+            for summary in &sorted {
+                if &summary.track_key() == key {
+                    grouped.push(summary.clone());
+                }
+            }
+        }
+        grouped
+    }
+
+    fn move_library_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.section != Section::Library || self.player.is_some() || self.overlay.is_some() {
+            return;
+        }
+        let count = self.library_rows(cx).len();
+        if count == 0 {
+            return;
+        }
+        let current = self.library_selected.min(count - 1) as isize;
+        self.library_selected = (current + delta).rem_euclid(count as isize) as usize;
+        cx.notify();
+    }
+
+    fn open_selected_lap(&mut self, cx: &mut Context<Self>) {
+        let _ = self.open_lap_by_selected(cx);
+    }
+
+    fn open_lap_by_selected(&mut self, cx: &mut Context<Self>) -> Option<()> {
+        let rows = self.library_rows(cx);
+        let summary = rows.get(self.library_selected)?.clone();
+        self.open_lap(&summary.lap_id, cx);
+        Some(())
+    }
+
+    fn open_lap(&mut self, lap_id: &str, cx: &mut Context<Self>) {
+        let Some(record) = self.store.load(lap_id) else {
+            self.set_notice("Could not read lap metadata", NoticeKind::Error);
+            return;
+        };
+        let samples = self.store.read_samples(lap_id).unwrap_or_default();
+        let has_replay = self
+            .library
+            .iter()
+            .find(|summary| summary.lap_id == lap_id)
+            .is_some_and(|summary| summary.has_replay);
+        self.player = Some(PlayerState::load(lap_id, record, samples, has_replay));
+        self.overlay = None;
+        cx.notify();
+    }
+
+    fn close_player(&mut self, cx: &mut Context<Self>) {
+        self.player = None;
+        cx.notify();
+    }
+
+    fn require_library_selected(&self, cx: &App) -> Option<LapSummary> {
+        let rows = self.library_rows(cx);
+        rows.get(self.library_selected).cloned()
+    }
+
+    fn cycle_sort(&mut self, cx: &mut Context<Self>) {
+        let index = LibrarySort::ALL
+            .iter()
+            .position(|sort| *sort == self.sort)
+            .unwrap_or(0);
+        self.sort = LibrarySort::ALL[(index + 1) % LibrarySort::ALL.len()];
+        self.library_selected = 0;
+        self.set_notice(
+            format!("Sorted by {}", self.sort.label().to_lowercase()),
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    fn request_delete_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(summary) = self.require_library_selected(cx) else {
+            return;
+        };
+        self.pending_delete = Some(summary.lap_id);
+        self.overlay_focus.push(None);
+        self.overlay = Some(Overlay::ConfirmDelete);
+        cx.notify();
+    }
+
+    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(lap_id) = self.pending_delete.take() else {
+            return;
+        };
+        let deleted = self.store.delete(&lap_id);
+        self.overlay = None;
+        self.refresh_library();
+        if deleted {
+            self.set_notice("Lap deleted", NoticeKind::Success);
+        } else {
+            self.set_notice("Could not delete lap", NoticeKind::Error);
+        }
+        cx.notify();
+    }
+
+    fn open_overlay(&mut self, overlay: Overlay, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(current) = self.overlay {
+            if current == overlay {
+                return;
+            }
+            self.overlay_focus.pop();
+        }
+        self.overlay_focus.push(window.focused(cx));
+        self.overlay = Some(overlay);
+        match overlay {
+            Overlay::Palette => {
+                self.palette_selected = 0;
+                self.palette_field
+                    .update(cx, |field, cx| field.clear(window, cx));
+                let handle = self.palette_field.read(cx).focus_handle();
+                window.focus(&handle, cx);
+            }
+            Overlay::ImportArchive => {
+                self.import_field
+                    .update(cx, |field, cx| field.clear(window, cx));
+                let handle = self.import_field.read(cx).focus_handle();
+                window.focus(&handle, cx);
+            }
+            Overlay::Help | Overlay::ConfirmDelete => {
+                window.focus(&self.overlay_handle, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.take().is_none() {
+            return;
+        }
+        if let Some(restore) = self.overlay_focus.pop().flatten() {
+            window.focus(&restore, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        if self.pending_delete.is_some() {
+            self.pending_delete = None;
+        }
+        cx.notify();
+    }
+
+    fn submit_import_path(&mut self, path_text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = path_text.trim().trim_matches('"').trim_matches('\'');
+        if raw.is_empty() {
+            self.set_notice("Enter the path to a library backup .zip", NoticeKind::Error);
+            cx.notify();
+            return;
+        }
+        let path = expand_home(raw);
+        if !path.is_file() {
+            self.set_notice(
+                format!("Backup not found: {}", path.display()),
+                NoticeKind::Error,
+            );
+            cx.notify();
+            return;
+        }
+        if self.import_task.is_some() {
+            self.set_notice("A backup import is already running", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let root = self.paths.data_dir.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = std::fs::read(&path)
+                .map_err(|error| format!("Could not read backup: {error}"))
+                .and_then(|bytes| {
+                    import_archive(&root, &bytes).map_err(|error| format!("Import failed: {error}"))
+                });
+            let _ = sender.send(result);
+        });
+        self.import_task = Some(receiver);
+        self.overlay = None;
+        self.overlay_focus.pop();
+        window.focus(&self.focus_handle, cx);
+        self.set_notice("Importing library backup…", NoticeKind::Info);
+        cx.notify();
+    }
+
+    fn toggle_connection(&mut self, cx: &mut Context<Self>) {
+        if self.capture.is_some() {
+            if let Some(handle) = self.capture.take() {
+                handle.stop();
+            }
+            self.capture_state = TelemetryUiState::default();
+            self.set_notice("Disconnected from PS5", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        let Some(host) = self.settings.ps5_ip.parse::<Ipv4Addr>().ok() else {
+            self.set_notice("Set the PS5 address in Settings first", NoticeKind::Error);
+            cx.notify();
+            return;
+        };
+        let mut config =
+            CaptureConfig::new(host, self.paths.data_dir.clone(), self.catalog.clone());
+        config.tcs = self.settings.current_tcs;
+        config.brake_balance = self.settings.current_brake_balance;
+        match start_capture(config) {
+            Ok(handle) => {
+                self.capture = Some(handle);
+                self.capture_state = TelemetryUiState::default();
+                self.set_notice(
+                    format!("Listening for GT7 telemetry from {}", self.settings.ps5_ip),
+                    NoticeKind::Info,
+                );
+            }
+            Err(error) => {
+                self.set_notice(error, NoticeKind::Error);
+            }
+        }
+        cx.notify();
+    }
+
+    fn request_capture(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.capture.as_ref() else {
+            self.set_notice("Connect to the PS5 first", NoticeKind::Error);
+            cx.notify();
+            return;
+        };
+        if self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing {
+            if let Err(error) = handle.cancel_capture() {
+                self.set_notice(error, NoticeKind::Error);
+            } else {
+                self.set_notice("Capture cancelled", NoticeKind::Info);
+            }
+        } else if let Err(error) = handle.request_capture() {
+            self.set_notice(error, NoticeKind::Error);
+        }
+        cx.notify();
+    }
+
+    fn save_ps5(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.ps5_field.read(cx).content().to_owned();
+        if self.settings.set_ps5_ip(&raw) {
+            let normalized = self.settings.ps5_ip.clone();
+            self.ps5_field
+                .update(cx, |field, cx| field.set_text(&normalized, window, cx));
+            if let Err(error) = self.settings.save(&self.settings_path) {
+                self.set_notice(
+                    format!("Could not save settings: {error}"),
+                    NoticeKind::Error,
+                );
+            } else {
+                self.set_notice(
+                    format!("PS5 address saved: {normalized}"),
+                    NoticeKind::Success,
+                );
+            }
+        } else {
+            self.set_notice(
+                "Enter a valid IPv4 address, for example 192.168.1.50",
+                NoticeKind::Error,
+            );
+        }
+        cx.notify();
+    }
+
+    fn clear_ps5(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.ps5_ip.clear();
+        self.ps5_field
+            .update(cx, |field, cx| field.clear(window, cx));
+        self.save_settings(cx);
+        self.set_notice("PS5 address cleared", NoticeKind::Info);
+        cx.notify();
+    }
+
+    fn toggle_units(&mut self, cx: &mut Context<Self>) {
+        self.settings.imperial_units = !self.settings.imperial_units;
+        self.save_settings(cx);
+        self.set_notice(
+            if self.settings.imperial_units {
+                "Units: imperial"
+            } else {
+                "Units: metric"
+            },
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    fn toggle_hud(&mut self, cx: &mut Context<Self>) {
+        self.settings.telemetry_hud = !self.settings.telemetry_hud;
+        self.save_settings(cx);
+        self.set_notice(
+            if self.settings.telemetry_hud {
+                "Telemetry HUD on"
+            } else {
+                "Telemetry HUD off"
+            },
+            NoticeKind::Info,
+        );
+        cx.notify();
+    }
+
+    fn run_palette_command(
+        &mut self,
+        command: PaletteCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_overlay(window, cx);
+        match command {
+            PaletteCommand::GoLibrary => self.set_section(Section::Library, window, cx),
+            PaletteCommand::GoRecord => self.set_section(Section::Record, window, cx),
+            PaletteCommand::GoSettings => self.set_section(Section::Settings, window, cx),
+            PaletteCommand::ImportBackup => self.open_overlay(Overlay::ImportArchive, window, cx),
+            PaletteCommand::Connect => {
+                if self.capture.is_none() {
+                    self.toggle_connection(cx);
+                } else {
+                    self.set_notice("Already connected", NoticeKind::Info);
+                }
+            }
+            PaletteCommand::Disconnect => {
+                if self.capture.is_some() {
+                    self.toggle_connection(cx);
+                } else {
+                    self.set_notice("Not connected", NoticeKind::Info);
+                }
+            }
+            PaletteCommand::CaptureLap => self.request_capture(cx),
+            PaletteCommand::CancelCapture => {
+                if let Some(handle) = self.capture.as_ref() {
+                    let _ = handle.cancel_capture();
+                    self.set_notice("Capture cancelled", NoticeKind::Info);
+                }
+            }
+            PaletteCommand::OpenSelected => {
+                if self.section == Section::Library && self.player.is_none() {
+                    self.open_selected_lap(cx);
+                } else if let Some(player) = self.player.as_ref() {
+                    let _ = player;
+                    self.set_notice("Already viewing a lap", NoticeKind::Info);
+                }
+            }
+            PaletteCommand::DeleteSelected => {
+                if self.player.is_some() {
+                    let lap_id = self.player.as_ref().map(|player| player.lap_id.clone());
+                    if let Some(lap_id) = lap_id {
+                        self.pending_delete = Some(lap_id);
+                        self.overlay_focus.push(None);
+                        self.overlay = Some(Overlay::ConfirmDelete);
+                        window.focus(&self.overlay_handle, cx);
+                    }
+                } else if self.section == Section::Library {
+                    self.request_delete_selected(cx);
+                }
+            }
+            PaletteCommand::CycleSort => self.cycle_sort(cx),
+            PaletteCommand::FocusSearch => {
+                if self.section != Section::Library {
+                    self.set_section(Section::Library, window, cx);
+                }
+                let handle = self.search_field.read(cx).focus_handle();
+                window.focus(&handle, cx);
+            }
+            PaletteCommand::TogglePlay => {
+                if let Some(player) = self.player.as_mut() {
+                    player.clock.toggle_play();
+                    player.last_tick = Instant::now();
+                    cx.notify();
+                }
+            }
+            PaletteCommand::StepBack => self.step_player(-100, cx),
+            PaletteCommand::StepForward => self.step_player(100, cx),
+            PaletteCommand::BigStepBack => self.step_player(-1000, cx),
+            PaletteCommand::BigStepForward => self.step_player(1000, cx),
+            PaletteCommand::SeekStart => self.seek_player(0, cx),
+            PaletteCommand::SeekEnd => {
+                let duration = self
+                    .player
+                    .as_ref()
+                    .map(|player| player.duration_ms)
+                    .unwrap_or(0);
+                self.seek_player(duration, cx);
+            }
+            PaletteCommand::CycleSpeed => self.cycle_speed(cx),
+            PaletteCommand::BackToLibrary => self.close_player(cx),
+            PaletteCommand::ToggleUnits => self.toggle_units(cx),
+            PaletteCommand::ToggleHud => self.toggle_hud(cx),
+            PaletteCommand::SavePs5 => self.save_ps5(window, cx),
+            PaletteCommand::ClearPs5 => self.clear_ps5(window, cx),
+            PaletteCommand::ShowHelp => self.open_overlay(Overlay::Help, window, cx),
+            PaletteCommand::OpenReplay => self.palette_open_replay(window, cx),
+            PaletteCommand::ResumeReplaySync => self.palette_resume_replay(cx),
+            PaletteCommand::RemoveReplay => self.palette_remove_replay(window, cx),
+            PaletteCommand::SaveReplayClip => self.save_replay_clip(cx),
+            PaletteCommand::RetryHudSync => self.retry_hud_sync(cx),
+            PaletteCommand::ManualReplayStart => self.start_manual_replay(cx),
+            PaletteCommand::ReviewReplayFrames => self.open_replay_review(cx),
+            PaletteCommand::ToggleReplayQuality => self.toggle_replay_quality(cx),
+            PaletteCommand::CycleReplayPreset => self.cycle_replay_preset(cx),
+            PaletteCommand::CycleReplayResolution => self.toggle_replay_resolution(cx),
+            PaletteCommand::CycleReplayCodec => self.toggle_replay_codec(cx),
+            PaletteCommand::CycleReplayKeyframes => self.cycle_replay_keyframes(cx),
+            PaletteCommand::CycleReplayAudio => self.cycle_replay_audio(cx),
+            PaletteCommand::DiscardPendingClip => self.request_discard_pending(cx),
+            PaletteCommand::CycleDefaultPreset => self.cycle_default_replay_preset(cx),
+            PaletteCommand::CycleDefaultResolution => self.cycle_default_replay_resolution(cx),
+            PaletteCommand::CycleDefaultCodec => self.cycle_default_replay_codec(cx),
+            PaletteCommand::CycleDefaultKeyframes => self.cycle_default_replay_keyframes(cx),
+            PaletteCommand::CycleDefaultAudio => self.cycle_default_replay_audio(cx),
+            PaletteCommand::Quit => cx.quit(),
+        }
+    }
+
+    fn step_player(&mut self, delta_ms: i32, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.clock.step(delta_ms);
+            player.last_tick = Instant::now();
+            cx.notify();
+        }
+    }
+
+    fn seek_player(&mut self, time_ms: i32, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.clock.seek(time_ms);
+            player.last_tick = Instant::now();
+            cx.notify();
+        }
+    }
+
+    fn cycle_speed(&mut self, cx: &mut Context<Self>) {
+        if let Some(player) = self.player.as_mut() {
+            player.clock.speed = match player.clock.speed {
+                speed if speed < 0.75 => 1.0,
+                speed if speed < 1.25 => 1.5,
+                speed if speed < 1.75 => 2.0,
+                _ => 0.5,
+            };
+            let speed = player.clock.speed;
+            self.set_notice(format!("Playback speed {speed}×"), NoticeKind::Info);
+            cx.notify();
+        }
+    }
+
+    fn on_select_library(
+        &mut self,
+        _: &SelectLibrary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_section(Section::Library, window, cx);
+    }
+
+    fn on_select_record(&mut self, _: &SelectRecord, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_section(Section::Record, window, cx);
+    }
+
+    fn on_select_settings(
+        &mut self,
+        _: &SelectSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_section(Section::Settings, window, cx);
+    }
+
+    fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Palette) {
+            return;
+        }
+        self.open_overlay(Overlay::Palette, window, cx);
+    }
+
+    fn on_open_help(&mut self, _: &OpenHelp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Help) {
+            return;
+        }
+        self.open_overlay(Overlay::Help, window, cx);
+    }
+
+    fn on_close_top(&mut self, _: &CloseTop, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            self.close_overlay(window, cx);
+            return;
+        }
+        if self.replay_screen.is_some() {
+            self.close_replay_top(cx);
+            return;
+        }
+        if self.player.is_some() {
+            self.close_player(cx);
+            return;
+        }
+        if self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing
+            && let Some(handle) = self.capture.as_ref()
+        {
+            let _ = handle.cancel_capture();
+            self.set_notice("Capture cancelled", NoticeKind::Info);
+            cx.notify();
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+    }
+
+    fn on_focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_next(cx);
+    }
+
+    fn on_focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus_prev(cx);
+    }
+
+    fn on_primary(&mut self, _: &Primary, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::ConfirmDelete) {
+            self.confirm_delete(cx);
+            return;
+        }
+        if self.overlay.is_some() {
+            return;
+        }
+        if self.replay_screen.is_some() {
+            self.on_replay_primary(cx);
+            return;
+        }
+        if self.player.is_some() {
+            if let Some(player) = self.player.as_mut() {
+                player.clock.toggle_play();
+                player.last_tick = Instant::now();
+                cx.notify();
+            }
+            return;
+        }
+        match self.section {
+            Section::Library => self.open_selected_lap(cx),
+            Section::Record => {
+                if self.capture.is_none() {
+                    self.toggle_connection(cx);
+                } else {
+                    self.request_capture(cx);
+                }
+            }
+            Section::Settings => self.save_ps5(window, cx),
+        }
+    }
+
+    fn on_text_primary(&mut self, _: &TextPrimary, window: &mut Window, cx: &mut Context<Self>) {
+        match self.overlay {
+            Some(Overlay::Palette) => {
+                let query = self.palette_field.read(cx).content().to_owned();
+                let commands = filter_palette(&query);
+                if commands.is_empty() {
+                    return;
+                }
+                let command = commands[self.palette_selected.min(commands.len() - 1)];
+                self.run_palette_command(command, window, cx);
+            }
+            Some(Overlay::ImportArchive) => {
+                let path = self.import_field.read(cx).content().to_owned();
+                self.submit_import_path(&path, window, cx);
+            }
+            None => match self.section {
+                Section::Settings => self.save_ps5(window, cx),
+                Section::Library => self.open_selected_lap(cx),
+                Section::Record => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn on_text_nav_prev(
+        &mut self,
+        _: &TextNavigatePrev,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::Palette) {
+            let query = self.palette_field.read(cx).content().to_owned();
+            let count = filter_palette(&query).len();
+            if count > 0 {
+                self.palette_selected = (self.palette_selected + count - 1) % count;
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_text_nav_next(
+        &mut self,
+        _: &TextNavigateNext,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(Overlay::Palette) {
+            let query = self.palette_field.read(cx).content().to_owned();
+            let count = filter_palette(&query).len();
+            if count > 0 {
+                self.palette_selected = (self.palette_selected + 1) % count;
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_library_up(&mut self, _: &LibraryUp, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_library_selection(-1, cx);
+    }
+
+    fn on_library_down(&mut self, _: &LibraryDown, _window: &mut Window, cx: &mut Context<Self>) {
+        self.move_library_selection(1, cx);
+    }
+
+    fn on_cycle_sort(&mut self, _: &CycleSort, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Library && self.player.is_none() && self.overlay.is_none() {
+            self.cycle_sort(cx);
+        }
+    }
+
+    fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Library && self.player.is_none() && self.overlay.is_none() {
+            let handle = self.search_field.read(cx).focus_handle();
+            window.focus(&handle, cx);
+        }
+    }
+
+    fn on_request_delete(
+        &mut self,
+        _: &RequestDelete,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_none() && self.replay_screen.is_some() {
+            self.request_discard_pending(cx);
+            return;
+        }
+        if self.overlay.is_none() && self.player.is_none() && self.section == Section::Library {
+            self.request_delete_selected(cx);
+        }
+    }
+
+    fn on_import_backup(&mut self, _: &ImportBackup, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            self.open_overlay(Overlay::ImportArchive, window, cx);
+        }
+    }
+
+    fn on_back_to_library(
+        &mut self,
+        _: &BackToLibrary,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_none() && self.replay_screen.is_some() {
+            self.close_replay_top(cx);
+            return;
+        }
+        if self.player.is_some() && self.overlay.is_none() {
+            self.close_player(cx);
+        }
+    }
+
+    fn on_toggle_play(&mut self, _: &TogglePlay, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none()
+            && let Some(player) = self.player.as_mut()
+        {
+            player.clock.toggle_play();
+            player.last_tick = Instant::now();
+            cx.notify();
+        }
+    }
+
+    fn on_step_back(&mut self, _: &StepBack, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            if self.replay_screen.is_some() {
+                self.replay_step(-1, cx);
+            } else {
+                self.step_player(-100, cx);
+            }
+        }
+    }
+
+    fn on_step_forward(&mut self, _: &StepForward, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            if self.replay_screen.is_some() {
+                self.replay_step(1, cx);
+            } else {
+                self.step_player(100, cx);
+            }
+        }
+    }
+
+    fn on_big_step_back(&mut self, _: &BigStepBack, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            if self.replay_screen.is_some() {
+                self.replay_nudge_ms(-1000, cx);
+            } else {
+                self.step_player(-1000, cx);
+            }
+        }
+    }
+
+    fn on_big_step_forward(
+        &mut self,
+        _: &BigStepForward,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.is_none() {
+            if self.replay_screen.is_some() {
+                self.replay_nudge_ms(1000, cx);
+            } else {
+                self.step_player(1000, cx);
+            }
+        }
+    }
+
+    fn on_seek_start(&mut self, _: &SeekStart, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            self.seek_player(0, cx);
+        }
+    }
+
+    fn on_seek_end(&mut self, _: &SeekEnd, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() {
+            let duration = self
+                .player
+                .as_ref()
+                .map(|player| player.duration_ms)
+                .unwrap_or(0);
+            self.seek_player(duration, cx);
+        }
+    }
+
+    fn on_cycle_speed(&mut self, _: &CycleSpeed, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_none() && self.player.is_some() {
+            self.cycle_speed(cx);
+        }
+    }
+
+    fn on_record_connect(
+        &mut self,
+        _: &RecordConnect,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.section == Section::Record && self.overlay.is_none() {
+            self.toggle_connection(cx);
+        }
+    }
+
+    fn on_record_capture(
+        &mut self,
+        _: &RecordCapture,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.section == Section::Record && self.overlay.is_none() {
+            self.request_capture(cx);
+        }
+    }
+
+    fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
+        cx.quit();
+    }
+}
+
+impl AppState {
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let connected = self.capture.is_some() && self.capture_state.connected;
+        let listening = self.capture.is_some();
+        let capture_label = if connected {
+            "Telemetry connected"
+        } else if listening {
+            "Waiting for packets"
+        } else {
+            "Not connected"
+        };
+        let dot_color = if connected {
+            theme::MINT
+        } else if listening {
+            theme::AMBER
+        } else {
+            theme::MUTED_DIM
+        };
+        div()
+            .flex()
+            .flex_col()
+            .w(px(220.))
+            .h_full()
+            .flex_none()
+            .bg(rgb(theme::PANEL))
+            .border_r_1()
+            .border_color(rgb(theme::BORDER_SOFT))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(4.))
+                    .p(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(8.))
+                            .pb(px(20.))
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_md()
+                                    .bg(rgb(theme::MINT))
+                                    .text_color(rgb(0x04130d))
+                                    .font_weight(FontWeight::BLACK)
+                                    .text_size(px(15.))
+                                    .child("L"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::BLACK)
+                                            .text_size(px(19.))
+                                            .text_color(rgb(theme::TEXT))
+                                            .child("LapCraft"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .font_family(theme::MONO)
+                                            .text_color(rgb(theme::MUTED_DIM))
+                                            .child("DESKTOP PREVIEW"),
+                                    ),
+                            ),
+                    )
+                    .children(Section::ALL.iter().enumerate().map(|(index, section)| {
+                        let section = *section;
+                        let handle = self.nav_handles[index].clone();
+                        let focused = handle.is_focused(window);
+                        let active = self.section == section;
+                        let badge = if section == Section::Library && !self.library.is_empty() {
+                            Some(self.library.len().to_string())
+                        } else {
+                            None
+                        };
+                        let bg = if active {
+                            rgba(0x2634d399)
+                        } else if focused {
+                            rgb(theme::PANEL_RAISED)
+                        } else {
+                            rgba(0x00000000)
+                        };
+                        let fg = if active {
+                            rgb(theme::MINT)
+                        } else if focused {
+                            rgb(theme::TEXT)
+                        } else {
+                            rgb(theme::MUTED)
+                        };
+                        div()
+                            .id(("nav", index))
+                            .track_focus(&handle)
+                            .tab_index((index + 1) as isize)
+                            .tab_stop(true)
+                            .h(px(42.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(if focused {
+                                rgb(theme::MINT)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .bg(bg)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.set_section(section, window, cx)
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(div().w(px(3.)).h(px(18.)).rounded_md().bg(if active {
+                                        rgb(theme::MINT)
+                                    } else {
+                                        rgba(0x00000000)
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_color(fg)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(section.label()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .children(badge.map(|count| {
+                                        div()
+                                            .px(px(7.))
+                                            .py(px(1.))
+                                            .rounded_md()
+                                            .bg(rgb(theme::PANEL_RAISED))
+                                            .text_color(rgb(theme::MUTED))
+                                            .text_size(px(11.))
+                                            .font_family(theme::MONO)
+                                            .child(count)
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .font_family(theme::MONO)
+                                            .text_color(rgb(theme::MUTED_DIM))
+                                            .child(section.shortcut()),
+                                    ),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .p(px(16.))
+                    .border_t_1()
+                    .border_color(rgb(theme::BORDER_SOFT))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(dot_color)))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(capture_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded_md()
+                                    .bg(rgba(0x2638bdf8))
+                                    .text_color(rgb(theme::CYAN))
+                                    .text_size(px(10.))
+                                    .font_family(theme::MONO)
+                                    .child("PREVIEW 0.1"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child("Ad-hoc build"),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_library(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let rows = self.library_rows(cx);
+        let count = rows.len();
+        let total = self.library.len();
+        let selected = self.library_selected.min(count.saturating_sub(1));
+        let fastest = fastest_per_track(&self.library);
+        let search_focused = self.search_field.read(cx).focus_handle().is_focused(window);
+        let query = self.search_field.read(cx).content().to_owned();
+
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(px(30.))
+                            .line_height(px(36.))
+                            .text_color(rgb(theme::TEXT))
+                            .child("Library"),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(theme::MUTED))
+                            .text_size(px(13.))
+                            .child(if total == 0 {
+                                "Your lap telemetry lives here".to_owned()
+                            } else {
+                                format!(
+                                    "{total} {} · {} {} · Fastest per track marked",
+                                    if total == 1 { "lap" } else { "laps" },
+                                    fastest.len(),
+                                    if fastest.len() == 1 {
+                                        "track"
+                                    } else {
+                                        "tracks"
+                                    }
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .w(px(280.))
+                            .child(
+                                div()
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded_md()
+                                    .bg(rgb(theme::PANEL_RAISED))
+                                    .text_color(if search_focused {
+                                        rgb(theme::MINT)
+                                    } else {
+                                        rgb(theme::MUTED_DIM)
+                                    })
+                                    .text_size(px(11.))
+                                    .font_family(theme::MONO)
+                                    .child("/"),
+                            )
+                            .child(div().flex_1().child(self.search_field.clone())),
+                    )
+                    .child(
+                        action_button(
+                            "sort-button",
+                            format!("Sort: {}", self.sort.label()),
+                            "S",
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| this.cycle_sort(cx))),
+                    )
+                    .child(
+                        action_button("import-button-toolbar", "Import backup", "I", false)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_overlay(Overlay::ImportArchive, window, cx)
+                            })),
+                    ),
+            );
+
+        let body = if total == 0 {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(
+                    panel()
+                        .w(px(560.))
+                        .p(px(32.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .w(px(44.))
+                                .h(px(44.))
+                                .rounded_lg()
+                                .bg(rgba(0x2634d399))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(theme::MINT))
+                                .font_family(theme::MONO)
+                                .font_weight(FontWeight::BOLD)
+                                .child("G7"),
+                        )
+                        .child(div().font_weight(FontWeight::BOLD).text_size(px(20.)).child("No laps yet"))
+                        .child(
+                            div()
+                                .text_color(rgb(theme::MUTED))
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_align(gpui::TextAlign::Center)
+                                .child("Connect to your PS5 in Record to capture a lap. You can also import a library backup exported from LapCraft on Android."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .pt(px(8.))
+                                .child(
+                                    action_button("open-record", "Open Record", "C", true)
+                                        .on_click(cx.listener(|this, _, window, cx| this.set_section(Section::Record, window, cx))),
+                                )
+                                .child(
+                                    action_button("import-button-empty", "Import backup", "I", false)
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_overlay(Overlay::ImportArchive, window, cx))),
+                                ),
+                        ),
+                )
+        } else if count == 0 {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(
+                    panel()
+                        .w(px(460.))
+                        .p(px(28.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(18.)).child("No laps match"))
+                        .child(
+                            div()
+                                .text_color(rgb(theme::MUTED))
+                                .text_size(px(13.))
+                                .child(format!("Nothing matches “{query}”. Clear the search to see all {total} laps.")),
+                        ),
+                )
+        } else {
+            let groups: Vec<(String, Vec<(usize, LapSummary)>)> = {
+                let mut groups: Vec<(String, Vec<(usize, LapSummary)>)> = Vec::new();
+                let mut last_key: Option<String> = None;
+                for (index, summary) in rows.iter().cloned().enumerate() {
+                    let key = summary.track_key();
+                    if last_key.as_ref() != Some(&key) {
+                        let label = if summary.track_label.trim().is_empty() {
+                            "Unknown track".to_owned()
+                        } else {
+                            summary.track_label.clone()
+                        };
+                        groups.push((label, Vec::new()));
+                        last_key = Some(key);
+                    }
+                    if let Some(group) = groups.last_mut() {
+                        group.1.push((index, summary));
+                    }
+                }
+                groups
+            };
+            let mut children: Vec<gpui::AnyElement> = Vec::new();
+            for (label, group_rows) in groups {
+                let fastest_in_group = group_rows
+                    .iter()
+                    .filter_map(|(_, summary)| {
+                        fastest
+                            .contains(&summary.lap_id)
+                            .then_some(summary.lap_time_ms)
+                    })
+                    .min();
+                let group_fastest_id = group_rows
+                    .iter()
+                    .find(|(_, summary)| fastest.contains(&summary.lap_id))
+                    .map(|(_, summary)| summary.lap_id.clone());
+                let mut header_left = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(6.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(rgb(theme::MINT)),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(12.))
+                            .text_color(rgb(theme::MUTED))
+                            .child(label.to_uppercase()),
+                    );
+                if let Some(time) = fastest_in_group {
+                    header_left = header_left.child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child(format!("best {}", format_lap_time(time))),
+                    );
+                }
+                children.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pt(px(16.))
+                        .pb(px(6.))
+                        .px(px(4.))
+                        .child(header_left)
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme::MUTED_DIM))
+                                .child(format!(
+                                    "{} {}",
+                                    group_rows.len(),
+                                    if group_rows.len() == 1 { "lap" } else { "laps" }
+                                )),
+                        )
+                        .into_any_element(),
+                );
+                for (index, summary) in group_rows {
+                    let is_selected = index == selected;
+                    let is_fastest = fastest.contains(&summary.lap_id);
+                    let strongest = group_fastest_id.as_ref() == Some(&summary.lap_id);
+                    let _ = strongest;
+                    let lap_id = summary.lap_id.clone();
+                    let time_color = if is_fastest {
+                        rgb(theme::MINT)
+                    } else {
+                        rgb(theme::TEXT)
+                    };
+                    let mut badges = div().flex().items_center().gap(px(6.));
+                    if is_fastest {
+                        badges = badges.child(pill("Fastest", theme::AMBER, rgba(0x33fbbf24)));
+                    }
+                    if summary.has_replay {
+                        badges = badges.child(pill("Replay", theme::CYAN, rgba(0x2638bdf8)));
+                    }
+                    if summary.replay_pending {
+                        badges = badges.child(pill("Pending", theme::AMBER, rgba(0x26fbbf24)));
+                    }
+                    if let Some(tyre) = summary.tyre {
+                        let color = theme::TYRE_COLORS[tyre as usize % theme::TYRE_COLORS.len()];
+                        badges = badges.child(pill(tyre.code(), color, rgba(0x1a1a2226)));
+                    }
+                    if let Some(event) = summary.event.as_ref() {
+                        badges = badges.child(pill(
+                            &event.label,
+                            theme::MUTED,
+                            rgb(theme::PANEL_RAISED),
+                        ));
+                    }
+                    let sub_line = format!(
+                        "{} · {}{}",
+                        if summary.car_name.trim().is_empty() {
+                            format!("Car #{}", summary.car_code)
+                        } else {
+                            summary.car_name.clone()
+                        },
+                        summary
+                            .driver_psn_id
+                            .as_deref()
+                            .map(|id| format!("{id} · "))
+                            .unwrap_or_default(),
+                        format_date(&summary.created_at),
+                    );
+                    let bytes =
+                        summary.telemetry_bytes + summary.video_bytes + summary.pending_bytes;
+                    let row = div()
+                        .id(("lap-row", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(14.))
+                        .h(px(60.))
+                        .px(px(14.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(if is_selected {
+                            rgba(0x4034d399)
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .bg(if is_selected {
+                            rgb(theme::PANEL_RAISED)
+                        } else {
+                            rgb(theme::PANEL)
+                        })
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.library_selected = index;
+                            this.open_lap(&lap_id, cx);
+                        }))
+                        .child(div().w(px(4.)).h(px(36.)).rounded_md().bg(if is_selected {
+                            rgb(theme::MINT)
+                        } else {
+                            rgba(0x00000000)
+                        }))
+                        .child(
+                            div()
+                                .w(px(132.))
+                                .font_family(theme::MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(20.))
+                                .text_color(time_color)
+                                .child(format_lap_time(summary.lap_time_ms)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(14.))
+                                        .text_color(rgb(theme::TEXT))
+                                        .child(if summary.track_label.trim().is_empty() {
+                                            "Unknown track".to_owned()
+                                        } else {
+                                            summary.track_label.clone()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(theme::MUTED))
+                                        .child(sub_line),
+                                ),
+                        )
+                        .child(badges)
+                        .child(
+                            div()
+                                .w(px(66.))
+                                .text_align(gpui::TextAlign::Right)
+                                .font_family(theme::MONO)
+                                .text_size(px(11.))
+                                .text_color(rgb(theme::MUTED_DIM))
+                                .child(format_bytes(bytes)),
+                        );
+                    children.push(row.into_any_element());
+                }
+            }
+            div().flex().flex_col().flex_1().gap_1().children(children)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .min_h(px(0.))
+            .p(px(24.))
+            .gap(px(14.))
+            .child(toolbar)
+            .child(body)
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("↑↓ select · Enter open · R replay · / search · I import · S sort · Delete remove · ⌘K commands"),
+            )
+    }
+
+    fn render_record(&self, cx: &mut Context<Self>) -> Div {
+        let has_address = !self.settings.ps5_ip.is_empty();
+        let connected = self.capture_state.connected;
+        let listening = self.capture.is_some();
+        let capturing =
+            self.capture_state.capture_state == lapcraft_domain::CaptureState::Capturing;
+        let state_title = if connected {
+            format!(
+                "Connected · {:.0} pps",
+                self.capture_state.packets_per_second
+            )
+        } else if listening {
+            "Listening for packets".to_owned()
+        } else {
+            "Not connected".to_owned()
+        };
+        let dot_color = if connected {
+            theme::MINT
+        } else if listening {
+            theme::AMBER
+        } else {
+            theme::MUTED_DIM
+        };
+        let sample = Sample {
+            speed_mps: self.capture_state.speed_mps,
+            gear: self.capture_state.gear,
+            throttle: self.capture_state.throttle,
+            brake: self.capture_state.brake,
+            rpm: self.capture_state.rpm,
+            ..Sample::test_sample(0, 0, 0)
+        };
+        let speed_label = format!(
+            "{:.0}",
+            speed_value(sample.speed_mps, self.settings.imperial_units)
+        );
+        let unit = speed_unit(self.settings.imperial_units);
+        let capture_line = match &self.capture_state.capture_state {
+            lapcraft_domain::CaptureState::Idle => None,
+            lapcraft_domain::CaptureState::Capturing => Some((
+                "Capture armed. Cross the line to finish the lap.".to_owned(),
+                theme::MINT,
+            )),
+            lapcraft_domain::CaptureState::Saved { lap_time_ms, .. } => Some((
+                format!("Saved lap · {}", format_lap_time(*lap_time_ms)),
+                theme::MINT,
+            )),
+            lapcraft_domain::CaptureState::Rejected(reason) => Some((reason.clone(), theme::RED)),
+        };
+        let can_capture = connected && self.capture_state.lap_start_observed;
+        let recent = self.library.iter().take(4).cloned().collect::<Vec<_>>();
+
+        let address_callout = if has_address {
+            None
+        } else {
+            Some(
+                panel()
+                    .p(px(16.))
+                    .border_color(rgb(theme::AMBER))
+                    .bg(rgba(0x22fbbf24))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::AMBER)).child("Set your PS5 address"))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme::MUTED))
+                                    .child("Record needs the PS5 IPv4 address before it can listen for GT7 telemetry."),
+                            ),
+                    )
+                    .child(
+                        action_button("open-settings", "Open Settings", "⌘4", true)
+                            .on_click(cx.listener(|this, _, window, cx| this.set_section(Section::Settings, window, cx))),
+                    ),
+            )
+        };
+
+        let live_values = div()
+            .flex()
+            .items_center()
+            .gap(px(18.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(px(44.))
+                            .line_height(px(48.))
+                            .text_color(rgb(if connected {
+                                theme::TEXT
+                            } else {
+                                theme::MUTED_DIM
+                            }))
+                            .child(speed_label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme::MUTED))
+                            .child(unit),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(64.))
+                    .h(px(64.))
+                    .rounded_lg()
+                    .bg(rgb(theme::PANEL_RAISED))
+                    .border_1()
+                    .border_color(rgb(theme::HAIRLINE))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(px(26.))
+                            .text_color(rgb(theme::MINT))
+                            .child(if sample.gear <= 0 {
+                                "N".to_owned()
+                            } else {
+                                sample.gear.to_string()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("GEAR"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(bar_row(
+                        "Throttle",
+                        sample.throttle as f32 / 255.0,
+                        theme::MINT,
+                        format!("{}%", sample.throttle * 100 / 255),
+                    ))
+                    .child(bar_row(
+                        "Brake",
+                        sample.brake as f32 / 255.0,
+                        theme::RED,
+                        format!("{}%", sample.brake * 100 / 255),
+                    ))
+                    .child(bar_row(
+                        "RPM",
+                        (sample.rpm / 9000.0).clamp(0.0, 1.0),
+                        theme::AMBER,
+                        format!("{:.0}", sample.rpm),
+                    )),
+            );
+        let stat_tile = |label: &'static str, value: String| {
+            panel()
+                .flex_1()
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .font_family(theme::MONO)
+                        .text_color(rgb(theme::MUTED_DIM))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(18.))
+                        .text_color(rgb(theme::TEXT))
+                        .child(value),
+                )
+        };
+        let mut stats = div()
+            .flex()
+            .gap(px(10.))
+            .child(stat_tile(
+                "PACKETS / S",
+                format!("{:.0}", self.capture_state.packets_per_second),
+            ))
+            .child(stat_tile(
+                "ACCEPTED",
+                self.capture_state.accepted_packets.to_string(),
+            ))
+            .child(stat_tile("RAW", self.capture_state.raw_packets.to_string()))
+            .child(stat_tile(
+                "FOREIGN",
+                self.capture_state.foreign_packets.to_string(),
+            ))
+            .child(stat_tile(
+                "DECODE ERRORS",
+                self.capture_state.decode_errors.to_string(),
+            ));
+        if !self.capture_state.last_decode_failure.is_empty() {
+            stats = stats.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(10.))
+                    .rounded_md()
+                    .bg(rgba(0x26f43f5e))
+                    .text_size(px(11.))
+                    .font_family(theme::MONO)
+                    .text_color(rgb(theme::RED))
+                    .child(format!(
+                        "last failure: {}",
+                        self.capture_state.last_decode_failure
+                    )),
+            );
+        }
+
+        let recent_laps = if recent.is_empty() {
+            div()
+                .text_color(rgb(theme::MUTED))
+                .text_size(px(13.))
+                .child("Captured laps appear here and in Library.")
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(recent.into_iter().map(|summary| {
+                    let lap_id = summary.lap_id.clone();
+                    div()
+                        .id(format!("recent-{}", summary.lap_id))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.))
+                        .h(px(40.))
+                        .rounded_md()
+                        .bg(rgb(theme::PANEL_RAISED))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(theme::HAIRLINE)))
+                        .on_click(
+                            cx.listener(move |this, _, _window, cx| this.open_lap(&lap_id, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .font_family(theme::MONO)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::MINT))
+                                        .child(format_lap_time(summary.lap_time_ms)),
+                                )
+                                .child(div().font_weight(FontWeight::MEDIUM).child(
+                                    if summary.track_label.trim().is_empty() {
+                                        "Unknown track".to_owned()
+                                    } else {
+                                        summary.track_label.clone()
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(theme::MUTED))
+                                        .child(summary.car_name.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_family(theme::MONO)
+                                .text_color(rgb(theme::MUTED_DIM))
+                                .child(format_date(&summary.created_at)),
+                        )
+                }))
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .min_h(px(0.))
+            .p(px(24.))
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().font_weight(FontWeight::BLACK).text_size(px(30.)).line_height(px(36.)).child("Record"))
+                    .child(
+                        div()
+                            .text_color(rgb(theme::MUTED))
+                            .text_size(px(13.))
+                            .child(if has_address { format!("GT7 telemetry over UDP · listening on port 33740 · PS5 {}", self.settings.ps5_ip) } else { "GT7 telemetry over UDP · PS5 address not set".to_owned() }),
+                    ),
+            )
+            .children(address_callout)
+            .child(
+                panel()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(rgb(dot_color)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(16.)).text_color(rgb(theme::TEXT)).child(state_title))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(rgb(theme::MUTED))
+                                                    .child(if connected {
+                                                        format!("Last packet {} ms ago · lap {} · {} flag", self.capture_state.last_packet_age_ms, self.capture_state.lap_count, if self.capture_state.flags & 1 != 0 { "on track" } else { "off track" })
+                                                    } else if listening {
+                                                        "Waiting for GT7 telemetry. The PS5 must be on the same network and a session must be active.".to_owned()
+                                                    } else {
+                                                        if has_address { "Choose Connect to start listening.".to_owned() } else { "Set the PS5 address in Settings, then connect.".to_owned() }
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        action_button("connect-button", if listening { "Disconnect" } else { "Connect" }, "C", false)
+                                            .on_click(cx.listener(|this, _, _window, cx| this.toggle_connection(cx))),
+                                    )
+                                    .child(
+                                        action_button(
+                                            "capture-button",
+                                            if capturing { "Cancel capture" } else { "Capture this lap" },
+                                            "L",
+                                            can_capture || capturing,
+                                        )
+                                        .on_click(cx.listener(|this, _, _window, cx| this.request_capture(cx))),
+                                    ),
+                            ),
+                    )
+                    .children(capture_line.map(|(text, color)| {
+                        div()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded_md()
+                            .bg(if color == theme::RED { rgba(0x26f43f5e) } else { rgba(0x2634d399) })
+                            .text_size(px(13.))
+                            .text_color(rgb(color))
+                            .child(text)
+                    }))
+                    .child(stats),
+            )
+            .child(
+                panel()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child("Live telemetry"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(14.))
+                                    .child(meta_item("LAP COUNT", self.capture_state.lap_count.to_string()))
+                                    .child(meta_item("LAST LAP", if self.capture_state.last_lap_time_ms > 0 { format_lap_time(self.capture_state.last_lap_time_ms) } else { "-".to_owned() }))
+                                    .child(meta_item("CAR CODE", self.capture_state.car_code.to_string())),
+                            ),
+                    )
+                    .child(live_values),
+            )
+            .child(
+                panel()
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child("Recent laps"))
+                    .child(recent_laps),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("C connect · L capture or cancel · ⌘1 Library · Enter opens a lap when a row is selected"),
+            )
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> Div {
+        let units = self.settings.imperial_units;
+        let hud = self.settings.telemetry_hud;
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .min_h(px(0.))
+            .p(px(24.))
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().font_weight(FontWeight::BLACK).text_size(px(30.)).line_height(px(36.)).child("Settings"))
+                    .child(div().text_color(rgb(theme::MUTED)).text_size(px(13.)).child("Local preferences for this device")),
+            )
+            .child(
+                settings_panel("CAPTURE")
+                    .child(
+                        settings_row("PS5 address", "GT7 telemetry destination. Find it in PS5 Settings > Network > View Connection Status.")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(div().w(px(190.)).child(self.ps5_field.clone()))
+                                    .child(
+                                        action_button("save-ps5", "Save", "↵", true)
+                                            .on_click(cx.listener(|this, _, window, cx| this.save_ps5(window, cx))),
+                                    )
+                                    .child(
+                                        action_button("clear-ps5", "Clear", "", false)
+                                            .on_click(cx.listener(|this, _, window, cx| this.clear_ps5(window, cx))),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                settings_panel("DISPLAY")
+                    .child(
+                        settings_row("Units", "Used by the live telemetry view, player and stats.")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        segment_button("segment-metric", "Metric", !units)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                if this.settings.imperial_units {
+                                                    this.toggle_units(cx);
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        segment_button("segment-imperial", "Imperial", units)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                if !this.settings.imperial_units {
+                                                    this.toggle_units(cx);
+                                                }
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        settings_row("Telemetry HUD", "Show the current pedal trace over the player.")
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        segment_button("segment-on", "On", hud)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                if !this.settings.telemetry_hud {
+                                                    this.toggle_hud(cx);
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        segment_button("segment-off", "Off", !hud)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                if this.settings.telemetry_hud {
+                                                    this.toggle_hud(cx);
+                                                }
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(self.render_replay_defaults(cx))
+            .child(
+                settings_panel("PRIVACY")
+                    .child(
+                        settings_row("Usage analytics and crash reports", "Opt-in and off by default. This preview build sends nothing.")
+                            .child(pill("Off in this preview", theme::MUTED, rgb(theme::PANEL_RAISED))),
+                    ),
+            )
+            .child(
+                settings_panel("ABOUT")
+                    .child(
+                        settings_row("Version", "LapCraft Desktop preview, channel preview.")
+                            .child(div().font_family(theme::MONO).text_size(px(12.)).text_color(rgb(theme::MUTED)).child("0.1.0 · preview")),
+                    )
+                    .child(
+                        settings_row("Data folder", "Laps, telemetry clips and local settings for this channel.")
+                            .child(
+                                div()
+                                    .max_w(px(420.))
+                                    .font_family(theme::MONO)
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::MUTED))
+                                    .child(self.paths.data_dir.display().to_string()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("Press ⌘K for every setting change and other named commands."),
+            )
+    }
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn format_date(iso: &str) -> String {
+    let trimmed = iso.trim();
+    if trimmed.len() >= 16 {
+        trimmed[..16].replace('T', " ")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn format_clock(ms: i32) -> String {
+    let ms = ms.max(0);
+    let minutes = ms / 60_000;
+    let seconds = (ms % 60_000) / 1_000;
+    let millis = ms % 1_000;
+    format!("{minutes}:{seconds:02}.{millis:03}")
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.2} GB", bytes as f64 / 1_000_000_000.0)
+    } else if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{:.0} KB", bytes as f64 / 1_000.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn panel() -> Div {
+    div()
+        .bg(rgb(theme::PANEL))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SOFT))
+        .rounded_lg()
+}
+
+fn pill(text: &str, fg: u32, bg: gpui::Rgba) -> Div {
+    div()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded_md()
+        .bg(bg)
+        .text_color(rgb(fg))
+        .text_size(px(10.))
+        .font_family(theme::MONO)
+        .font_weight(FontWeight::MEDIUM)
+        .child(text.to_owned())
+}
+
+fn action_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    hint: &'static str,
+    primary: bool,
+) -> gpui::Stateful<Div> {
+    let label: SharedString = label.into();
+    let bg = if primary {
+        rgb(theme::MINT)
+    } else {
+        rgb(theme::PANEL_RAISED)
+    };
+    let fg = if primary {
+        rgb(0x04130d)
+    } else {
+        rgb(theme::TEXT)
+    };
+    let mut button = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(36.))
+        .px(px(14.))
+        .rounded_md()
+        .border_1()
+        .border_color(if primary {
+            rgb(theme::MINT)
+        } else {
+            rgb(theme::HAIRLINE)
+        })
+        .bg(bg)
+        .text_color(fg)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(13.))
+        .cursor_pointer()
+        .hover(|style| style.border_color(rgb(theme::MINT)))
+        .child(label);
+    if !hint.is_empty() {
+        button = button.child(
+            div()
+                .px(px(5.))
+                .py(px(1.))
+                .rounded_md()
+                .bg(if primary {
+                    rgba(0x2604130d)
+                } else {
+                    rgb(theme::BACKGROUND)
+                })
+                .text_size(px(10.))
+                .font_family(theme::MONO)
+                .text_color(if primary {
+                    rgba(0xcc04130d)
+                } else {
+                    rgb(theme::MUTED)
+                })
+                .child(hint),
+        );
+    }
+    button
+}
+
+fn bar_row(label: &'static str, fraction: f32, color: u32, value: String) -> Div {
+    let width = (fraction.clamp(0.0, 1.0) * 100.0).max(0.0);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .font_family(theme::MONO)
+                        .text_color(rgb(theme::MUTED_DIM))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .font_family(theme::MONO)
+                        .text_color(rgb(theme::MUTED))
+                        .child(value),
+                ),
+        )
+        .child(
+            div()
+                .h(px(6.))
+                .w_full()
+                .rounded_full()
+                .bg(rgb(theme::BACKGROUND))
+                .child(
+                    div()
+                        .h(px(6.))
+                        .w(relative(width / 100.0))
+                        .rounded_full()
+                        .bg(rgb(color)),
+                ),
+        )
+}
+
+fn meta_item(label: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(10.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::MUTED_DIM))
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::TEXT))
+                .child(value),
+        )
+}
+
+fn settings_panel(title: &'static str) -> Div {
+    panel()
+        .flex()
+        .flex_col()
+        .px(px(16.))
+        .py(px(12.))
+        .gap(px(2.))
+        .child(
+            div()
+                .pb(px(6.))
+                .text_size(px(10.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::MUTED_DIM))
+                .child(title),
+        )
+}
+
+fn settings_row(title: &'static str, description: &'static str) -> Div {
+    div()
+        .py(px(10.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .flex_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(14.))
+                        .text_color(rgb(theme::TEXT))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme::MUTED))
+                        .child(description),
+                ),
+        )
+}
+
+fn segment_button(id: &'static str, label: &'static str, active: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(14.))
+        .h(px(32.))
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(if active {
+            rgb(theme::MINT)
+        } else {
+            rgb(theme::HAIRLINE)
+        })
+        .bg(if active {
+            rgba(0x2634d399)
+        } else {
+            rgb(theme::PANEL_RAISED)
+        })
+        .text_color(if active {
+            rgb(theme::MINT)
+        } else {
+            rgb(theme::MUTED)
+        })
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(12.))
+        .cursor_pointer()
+        .hover(|style| style.border_color(rgb(theme::MINT)))
+        .child(label)
+}
+
+impl AppState {
+    fn render_player(&self, player: &PlayerState, cx: &mut Context<Self>) -> Div {
+        let record = &player.record;
+        let clock = &player.clock;
+        let current = player.current_sample();
+        let imperial = self.settings.imperial_units;
+        let cursor = player.cursor_fraction();
+        let track_cursor = player.current_track_point();
+        let speed_text = current
+            .as_ref()
+            .map(|sample| format!("{:.0}", speed_value(sample.speed_mps, imperial)))
+            .unwrap_or_else(|| "-".to_owned());
+        let gear_text = current
+            .as_ref()
+            .map(|sample| {
+                if sample.gear <= 0 {
+                    "N".to_owned()
+                } else {
+                    sample.gear.to_string()
+                }
+            })
+            .unwrap_or_else(|| "-".to_owned());
+        let throttle = current.as_ref().map_or(0, |sample| sample.throttle);
+        let brake = current.as_ref().map_or(0, |sample| sample.brake);
+        let rpm = current.as_ref().map_or(0.0, |sample| sample.rpm);
+        let setup = setup_label(record.tcs, record.brake_balance);
+        let has_samples = !player.samples.is_empty();
+        let fastest_here = self
+            .library
+            .iter()
+            .filter(|summary| summary.track_key() == crate::app::track_key_of(record))
+            .map(|summary| summary.lap_time_ms)
+            .min()
+            .unwrap_or(record.lap_time_ms);
+
+        let header = div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("back-to-library")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .w(px(132.))
+                            .h(px(30.))
+                            .px(px(10.))
+                            .rounded_md()
+                            .bg(rgb(theme::PANEL_RAISED))
+                            .border_1()
+                            .border_color(rgb(theme::HAIRLINE))
+                            .cursor_pointer()
+                            .hover(|style| style.border_color(rgb(theme::MINT)))
+                            .text_color(rgb(theme::MUTED))
+                            .text_size(px(12.))
+                            .on_click(cx.listener(|this, _, _window, cx| this.close_player(cx)))
+                            .child("← Library")
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .text_size(px(10.))
+                                    .font_family(theme::MONO)
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child("Esc"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(px(26.))
+                            .line_height(px(32.))
+                            .text_color(rgb(theme::TEXT))
+                            .child(if record.track_label.trim().is_empty() {
+                                "Unknown track".to_owned()
+                            } else {
+                                record.track_label.clone()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(12.))
+                            .text_color(rgb(theme::MUTED))
+                            .child(if record.car_name.trim().is_empty() {
+                                format!("Car #{}", record.car_code)
+                            } else {
+                                record.car_name.clone()
+                            })
+                            .child("·")
+                            .child(
+                                record
+                                    .driver_psn_id
+                                    .clone()
+                                    .unwrap_or_else(|| "No driver".to_owned()),
+                            )
+                            .child("·")
+                            .child(format_date(&record.captured_at)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .children(record.tyre.map(|tyre| {
+                                pill(
+                                    tyre.label(),
+                                    theme::TYRE_COLORS[tyre as usize % theme::TYRE_COLORS.len()],
+                                    rgba(0x1a1a2226),
+                                )
+                            }))
+                            .children(
+                                setup.map(|text| {
+                                    pill(&text, theme::MUTED, rgb(theme::PANEL_RAISED))
+                                }),
+                            )
+                            .children(
+                                player
+                                    .has_replay
+                                    .then(|| pill("Replay saved", theme::CYAN, rgba(0x2638bdf8))),
+                            ),
+                    )
+                    .child(self.render_player_replay_actions(player, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(px(38.))
+                            .line_height(px(42.))
+                            .text_color(rgb(theme::TEXT))
+                            .child(format_lap_time(record.lap_time_ms)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme::MUTED))
+                            .child(
+                                player
+                                    .stats
+                                    .as_ref()
+                                    .map(|stats| lap_stats_line(stats, imperial))
+                                    .unwrap_or_else(|| "No telemetry stats".to_owned()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(if record.lap_time_ms <= fastest_here {
+                                rgb(theme::MINT)
+                            } else {
+                                rgb(theme::MUTED_DIM)
+                            })
+                            .child(format!("track best {}", format_lap_time(fastest_here))),
+                    ),
+            );
+
+        let transport =
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .px(px(14.))
+                .h(px(52.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            transport_button(
+                                "play-button",
+                                if clock.playing { "Pause" } else { "Play" },
+                                "Space",
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, _window, cx| {
+                                    if let Some(player) = this.player.as_mut() {
+                                        player.clock.toggle_play();
+                                        player.last_tick = Instant::now();
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                        .child(transport_button("step-back", "−", "←", false).on_click(
+                            cx.listener(|this, _, _window, cx| this.step_player(-100, cx)),
+                        ))
+                        .child(transport_button("step-forward", "+", "→", false).on_click(
+                            cx.listener(|this, _, _window, cx| this.step_player(100, cx)),
+                        ))
+                        .child(
+                            transport_button("big-step-back", "−1s", "⇧←", false).on_click(
+                                cx.listener(|this, _, _window, cx| this.step_player(-1000, cx)),
+                            ),
+                        )
+                        .child(
+                            transport_button("big-step-forward", "+1s", "⇧→", false).on_click(
+                                cx.listener(|this, _, _window, cx| this.step_player(1000, cx)),
+                            ),
+                        )
+                        .child(
+                            transport_button(
+                                "speed-button",
+                                format!("{:.1}×", clock.speed),
+                                "V",
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _window, cx| this.cycle_speed(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(15.))
+                                .text_color(rgb(theme::MINT))
+                                .child(format_clock(clock.lap_time_ms)),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED_DIM))
+                                .child(format!("/ {}", format_clock(player.duration_ms))),
+                        ),
+                );
+
+        let charts = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .flex_1()
+            .min_w(px(0.))
+            .child(
+                panel()
+                    .p(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(13.))
+                                    .child("Speed"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme::MUTED))
+                                    .child(format!(
+                                        "{speed_text} {unit}",
+                                        unit = speed_unit(imperial)
+                                    )),
+                            ),
+                    )
+                    .child(if has_samples {
+                        chart_panel(player.visuals.speed.clone(), cursor, theme::MINT, true)
+                    } else {
+                        empty_chart("No telemetry samples stored for this lap")
+                    }),
+            )
+            .child(
+                panel()
+                    .p(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(13.))
+                                    .child("Pedals"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .child(legend_dot("Throttle", theme::CYAN))
+                                    .child(legend_dot("Brake", theme::RED)),
+                            ),
+                    )
+                    .child(if has_samples {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(chart_panel(
+                                player.visuals.throttle.clone(),
+                                cursor,
+                                theme::CYAN,
+                                false,
+                            ))
+                            .child(chart_panel(
+                                player.visuals.brake.clone(),
+                                cursor,
+                                theme::RED,
+                                false,
+                            ))
+                    } else {
+                        empty_chart("No telemetry samples stored for this lap")
+                    }),
+            );
+
+        let side = div()
+            .w(px(310.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                panel()
+                    .p(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .font_family(theme::MONO)
+                                            .font_weight(FontWeight::BLACK)
+                                            .text_size(px(34.))
+                                            .line_height(px(38.))
+                                            .text_color(rgb(theme::TEXT))
+                                            .child(speed_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(rgb(theme::MUTED))
+                                            .child(speed_unit(imperial)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(54.))
+                                    .h(px(54.))
+                                    .rounded_lg()
+                                    .bg(rgb(theme::PANEL_RAISED))
+                                    .border_1()
+                                    .border_color(rgb(theme::HAIRLINE))
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .font_family(theme::MONO)
+                                            .font_weight(FontWeight::BLACK)
+                                            .text_size(px(22.))
+                                            .text_color(rgb(theme::MINT))
+                                            .child(gear_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(9.))
+                                            .text_color(rgb(theme::MUTED_DIM))
+                                            .child("GEAR"),
+                                    ),
+                            ),
+                    )
+                    .child(bar_row(
+                        "Throttle",
+                        throttle as f32 / 255.0,
+                        theme::CYAN,
+                        format!("{}%", throttle * 100 / 255),
+                    ))
+                    .child(bar_row(
+                        "Brake",
+                        brake as f32 / 255.0,
+                        theme::RED,
+                        format!("{}%", brake * 100 / 255),
+                    ))
+                    .child(bar_row(
+                        "RPM",
+                        (rpm / 9000.0).clamp(0.0, 1.0),
+                        theme::AMBER,
+                        format!("{rpm:.0}"),
+                    ))
+                    .child(
+                        div().flex().gap(px(8.)).children(
+                            [
+                                ("FL", current.as_ref().map_or(0.0, |s| s.tyre_temp_fl)),
+                                ("FR", current.as_ref().map_or(0.0, |s| s.tyre_temp_fr)),
+                                ("RL", current.as_ref().map_or(0.0, |s| s.tyre_temp_rl)),
+                                ("RR", current.as_ref().map_or(0.0, |s| s.tyre_temp_rr)),
+                            ]
+                            .into_iter()
+                            .map(|(label, temp)| {
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .py(px(6.))
+                                    .rounded_md()
+                                    .bg(rgb(theme::BACKGROUND))
+                                    .child(
+                                        div()
+                                            .text_size(px(9.))
+                                            .font_family(theme::MONO)
+                                            .text_color(rgb(theme::MUTED_DIM))
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_family(theme::MONO)
+                                            .text_color(rgb(theme::TEXT))
+                                            .child(format!("{temp:.0}°")),
+                                    )
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .pt(px(4.))
+                            .border_t_1()
+                            .border_color(rgb(theme::BORDER_SOFT))
+                            .child(meta_item("LAP", record.lap_count.to_string()))
+                            .child(meta_item("TIME", format_lap_time(record.lap_time_ms)))
+                            .child(meta_item("SAMPLES", player.samples.len().to_string())),
+                    ),
+            )
+            .child(
+                panel()
+                    .p(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(13.))
+                                    .child("Track map"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_family(theme::MONO)
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child("POSITION"),
+                            ),
+                    )
+                    .child(if has_samples {
+                        track_map_panel(player.visuals.track.clone(), track_cursor)
+                    } else {
+                        empty_chart("No position samples")
+                    }),
+            );
+
+        let body = div()
+            .flex()
+            .gap(px(14.))
+            .flex_1()
+            .min_h(px(0.))
+            .child(charts)
+            .child(side);
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .min_h(px(0.))
+            .p(px(24.))
+            .gap(px(14.))
+            .child(header)
+            .child(transport)
+            .child(body)
+    }
+
+    fn render_palette(&self, cx: &mut Context<Self>) -> Div {
+        let query = self.palette_field.read(cx).content().to_owned();
+        let commands = filter_palette(&query);
+        let selected = if commands.is_empty() {
+            0
+        } else {
+            self.palette_selected.min(commands.len() - 1)
+        };
+        let rows = if commands.is_empty() {
+            div()
+                .p(px(14.))
+                .text_color(rgb(theme::MUTED))
+                .text_size(px(13.))
+                .child("No matching commands")
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(commands.iter().enumerate().map(|(index, command)| {
+                    let command = *command;
+                    let is_selected = index == selected;
+                    div()
+                        .id(("palette-row", index))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.))
+                        .h(px(32.))
+                        .rounded_md()
+                        .bg(if is_selected {
+                            rgba(0x2634d399)
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .text_color(if is_selected {
+                            rgb(theme::MINT)
+                        } else {
+                            rgb(theme::TEXT)
+                        })
+                        .text_size(px(13.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_palette_command(command, window, cx)
+                        }))
+                        .child(command.label())
+                        .child(if is_selected {
+                            div()
+                                .text_size(px(10.))
+                                .font_family(theme::MONO)
+                                .text_color(rgb(theme::MINT))
+                                .child("↵")
+                        } else {
+                            div()
+                        })
+                }))
+        };
+        overlay_shell("palette-overlay")
+            .child(self.palette_field.clone())
+            .child(rows)
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("↑↓ move · Enter run · Esc close"),
+            )
+    }
+
+    fn render_help(&self) -> Div {
+        let modifier = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
+        overlay_shell("help-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .child("Keyboard shortcuts"),
+            )
+            .child(shortcut_row(
+                format!("{modifier}1  {modifier}3  {modifier}4"),
+                "Library, Record or Settings",
+            ))
+            .child(shortcut_row(format!("{modifier}K"), "Command palette"))
+            .child(shortcut_row("F1 or ?", "Shortcut help"))
+            .child(shortcut_row("Tab / Shift-Tab", "Move focus"))
+            .child(shortcut_row("↑ ↓  ·  Enter", "Select and open a lap"))
+            .child(shortcut_row(
+                "/  ·  S  ·  I",
+                "Search, sort or import a backup",
+            ))
+            .child(shortcut_row("Delete", "Delete the selected lap"))
+            .child(shortcut_row(
+                "C  ·  L",
+                "Connect or disconnect, capture or cancel a lap",
+            ))
+            .child(shortcut_row("Space  ·  ← →", "Play or pause, step 0.1 s"))
+            .child(shortcut_row(
+                "Shift ← →  ·  Home / End",
+                "Step 1 s, jump to start or end",
+            ))
+            .child(shortcut_row(
+                "V  ·  B  ·  Esc",
+                "Playback speed, back to library, close",
+            ))
+            .child(
+                div()
+                    .pt(px(6.))
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("Single-key shortcuts do not fire while typing in a field."),
+            )
+    }
+
+    fn render_confirm_delete(&self, cx: &mut Context<Self>) -> Div {
+        let detail = self
+            .pending_delete
+            .as_ref()
+            .and_then(|id| self.library.iter().find(|summary| &summary.lap_id == id))
+            .map(|summary| {
+                format!(
+                    "{} · {} · {}",
+                    format_lap_time(summary.lap_time_ms),
+                    summary.track_label,
+                    summary.car_name
+                )
+            })
+            .unwrap_or_else(|| "this lap".to_owned());
+        overlay_shell("confirm-overlay")
+            .track_focus(&self.overlay_handle)
+            .child(div().font_weight(FontWeight::BOLD).text_size(px(18.)).child("Delete lap?"))
+            .child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .text_size(px(13.))
+                    .child(format!("{detail}. This removes the telemetry, replay clip and metadata. It cannot be undone.")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .pt(px(6.))
+                    .child(
+                        action_button("cancel-delete", "Cancel", "Esc", false)
+                            .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx))),
+                    )
+                    .child(
+                        action_button("confirm-delete", "Delete lap", "↵", true)
+                            .on_click(cx.listener(|this, _, _window, cx| this.confirm_delete(cx))),
+                    ),
+            )
+    }
+
+    fn render_import(&self, cx: &mut Context<Self>) -> Div {
+        overlay_shell("import-overlay")
+            .child(div().font_weight(FontWeight::BOLD).text_size(px(18.)).child("Import library backup"))
+            .child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .child("Choose a library backup exported from LapCraft on Android. Import merges laps and skips ids that already exist on this device."),
+            )
+            .child(self.import_field.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.)
+                            )
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("Tip: drag the backup into Terminal and copy its path. ~ expands to your home folder."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                action_button("cancel-import", "Cancel", "Esc", false)
+                                    .on_click(cx.listener(|this, _, window, cx| this.close_overlay(window, cx))),
+                            )
+                            .child(
+                                action_button("run-import", "Import", "↵", true)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let path = this.import_field.read(cx).content().to_owned();
+                                        this.submit_import_path(&path, window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+    }
+}
+
+impl Render for AppState {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay_open = self.overlay.is_some();
+        for (index, handle) in self.nav_handles.iter_mut().enumerate() {
+            *handle = handle
+                .clone()
+                .tab_index((index + 1) as isize)
+                .tab_stop(!overlay_open);
+        }
+        let show_search =
+            !overlay_open && self.player.is_none() && self.section == Section::Library;
+        let show_ps5 = !overlay_open && self.player.is_none() && self.section == Section::Settings;
+        let show_import = self.overlay == Some(Overlay::ImportArchive);
+        let show_palette = self.overlay == Some(Overlay::Palette);
+        self.search_field
+            .update(cx, |field, _| field.set_tab_stop(show_search));
+        self.ps5_field
+            .update(cx, |field, _| field.set_tab_stop(show_ps5));
+        self.import_field
+            .update(cx, |field, _| field.set_tab_stop(show_import));
+        self.palette_field
+            .update(cx, |field, _| field.set_tab_stop(show_palette));
+
+        let content = if self.replay_screen.is_some() {
+            self.render_replay_screen(cx)
+        } else if let Some(player) = self.player.as_ref() {
+            self.render_player(player, cx)
+        } else {
+            match self.section {
+                Section::Library => self.render_library(window, cx),
+                Section::Record => self.render_record(cx),
+                Section::Settings => self.render_settings(cx),
+            }
+        };
+
+        let mut root = div()
+            .id("lapcraft-root")
+            .key_context("Shell")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_select_library))
+            .on_action(cx.listener(Self::on_select_record))
+            .on_action(cx.listener(Self::on_select_settings))
+            .on_action(cx.listener(Self::on_open_palette))
+            .on_action(cx.listener(Self::on_open_help))
+            .on_action(cx.listener(Self::on_close_top))
+            .on_action(cx.listener(Self::on_focus_next))
+            .on_action(cx.listener(Self::on_focus_prev))
+            .on_action(cx.listener(Self::on_primary))
+            .on_action(cx.listener(Self::on_text_primary))
+            .on_action(cx.listener(Self::on_text_nav_prev))
+            .on_action(cx.listener(Self::on_text_nav_next))
+            .on_action(cx.listener(Self::on_library_up))
+            .on_action(cx.listener(Self::on_library_down))
+            .on_action(cx.listener(Self::on_cycle_sort))
+            .on_action(cx.listener(Self::on_focus_search))
+            .on_action(cx.listener(Self::on_request_delete))
+            .on_action(cx.listener(Self::on_import_backup))
+            .on_action(cx.listener(Self::on_back_to_library))
+            .on_action(cx.listener(Self::on_toggle_play))
+            .on_action(cx.listener(Self::on_step_back))
+            .on_action(cx.listener(Self::on_step_forward))
+            .on_action(cx.listener(Self::on_big_step_back))
+            .on_action(cx.listener(Self::on_big_step_forward))
+            .on_action(cx.listener(Self::on_seek_start))
+            .on_action(cx.listener(Self::on_seek_end))
+            .on_action(cx.listener(Self::on_cycle_speed))
+            .on_action(cx.listener(Self::on_record_connect))
+            .on_action(cx.listener(Self::on_record_capture))
+            .on_action(cx.listener(Self::on_replay_import))
+            .on_action(cx.listener(Self::on_replay_retry))
+            .on_action(cx.listener(Self::on_replay_manual))
+            .on_action(cx.listener(Self::on_replay_review))
+            .on_action(cx.listener(Self::on_replay_advanced))
+            .on_action(cx.listener(Self::on_replay_preset))
+            .on_action(cx.listener(Self::on_replay_resolution))
+            .on_action(cx.listener(Self::on_replay_codec))
+            .on_action(cx.listener(Self::on_replay_keyframes))
+            .on_action(cx.listener(Self::on_replay_audio))
+            .on_action(cx.listener(Self::on_replay_discard))
+            .on_action(cx.listener(Self::on_replay_save))
+            .on_action(cx.listener(Self::on_quit))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_dropped_paths(paths, window, cx)
+            }))
+            .relative()
+            .flex()
+            .size_full()
+            .bg(rgb(theme::BACKGROUND))
+            .text_color(rgb(theme::TEXT))
+            .font_family(theme::FONT)
+            .text_size(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .size_full()
+                    .child(self.render_sidebar(window, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .bg(rgb(theme::BACKGROUND))
+                            .child(content),
+                    ),
+            );
+
+        match self.overlay {
+            Some(Overlay::Palette) => root = root.child(self.render_palette(cx)),
+            Some(Overlay::Help) => root = root.child(self.render_help()),
+            Some(Overlay::ConfirmDelete) => root = root.child(self.render_confirm_delete(cx)),
+            Some(Overlay::ImportArchive) => root = root.child(self.render_import(cx)),
+            None => {}
+        }
+
+        if let Some(notice) = &self.notice {
+            let color = match notice.kind {
+                NoticeKind::Info => theme::MUTED,
+                NoticeKind::Success => theme::MINT,
+                NoticeKind::Error => theme::RED,
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(18.))
+                    .left(px(0.))
+                    .right(px(0.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(16.))
+                            .py(px(10.))
+                            .rounded_lg()
+                            .bg(rgb(theme::PANEL_RAISED))
+                            .border_1()
+                            .border_color(rgb(color))
+                            .text_color(rgb(color))
+                            .text_size(px(13.))
+                            .occlude()
+                            .child(notice.text.clone()),
+                    ),
+            );
+        }
+        root
+    }
+}
+
+fn transport_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    hint: &'static str,
+    primary: bool,
+) -> gpui::Stateful<Div> {
+    action_button(id, label, hint, primary)
+}
+
+fn chart_panel(series: Vec<(f32, f32)>, cursor: f32, color: u32, filled: bool) -> Div {
+    let tint = match color {
+        theme::CYAN => rgba(0x2038bdf8),
+        theme::RED => rgba(0x20f43f5e),
+        theme::AMBER => rgba(0x20fbbf24),
+        _ => rgba(0x2034d399),
+    };
+    div()
+        .w_full()
+        .h(px(if filled { 150. } else { 74. }))
+        .rounded_md()
+        .bg(rgb(theme::BACKGROUND))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SOFT))
+        .child(
+            canvas(
+                move |bounds, _window, _cx| (bounds, series, cursor, color, filled, tint),
+                |_bounds, data, window, _cx| {
+                    let (bounds, series, cursor, color, filled, tint) = data;
+                    let width = bounds.size.width.as_f32();
+                    let height = bounds.size.height.as_f32();
+                    for step in 1..4 {
+                        let y = bounds.top() + px(height * step as f32 / 4.0);
+                        window.paint_quad(fill(
+                            Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(1.))),
+                            rgb(theme::BORDER_SOFT),
+                        ));
+                    }
+                    if series.len() >= 2 {
+                        if filled {
+                            let mut fill_builder = PathBuilder::fill();
+                            let first = series[0];
+                            fill_builder.move_to(point(
+                                bounds.left() + px(first.0 * width),
+                                bounds.bottom(),
+                            ));
+                            for (x, y) in &series {
+                                fill_builder.line_to(point(
+                                    bounds.left() + px(x * width),
+                                    bounds.bottom() - px(y * height),
+                                ));
+                            }
+                            let last = series[series.len() - 1];
+                            fill_builder.line_to(point(
+                                bounds.left() + px(last.0 * width),
+                                bounds.bottom(),
+                            ));
+                            fill_builder.close();
+                            if let Ok(path) = fill_builder.build() {
+                                window.paint_path(path, tint);
+                            }
+                        }
+                        let mut stroke = PathBuilder::stroke(px(2.));
+                        for (index, (x, y)) in series.iter().enumerate() {
+                            let px_point = point(
+                                bounds.left() + px(x * width),
+                                bounds.bottom() - px((y * height).clamp(0.0, height)),
+                            );
+                            if index == 0 {
+                                stroke.move_to(px_point);
+                            } else {
+                                stroke.line_to(px_point);
+                            }
+                        }
+                        if let Ok(path) = stroke.build() {
+                            window.paint_path(path, rgb(color));
+                        }
+                    }
+                    let cursor_x = bounds.left() + px(cursor.clamp(0.0, 1.0) * width);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(cursor_x, bounds.top()),
+                            size(px(1.5), bounds.size.height),
+                        ),
+                        rgb(theme::TEXT),
+                    ));
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn track_map_panel(series: Vec<(f32, f32)>, cursor_point: Option<(f32, f32)>) -> Div {
+    div()
+        .w_full()
+        .h(px(210.))
+        .rounded_md()
+        .bg(rgb(theme::BACKGROUND))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SOFT))
+        .child(
+            canvas(
+                move |bounds, _window, _cx| (bounds, series, cursor_point),
+                |_bounds, data, window, _cx| {
+                    let (bounds, series, cursor_point) = data;
+                    let width = bounds.size.width.as_f32();
+                    let height = bounds.size.height.as_f32();
+                    let pad = 14.0f32;
+                    let draw_width = (width - pad * 2.0).max(1.0);
+                    let draw_height = (height - pad * 2.0).max(1.0);
+                    if series.len() >= 2 {
+                        let mut base = PathBuilder::stroke(px(7.));
+                        let mut line = PathBuilder::stroke(px(2.));
+                        for (index, (x, y)) in series.iter().enumerate() {
+                            let point = point(
+                                bounds.left() + px(pad + x * draw_width),
+                                bounds.bottom() - px(pad + y * draw_height),
+                            );
+                            if index == 0 {
+                                base.move_to(point);
+                                line.move_to(point);
+                            } else {
+                                base.line_to(point);
+                                line.line_to(point);
+                            }
+                        }
+                        if let Ok(path) = base.build() {
+                            window.paint_path(path, rgba(0x4034d399));
+                        }
+                        if let Ok(path) = line.build() {
+                            window.paint_path(path, rgb(theme::MINT));
+                        }
+                    }
+                    if let Some((x, y)) = cursor_point {
+                        let cx = bounds.left() + px(pad + x * draw_width);
+                        let cy = bounds.bottom() - px(pad + y * draw_height);
+                        let mut dot = PathBuilder::fill();
+                        for step in 0..=12 {
+                            let angle = std::f32::consts::TAU * step as f32 / 12.0;
+                            let point =
+                                point(cx + px(angle.cos() * 6.0), cy + px(angle.sin() * 6.0));
+                            if step == 0 {
+                                dot.move_to(point);
+                            } else {
+                                dot.line_to(point);
+                            }
+                        }
+                        dot.close();
+                        if let Ok(path) = dot.build() {
+                            window.paint_path(path, rgb(theme::TEXT));
+                        }
+                        let mut ring = PathBuilder::fill();
+                        for step in 0..=12 {
+                            let angle = std::f32::consts::TAU * step as f32 / 12.0;
+                            let point =
+                                point(cx + px(angle.cos() * 4.0), cy + px(angle.sin() * 4.0));
+                            if step == 0 {
+                                ring.move_to(point);
+                            } else {
+                                ring.line_to(point);
+                            }
+                        }
+                        ring.close();
+                        if let Ok(path) = ring.build() {
+                            window.paint_path(path, rgb(theme::AMBER));
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn empty_chart(message: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w_full()
+        .h(px(120.))
+        .rounded_md()
+        .bg(rgb(theme::BACKGROUND))
+        .border_1()
+        .border_color(rgb(theme::BORDER_SOFT))
+        .text_size(px(12.))
+        .text_color(rgb(theme::MUTED))
+        .child(message)
+}
+
+fn legend_dot(label: &'static str, color: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(color)))
+        .child(
+            div()
+                .text_size(px(10.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::MUTED))
+                .child(label),
+        )
+}
+
+fn overlay_shell(id: &'static str) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .items_center()
+        .bg(rgba(0xaa05080a))
+        .occlude()
+        .child(
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .w(px(580.))
+                .p(px(20.))
+                .rounded_lg()
+                .bg(rgb(theme::PANEL))
+                .border_1()
+                .border_color(rgb(theme::HAIRLINE)),
+        )
+}
+
+fn shortcut_row(keys: impl Into<SharedString>, description: &'static str) -> Div {
+    div()
+        .flex()
+        .justify_between()
+        .gap(px(16.))
+        .py(px(3.))
+        .child(
+            div()
+                .w(px(230.))
+                .font_family(theme::MONO)
+                .text_size(px(12.))
+                .text_color(rgb(theme::MINT))
+                .child(keys.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(12.))
+                .text_color(rgb(theme::MUTED))
+                .child(description),
+        )
+}
+
+fn track_key_of(record: &LapRecord) -> String {
+    if record.track_id.trim().is_empty() {
+        record.track_label.trim().to_lowercase()
+    } else {
+        record.track_id.clone()
+    }
+}
+
+fn load_binding(
+    cx: &App,
+    keystroke: &str,
+    action: Box<dyn Action>,
+    context: Option<&str>,
+) -> KeyBinding {
+    let predicate = context.map(|context| {
+        Rc::new(KeyBindingContextPredicate::parse(context).expect("valid key context"))
+    });
+    KeyBinding::load(keystroke, action, predicate, false, None, cx).expect("valid key binding")
+}
+
+fn bind_keys(cx: &mut App) {
+    let bindings = [
+        load_binding(cx, "secondary-1", Box::new(SelectLibrary), Some("Shell")),
+        load_binding(cx, "secondary-3", Box::new(SelectRecord), Some("Shell")),
+        load_binding(cx, "secondary-4", Box::new(SelectSettings), Some("Shell")),
+        load_binding(cx, "secondary-k", Box::new(OpenPalette), Some("Shell")),
+        load_binding(cx, "f1", Box::new(OpenHelp), Some("Shell && !TextInput")),
+        load_binding(cx, "?", Box::new(OpenHelp), Some("Shell && !TextInput")),
+        load_binding(cx, "escape", Box::new(CloseTop), Some("Shell")),
+        load_binding(cx, "tab", Box::new(FocusNext), Some("Shell")),
+        load_binding(cx, "shift-tab", Box::new(FocusPrev), Some("Shell")),
+        load_binding(cx, "enter", Box::new(Primary), Some("Shell && !TextInput")),
+        load_binding(cx, "enter", Box::new(TextPrimary), Some("TextInput")),
+        load_binding(cx, "up", Box::new(TextNavigatePrev), Some("TextInput")),
+        load_binding(cx, "down", Box::new(TextNavigateNext), Some("TextInput")),
+        load_binding(cx, "up", Box::new(LibraryUp), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "down",
+            Box::new(LibraryDown),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "s", Box::new(CycleSort), Some("Shell && !TextInput")),
+        load_binding(cx, "/", Box::new(FocusSearch), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "secondary-f",
+            Box::new(FocusSearch),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "i", Box::new(ImportBackup), Some("Shell && !TextInput")),
+        load_binding(cx, "secondary-i", Box::new(ImportBackup), Some("Shell")),
+        load_binding(
+            cx,
+            "delete",
+            Box::new(RequestDelete),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "secondary-backspace",
+            Box::new(RequestDelete),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "b",
+            Box::new(BackToLibrary),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "space",
+            Box::new(TogglePlay),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "left", Box::new(StepBack), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "right",
+            Box::new(StepForward),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-left",
+            Box::new(BigStepBack),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "shift-right",
+            Box::new(BigStepForward),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "home", Box::new(SeekStart), Some("Shell && !TextInput")),
+        load_binding(cx, "end", Box::new(SeekEnd), Some("Shell && !TextInput")),
+        load_binding(cx, "v", Box::new(CycleSpeed), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "c",
+            Box::new(RecordConnect),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "l",
+            Box::new(RecordCapture),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "r", Box::new(ReplayImport), Some("Shell && !TextInput")),
+        load_binding(cx, "t", Box::new(ReplayRetry), Some("Shell && !TextInput")),
+        load_binding(cx, "m", Box::new(ReplayManual), Some("Shell && !TextInput")),
+        load_binding(cx, "f", Box::new(ReplayReview), Some("Shell && !TextInput")),
+        load_binding(
+            cx,
+            "a",
+            Box::new(ReplayAdvanced),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "p",
+            Box::new(ReplayPresetNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "1",
+            Box::new(ReplayResolutionNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "2",
+            Box::new(ReplayCodecNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "3",
+            Box::new(ReplayKeyframesNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "4",
+            Box::new(ReplayAudioNext),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(
+            cx,
+            "d",
+            Box::new(ReplayDiscard),
+            Some("Shell && !TextInput"),
+        ),
+        load_binding(cx, "secondary-s", Box::new(ReplaySave), Some("Shell")),
+        load_binding(cx, "secondary-q", Box::new(Quit), Some("Shell")),
+        load_binding(cx, "backspace", Box::new(Backspace), Some("TextInput")),
+        load_binding(cx, "delete", Box::new(Delete), Some("TextInput")),
+        load_binding(cx, "left", Box::new(Left), Some("TextInput")),
+        load_binding(cx, "right", Box::new(Right), Some("TextInput")),
+        load_binding(cx, "shift-left", Box::new(SelectLeft), Some("TextInput")),
+        load_binding(cx, "shift-right", Box::new(SelectRight), Some("TextInput")),
+        load_binding(cx, "secondary-a", Box::new(SelectAll), Some("TextInput")),
+        load_binding(cx, "home", Box::new(Home), Some("TextInput")),
+        load_binding(cx, "end", Box::new(End), Some("TextInput")),
+        load_binding(cx, "secondary-v", Box::new(Paste), Some("TextInput")),
+        load_binding(cx, "secondary-c", Box::new(Copy), Some("TextInput")),
+        load_binding(cx, "secondary-x", Box::new(Cut), Some("TextInput")),
+    ];
+    cx.bind_keys(bindings);
+}
+
+pub fn run_app() -> gpui::Result<()> {
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(|cx: &mut App| {
+            let fonts: Vec<Cow<'static, [u8]>> = vec![
+                Cow::Borrowed(include_bytes!("../assets/fonts/geist_regular.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/geist_medium.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/geist_semibold.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/geist_bold.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/geist_black.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_regular.ttf")),
+                Cow::Borrowed(include_bytes!("../assets/fonts/geist_mono_semibold.ttf")),
+            ];
+            if let Err(error) = cx.text_system().add_fonts(fonts) {
+                eprintln!("font load failed: {error}");
+            }
+            bind_keys(cx);
+            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("LapCraft Preview".into()),
+                        ..Default::default()
+                    }),
+                    app_id: Some("io.github.jlai403.lapcraft.preview".to_owned()),
+                    ..Default::default()
+                },
+                |window, cx| cx.new(|cx| AppState::new(window, cx)),
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use lapcraft_domain::Sample;
+    use lapcraft_formats::{
+        LapRecord, ReplayAudio, ReplayCodec, ReplayKeyframes, ReplayPreset, ReplayResolution,
+    };
+    use lapcraft_storage::LapStore;
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_paths(name: &str) -> AppPaths {
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let root =
+            std::env::temp_dir().join(format!("lapcraft-ui-{name}-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data")).unwrap();
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::create_dir_all(root.join("cache")).unwrap();
+        AppPaths {
+            data_dir: root.join("data"),
+            config_dir: root.join("config"),
+            cache_dir: root.join("cache"),
+        }
+    }
+
+    fn with_app(paths: AppPaths, test: impl FnOnce(Entity<AppState>, &mut VisualTestContext)) {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (entity, cx) =
+            app.add_window_view(|window, cx| AppState::new_with_paths(paths, window, cx));
+        test(entity, cx);
+    }
+
+    fn save_lap(
+        paths: &AppPaths,
+        id: &str,
+        captured_at: &str,
+        lap_ms: i32,
+        track: &str,
+        samples: Vec<Sample>,
+    ) {
+        let store = LapStore::new(&paths.data_dir);
+        let mut record = LapRecord::new(captured_at, lap_ms);
+        record.track_label = track.to_owned();
+        record.car_code = 3474;
+        record.car_name = "Test Car".to_owned();
+        record.start_tick_nanos = samples.first().map_or(0, |sample| sample.time_nanos);
+        record.end_tick_nanos = samples
+            .last()
+            .map_or(lap_ms as i64 * 1_000_000, |sample| sample.time_nanos);
+        store.save(id, &record).unwrap();
+        store.write_samples(id, &samples).unwrap();
+    }
+
+    fn sample_at(ms: i64, speed: f32) -> Sample {
+        let mut sample = Sample::test_sample(ms * 1_000_000, 1, 0);
+        sample.speed_mps = speed;
+        sample.throttle = 200;
+        sample
+    }
+
+    #[test]
+    fn palette_filter_matches_labels_case_insensitively() {
+        assert_eq!(filter_palette("").len(), PaletteCommand::ALL.len());
+        assert_eq!(filter_palette("go to lib"), vec![PaletteCommand::GoLibrary]);
+        assert_eq!(
+            filter_palette("capture"),
+            vec![PaletteCommand::CaptureLap, PaletteCommand::CancelCapture]
+        );
+        assert!(filter_palette("no such command").is_empty());
+    }
+
+    #[test]
+    fn library_loads_sorts_and_opens_a_lap() {
+        let paths = temp_paths("library");
+        save_lap(
+            &paths,
+            "lap-older",
+            "2026-11-21T10:00:00Z",
+            91_000,
+            "Suzuka Circuit",
+            vec![
+                sample_at(0, 10.0),
+                sample_at(500, 20.0),
+                sample_at(1000, 30.0),
+            ],
+        );
+        save_lap(
+            &paths,
+            "lap-newer",
+            "2026-11-22T10:00:00Z",
+            90_000,
+            "Suzuka Circuit",
+            vec![
+                sample_at(0, 15.0),
+                sample_at(500, 25.0),
+                sample_at(1000, 35.0),
+            ],
+        );
+        with_app(paths, |entity, cx| {
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.library.len(), 2);
+                let rows = app.library_rows(cx);
+                assert_eq!(rows[0].lap_id, "lap-newer");
+                assert_eq!(rows[1].lap_id, "lap-older");
+            });
+            cx.simulate_keystrokes("down");
+            entity.read_with(cx, |app, _| assert_eq!(app.library_selected, 1));
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                let player = app.player.as_ref().expect("player should open");
+                assert_eq!(player.lap_id, "lap-older");
+                assert_eq!(player.clock.lap_time_ms, 0);
+                assert_eq!(player.samples.len(), 3);
+                assert!(player.stats.is_some());
+            });
+            cx.simulate_keystrokes("space");
+            cx.run_until_parked();
+            entity.read_with(cx, |app, _| {
+                assert!(app.player.as_ref().unwrap().clock.playing);
+            });
+            cx.simulate_keystrokes("right");
+            entity.read_with(cx, |app, _| {
+                let player = app.player.as_ref().unwrap();
+                assert!(!player.clock.playing);
+                assert_eq!(player.clock.lap_time_ms, 100);
+            });
+            cx.simulate_keystrokes("b");
+            entity.read_with(cx, |app, _| assert!(app.player.is_none()));
+        });
+    }
+
+    #[test]
+    fn swap_empty_library_state_and_newest_selection() {
+        let paths = temp_paths("empty");
+        with_app(paths.clone(), |entity, cx| {
+            entity.read_with(cx, |app, cx| {
+                assert!(app.library.is_empty());
+                assert!(app.library_rows(cx).is_empty());
+            });
+            cx.simulate_keystrokes("secondary-4");
+            entity.read_with(cx, |app, _| {
+                assert!(matches!(app.section, Section::Settings))
+            });
+            cx.simulate_keystrokes("secondary-3");
+            entity.read_with(cx, |app, _| assert!(matches!(app.section, Section::Record)));
+            cx.simulate_keystrokes("secondary-1");
+            entity.read_with(cx, |app, _| {
+                assert!(matches!(app.section, Section::Library))
+            });
+        });
+    }
+
+    #[test]
+    fn overlays_open_and_close_with_keyboard() {
+        let paths = temp_paths("overlays");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-k");
+            entity.read_with(cx, |app, _| assert_eq!(app.overlay, Some(Overlay::Palette)));
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
+
+            cx.simulate_keystrokes("f1");
+            entity.read_with(cx, |app, _| assert_eq!(app.overlay, Some(Overlay::Help)));
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
+
+            cx.simulate_keystrokes("i");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ImportArchive))
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
+        });
+    }
+
+    #[test]
+    fn delete_confirmation_removes_selected_lap() {
+        let paths = temp_paths("delete");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            90_000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths.clone(), |entity, cx| {
+            cx.simulate_keystrokes("delete");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::ConfirmDelete))
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, cx| {
+                assert_eq!(app.overlay, None);
+                assert!(app.library.is_empty());
+                assert!(app.library_rows(cx).is_empty());
+            });
+            assert!(LapStore::new(&paths.data_dir).summaries().is_empty());
+        });
+    }
+
+    #[test]
+    fn settings_persist_units_and_ps5_address() {
+        let paths = temp_paths("settings");
+        let config_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            let ps5_focus = entity.read_with(cx, |app, cx| app.ps5_field.read(cx).focus_handle());
+            cx.update(|window, cx| window.focus(&ps5_focus, cx));
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.ps5_field
+                        .update(cx, |field, cx| field.set_text("192.168.1.50", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field
+                        .update(cx, |field, cx| field.set_text("imperial", window, cx));
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.ps5_ip, "192.168.1.50");
+                assert!(app.settings.imperial_units);
+            });
+            let saved = Settings::load(&config_path);
+            assert_eq!(saved.ps5_ip, "192.168.1.50");
+            assert!(saved.imperial_units);
+        });
+    }
+
+    #[test]
+    fn palette_lists_replay_commands() {
+        let replay = filter_palette("replay");
+        assert_eq!(replay.len(), 19);
+        assert!(replay.contains(&PaletteCommand::OpenReplay));
+        assert!(replay.contains(&PaletteCommand::SaveReplayClip));
+        assert!(replay.contains(&PaletteCommand::DiscardPendingClip));
+    }
+
+    #[test]
+    fn replay_state_gates_save_and_handles_manual_frames() {
+        use crate::replay_state::{AutoSyncState, ReplayScreenState};
+        use lapcraft_domain::clip::SyncCheck;
+
+        let mut record = LapRecord::new("2026-11-22T10:00:00Z", 1000);
+        record.start_tick_nanos = 0;
+        record.end_tick_nanos = 1_000_000_000;
+        let samples = vec![sample_at(0, 10.0), sample_at(1000, 20.0)];
+        let settings = Settings::default();
+        let mut state = ReplayScreenState::new("lap-1", record, samples, false, &settings);
+        assert!(!state.save_enabled());
+        state.on_source_prepared(
+            2000,
+            33_333,
+            (0..61).map(|index| index * 33_333).collect(),
+            false,
+        );
+        assert_eq!(state.auto_sync, AutoSyncState::Reading);
+        assert!(!state.save_enabled());
+        state.set_start_ms(500);
+        assert_eq!(state.auto_sync, AutoSyncState::Manual);
+        assert_eq!(state.lap_start_ms, Some(500));
+        let range = state.trim_range().unwrap();
+        assert_eq!(range.start_ms, 500);
+        assert_eq!(range.end_ms, 1500);
+        assert_eq!(state.sync_check(), Some(SyncCheck::Ok));
+        assert!(state.save_enabled());
+        state.step_frames(1);
+        assert_eq!(state.lap_start_ms, Some(533));
+        state.on_source_prepared(
+            900,
+            33_333,
+            (0..28).map(|index| index * 33_333).collect(),
+            false,
+        );
+        state.set_start_ms(0);
+        assert!(state.trim_range().is_none());
+        assert!(!state.save_enabled());
+        assert!(
+            state
+                .sync_message()
+                .unwrap()
+                .contains("shorter than the lap")
+        );
+        state.cycle_preset();
+        assert_eq!(state.replay_preset, ReplayPreset::Compact);
+        state.toggle_resolution();
+        assert_eq!(state.replay_resolution, ReplayResolution::Hd);
+        state.toggle_codec();
+        assert_eq!(state.replay_codec, ReplayCodec::H264);
+        state.cycle_keyframes();
+        assert_eq!(state.replay_keyframes, ReplayKeyframes::Fast);
+        state.cycle_audio();
+        assert_eq!(state.replay_audio, ReplayAudio::Mono);
+        let (estimated, original) = state.estimates(1_000_000);
+        assert!(estimated > 0);
+        assert!(original > 0);
+    }
+
+    #[test]
+    fn replay_events_update_screen_and_close_on_save() {
+        use crate::replay_state::{AutoSyncState, ReplayScreenState};
+        use lapcraft_app::{HudSyncOutcome, ReplayEvent, ReplaySaveOutcome};
+
+        let paths = temp_paths("replay-events");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, cx| {
+                let record = app.store.load("lap-1").unwrap();
+                let samples = app.store.read_samples("lap-1").unwrap();
+                app.replay_screen = Some(ReplayScreenState::new(
+                    "lap-1",
+                    record,
+                    samples,
+                    false,
+                    &app.settings,
+                ));
+                app.handle_replay_event(
+                    ReplayEvent::SourcePrepared {
+                        lap_id: "lap-1".to_owned(),
+                        duration_ms: 2000,
+                        frame_duration_us: 33_333,
+                        frame_times: (0..61).map(|index| index * 33_333).collect(),
+                        had_clip: false,
+                    },
+                    cx,
+                );
+                assert!(app.replay_screen.as_ref().unwrap().source_ready);
+                app.handle_replay_event(
+                    ReplayEvent::SyncProgress {
+                        lap_id: "lap-1".to_owned(),
+                        done: 1,
+                        total: 20,
+                    },
+                    cx,
+                );
+                app.handle_replay_event(
+                    ReplayEvent::SyncFinished {
+                        lap_id: "lap-1".to_owned(),
+                        outcome: Some(HudSyncOutcome {
+                            start_ms: 500,
+                            inliers: 5,
+                            total: 6,
+                            rms_ms: 2.0,
+                            keyframes: false,
+                        }),
+                    },
+                    cx,
+                );
+                let screen = app.replay_screen.as_ref().unwrap();
+                assert_eq!(screen.lap_start_ms, Some(500));
+                assert!(matches!(screen.auto_sync, AutoSyncState::Hud(_)));
+                assert_eq!(screen.sync_done, 1);
+                assert_eq!(screen.sync_total, 20);
+                app.handle_replay_event(
+                    ReplayEvent::SaveFinished {
+                        lap_id: "lap-1".to_owned(),
+                        outcome: ReplaySaveOutcome::Saved {
+                            compact_failed: true,
+                        },
+                    },
+                    cx,
+                );
+                assert!(app.replay_screen.is_none());
+                assert!(
+                    app.notice
+                        .as_ref()
+                        .unwrap()
+                        .text
+                        .contains("Compaction failed")
+                );
+            });
+        });
+    }
+
+    #[test]
+    fn replay_shortcuts_step_quality_discard_and_back() {
+        use crate::replay_state::{AutoSyncState, ReplayScreenState};
+
+        let paths = temp_paths("replay-keys");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, _| {
+                let record = app.store.load("lap-1").unwrap();
+                let samples = app.store.read_samples("lap-1").unwrap();
+                let mut screen =
+                    ReplayScreenState::new("lap-1", record, samples, false, &app.settings);
+                screen.on_source_prepared(
+                    2000,
+                    33_333,
+                    (0..61).map(|index| index * 33_333).collect(),
+                    false,
+                );
+                screen.start_manual();
+                app.replay_screen = Some(screen);
+            });
+            cx.simulate_keystrokes("right");
+            entity.read_with(cx, |app, _| {
+                let screen = app.replay_screen.as_ref().unwrap();
+                assert!(matches!(screen.auto_sync, AutoSyncState::Manual));
+                assert_eq!(screen.lap_start_ms, Some(33));
+            });
+            cx.simulate_keystrokes("p");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(
+                    app.replay_screen.as_ref().unwrap().replay_preset,
+                    ReplayPreset::Compact
+                );
+            });
+            cx.simulate_keystrokes("a");
+            entity.read_with(cx, |app, _| {
+                assert!(app.replay_screen.as_ref().unwrap().quality_expanded);
+            });
+            cx.simulate_keystrokes("d");
+            entity.read_with(cx, |app, _| {
+                assert!(app.replay_screen.as_ref().unwrap().confirming_discard);
+            });
+            cx.simulate_keystrokes("escape");
+            entity.read_with(cx, |app, _| {
+                assert!(!app.replay_screen.as_ref().unwrap().confirming_discard);
+            });
+            cx.simulate_keystrokes("d");
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| assert!(app.replay_screen.is_none()));
+        });
+    }
+
+    #[test]
+    fn settings_replay_defaults_change_from_the_palette_and_persist() {
+        let paths = temp_paths("settings-replay");
+        let config_path = paths.config_dir.join("settings.json");
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("secondary-4");
+            cx.run_until_parked();
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.replay_preset, ReplayPreset::Balanced);
+            });
+            cx.simulate_keystrokes("secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("cycle default replay preset", window, cx)
+                    });
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.settings.replay_preset, ReplayPreset::Compact);
+            });
+            let saved = Settings::load(&config_path);
+            assert_eq!(saved.replay_preset, ReplayPreset::Compact);
+        });
+    }
+
+    #[test]
+    fn replay_screen_renders_probes_quality_and_review() {
+        use crate::replay_state::ReplayScreenState;
+        use crate::replay_state::to_render_image;
+        use lapcraft_app::HudProbeView;
+        use lapcraft_media::FrameImage;
+
+        let paths = temp_paths("replay-render");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        with_app(paths, |entity, cx| {
+            entity.update(cx, |app, cx| {
+                let record = app.store.load("lap-1").unwrap();
+                let samples = app.store.read_samples("lap-1").unwrap();
+                let mut screen =
+                    ReplayScreenState::new("lap-1", record, samples, false, &app.settings);
+                screen.on_source_prepared(
+                    2000,
+                    33_333,
+                    (0..61).map(|index| index * 33_333).collect(),
+                    false,
+                );
+                screen.set_start_ms(500);
+                screen.sync_done = 20;
+                screen.sync_total = 20;
+                screen.quality_expanded = true;
+                let frame = FrameImage {
+                    timestamp_ms: 500,
+                    width: 2,
+                    height: 2,
+                    rgba: [255u8, 0, 0, 255].repeat(4),
+                };
+                screen.probes.push(HudProbeView {
+                    clip_ms: 500,
+                    timer_ms: Some(500),
+                    score: 0.8,
+                    margin: 0.2,
+                    thumb: Some(frame.clone()),
+                    crop: Some(frame.clone()),
+                });
+                if let Some(image) = to_render_image(frame) {
+                    app.replay_images.thumbs.insert(500, image.clone());
+                    app.replay_images.crops.insert(500, image.clone());
+                    app.replay_images.start_still = Some(image.clone());
+                    app.replay_images.end_still = Some(image);
+                }
+                app.replay_screen = Some(screen);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            entity.update(cx, |app, cx| app.open_replay_review(cx));
+            cx.run_until_parked();
+            entity.read_with(cx, |app, _| {
+                let screen = app.replay_screen.as_ref().unwrap();
+                assert_eq!(screen.review_index, Some(0));
+            });
+            entity.update(cx, |app, cx| app.close_replay_top(cx));
+            cx.run_until_parked();
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.replay_screen.as_ref().unwrap().review_index, None);
+            });
+        });
+    }
+
+    #[test]
+    fn replay_key_resumes_pending_clip_from_library() {
+        let paths = temp_paths("replay-resume");
+        save_lap(
+            &paths,
+            "lap-1",
+            "2026-11-22T10:00:00Z",
+            1000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        fs::write(
+            LapStore::new(&paths.data_dir)
+                .lap_dir("lap-1")
+                .unwrap()
+                .join("source.mp4"),
+            b"not-a-video",
+        )
+        .unwrap();
+        with_app(paths, |entity, cx| {
+            cx.simulate_keystrokes("r");
+            entity.read_with(cx, |app, _| {
+                let screen = app.replay_screen.as_ref().expect("replay screen opens");
+                assert_eq!(screen.lap_id, "lap-1");
+                assert!(app.replay_job.is_some());
+            });
+            entity.update(cx, |app, _| app.close_replay_screen());
+        });
+    }
+
+    #[test]
+    fn player_visuals_handle_empty_and_present_samples() {
+        let mut record = LapRecord::new("2026-11-22T10:00:00Z", 1000);
+        record.start_tick_nanos = 0;
+        record.end_tick_nanos = 1_000_000_000;
+        let empty = build_visuals(&[], 0, 1_000_000_000, 1000);
+        assert!(empty.speed.is_empty());
+        assert!(empty.track.is_empty());
+
+        let samples = vec![
+            sample_at(0, 10.0),
+            sample_at(500, 20.0),
+            sample_at(1000, 30.0),
+        ];
+        let visuals = build_visuals(&samples, 0, 1_000_000_000, 1000);
+        assert_eq!(visuals.speed.len(), 3);
+        assert!((visuals.speed[2].1 - 1.0).abs() < 0.0001);
+        let player = PlayerState::load("lap-1", record, samples, false);
+        assert_eq!(player.cursor_fraction(), 0.0);
+        assert!((player.current_sample().unwrap().speed_mps - 10.0).abs() < 0.001);
+    }
+}

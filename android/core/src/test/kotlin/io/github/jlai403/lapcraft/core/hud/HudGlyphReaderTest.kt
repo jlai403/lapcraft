@@ -63,6 +63,20 @@ class HudGlyphReaderTest {
     }
 
     @Test
+    fun `runtime atlas matches the shared conformance atlas`() {
+        val runtime = HudGlyphReader::class.java.getResourceAsStream("/hud/atlas.bin")
+            ?: error("missing runtime /hud/atlas.bin")
+        val runtimeBytes = runtime.use { it.readBytes() }
+        val shared = HudGlyphReader::class.java.getResourceAsStream("/hud/atlas-v2.bin")
+            ?: error("missing shared /hud/atlas-v2.bin")
+        val sharedBytes = shared.use { it.readBytes() }
+        assertTrue(
+            runtimeBytes.contentEquals(sharedBytes),
+            "runtime atlas differs from conformance/hud/atlas-v2.bin",
+        )
+    }
+
+    @Test
     fun `atlas loads the ported templates`() {
         val glyphs = atlas()
         assertEquals(HudGlyphReader.CELL_W, glyphs.cellWidth)

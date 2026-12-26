@@ -28,3 +28,9 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
 }
+
+sourceSets {
+    test {
+        resources.srcDir(rootProject.file("../conformance"))
+    }
+}

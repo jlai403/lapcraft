@@ -1,0 +1,13 @@
+[package]
+name = "lapcraft-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lapcraft-domain = { path = "../lapcraft-domain" }
+lapcraft-formats = { path = "../lapcraft-formats" }
+lapcraft-media = { path = "../lapcraft-media" }
+lapcraft-storage = { path = "../lapcraft-storage" }
+time = { version = "0.3", features = ["formatting"] }
+uuid = { version = "1", features = ["v4"] }

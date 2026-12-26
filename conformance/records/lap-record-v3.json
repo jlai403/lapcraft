@@ -1,0 +1,36 @@
+{
+    "schemaVersion": 3,
+    "capturedAt": "2026-11-22T10:00:00Z",
+    "lapTimeMs": 90000,
+    "lapTimeSource": "Reported",
+    "circuitId": "suzuka",
+    "circuitLabel": "Suzuka Circuit",
+    "carCode": 3474,
+    "carName": "Honda NSX",
+    "startTickNanos": 1000000000,
+    "endTickNanos": 91000000000,
+    "sampleRateHz": 60,
+    "leadInMs": 120,
+    "driverPsnId": "driver_1",
+    "driverCountry": "JP",
+    "event": {
+        "id": "daily-1",
+        "kind": "daily",
+        "label": "Daily Race A",
+        "series": "Daily",
+        "round": 2,
+        "carClass": "Gr.3",
+        "auto": true,
+        "startMs": 1700000000000,
+        "endMs": 1700003600000
+    },
+    "tyre": "RS",
+    "tcs": 2,
+    "brakeBalance": -1,
+    "lapCount": 3,
+    "origin": "captured",
+    "published": {
+        "id": "lap-public-1",
+        "publishedAt": "2026-11-22T11:00:00Z"
+    }
+}

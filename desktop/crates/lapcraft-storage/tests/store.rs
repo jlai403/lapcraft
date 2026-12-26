@@ -1,0 +1,504 @@
+use std::fs;
+use std::io::{Cursor, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use lapcraft_domain::Sample;
+use lapcraft_formats::{LapRecord, TyreCompound, encode_telemetry};
+use lapcraft_storage::{LapStore, Settings, import_archive};
+use zip::write::SimpleFileOptions;
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+fn temp_root(name: &str) -> std::path::PathBuf {
+    let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!(
+        "lapcraft-storage-{name}-{}-{id}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn save_empty(store: &LapStore, id: &str) {
+    store
+        .save(id, &LapRecord::new("2026-11-22T10:00:00Z", 90_000))
+        .unwrap();
+}
+
+#[test]
+fn setup_metadata_round_trips_through_lap_json() {
+    let root = temp_root("roundtrip");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    store
+        .set_tyre("lap-1", Some(TyreCompound::RacingSoft))
+        .unwrap()
+        .unwrap();
+    store.set_tcs("lap-1", Some(2)).unwrap();
+    store.set_brake_balance("lap-1", Some(-1)).unwrap();
+
+    let loaded = LapStore::new(&root).load("lap-1").unwrap();
+    assert_eq!(loaded.tyre, Some(TyreCompound::RacingSoft));
+    assert_eq!(loaded.tcs, Some(2));
+    assert_eq!(loaded.brake_balance, Some(-1));
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("laps/lap-1/lap.json")).unwrap())
+            .unwrap();
+    assert_eq!(raw["schemaVersion"], 3);
+    assert_eq!(raw["tyre"], "RS");
+    assert!(!root.join("laps/lap-1/lap.json.tmp").exists());
+}
+
+#[test]
+fn setup_values_clamp_and_clear_to_nulls() {
+    let root = temp_root("clamp");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    store.set_tcs("lap-1", Some(9)).unwrap();
+    store.set_brake_balance("lap-1", Some(-9)).unwrap();
+    let loaded = store.load("lap-1").unwrap();
+    assert_eq!(loaded.tcs, Some(5));
+    assert_eq!(loaded.brake_balance, Some(-5));
+
+    store.set_tcs("lap-1", None).unwrap();
+    store.set_brake_balance("lap-1", None).unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("laps/lap-1/lap.json")).unwrap())
+            .unwrap();
+    assert!(raw["tcs"].is_null());
+    assert!(raw["brakeBalance"].is_null());
+}
+
+#[test]
+fn remove_replay_deletes_clip_but_keeps_telemetry_and_metadata() {
+    let root = temp_root("replay");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    store.set_tcs("lap-1", Some(2)).unwrap();
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"clip").unwrap();
+    fs::write(dir.join("source.mp4"), b"source").unwrap();
+    fs::write(dir.join("replay.mp4.tmp"), b"tmp").unwrap();
+    fs::write(
+        dir.join("lap.gt7lap"),
+        encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+    )
+    .unwrap();
+    let record = store.load("lap-1").unwrap();
+    store
+        .save(
+            "lap-1",
+            &LapRecord {
+                lead_in_ms: 120,
+                ..record
+            },
+        )
+        .unwrap();
+
+    assert!(store.summaries().single_one().has_replay);
+    assert!(store.remove_replay("lap-1").unwrap());
+    let after = store.load("lap-1").unwrap();
+    assert_eq!(after.lead_in_ms, 0);
+    assert_eq!(after.tcs, Some(2));
+    assert!(!dir.join("replay.mp4").exists());
+    assert!(!dir.join("source.mp4").exists());
+    assert!(!dir.join("replay.mp4.tmp").exists());
+    assert!(dir.join("lap.gt7lap").exists());
+    assert!(dir.join("lap.json").exists());
+    assert!(!store.summaries().single_one().has_replay);
+    assert!(!store.remove_replay("lap-1").unwrap());
+}
+
+#[test]
+fn summaries_carry_sizes_metadata_and_order() {
+    let root = temp_root("summaries");
+    let store = LapStore::new(&root);
+    store
+        .save(
+            "older",
+            &LapRecord {
+                captured_at: "2026-11-21T10:00:00Z".to_owned(),
+                ..LapRecord::new("2026-11-21T10:00:00Z", 91_000)
+            },
+        )
+        .unwrap();
+    store
+        .save(
+            "newer",
+            &LapRecord {
+                captured_at: "2026-11-22T10:00:00Z".to_owned(),
+                ..LapRecord::new("2026-11-22T10:00:00Z", 90_000)
+            },
+        )
+        .unwrap();
+    store
+        .set_tyre("newer", Some(TyreCompound::RacingMedium))
+        .unwrap();
+    store.set_tcs("newer", Some(4)).unwrap();
+    let dir = root.join("laps/newer");
+    fs::write(dir.join("replay.mp4"), b"12345").unwrap();
+    fs::write(dir.join("lap.gt7lap"), [0u8; 7]).unwrap();
+    fs::write(dir.join("source.mp4"), b"12").unwrap();
+
+    let summaries = store.summaries();
+    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries[0].lap_id, "newer");
+    assert_eq!(summaries[0].tyre, Some(TyreCompound::RacingMedium));
+    assert_eq!(summaries[0].tcs, Some(4));
+    assert_eq!(summaries[0].video_bytes, 5);
+    assert_eq!(summaries[0].telemetry_bytes, 7);
+    assert_eq!(summaries[0].pending_bytes, 2);
+    assert!(summaries[0].replay_pending);
+}
+
+trait SingleOne<T> {
+    fn single_one(self) -> T;
+}
+
+impl<T> SingleOne<T> for Vec<T> {
+    fn single_one(mut self) -> T {
+        assert_eq!(self.len(), 1);
+        self.remove(0)
+    }
+}
+
+#[test]
+fn invalid_and_corrupt_laps_are_skipped_and_ids_are_checked() {
+    let root = temp_root("corrupt");
+    let store = LapStore::new(&root);
+    save_empty(&store, "good");
+    let dir = root.join("laps/bad");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("lap.json"), b"{nope").unwrap();
+    fs::create_dir_all(root.join("laps/.hidden")).unwrap();
+    assert!(store.list_ids().contains(&"good".to_owned()));
+    assert!(!store.list_ids().contains(&".hidden".to_owned()));
+    assert_eq!(store.summaries().len(), 1);
+    assert!(!store.delete("../good"));
+    assert!(store.has_lap("good"));
+    assert_eq!(store.summaries().len(), 1);
+}
+
+fn archive_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, data) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(data).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn valid_lap_entries(prefix: &str) -> Vec<(String, Vec<u8>)> {
+    let record = LapRecord::new("2026-11-22T10:00:00Z", 90_000);
+    vec![
+        (
+            format!("{prefix}/lap.json"),
+            record.to_json_pretty().unwrap().into_bytes(),
+        ),
+        (
+            format!("{prefix}/lap.gt7lap"),
+            encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        ),
+    ]
+}
+
+#[test]
+fn archive_import_merges_skips_existing_and_counts_corrupt() {
+    let root = temp_root("archive");
+    let store = LapStore::new(&root);
+    save_empty(&store, "existing");
+    let manifest = r#"{"format":2,"exportedAt":"2026-11-22T10:00:00Z","laps":2,"bytes":0}"#;
+    let good = valid_lap_entries("library/fresh");
+    let existing = valid_lap_entries("library/existing");
+    let mut entries: Vec<(&str, &[u8])> = vec![("library.json", manifest.as_bytes())];
+    for (name, data) in good.iter().chain(existing.iter()) {
+        entries.push((name.as_str(), data.as_slice()));
+    }
+    let bad_json = b"{broken";
+    let bad_telemetry = b"broken";
+    entries.push(("library/bad-json/lap.json", bad_json.as_slice()));
+    entries.push(("library/bad-json/lap.gt7lap", bad_telemetry.as_slice()));
+    let bytes = archive_bytes(&entries);
+    let report = import_archive(&root, &bytes).unwrap();
+    assert_eq!(report.laps, 1);
+    assert_eq!(report.skipped, 1);
+    assert_eq!(report.failed, 1);
+    assert!(store.has_lap("fresh"));
+    assert!(!store.has_lap("bad-json"));
+    let fresh = store.load("fresh").unwrap();
+    assert_eq!(fresh.lap_time_ms, 90_000);
+    assert!(store.read_samples("fresh").is_ok());
+    let leftovers: Vec<_> = fs::read_dir(root.join("laps"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".import-"))
+        .collect();
+    assert!(leftovers.is_empty());
+}
+
+#[test]
+fn archive_import_rejects_unsafe_paths_and_bad_manifests() {
+    let root = temp_root("unsafe");
+    let manifest = r#"{"format":2,"exportedAt":"2026-11-22T10:00:00Z","laps":1,"bytes":0}"#;
+    let bytes = archive_bytes(&[
+        ("library.json", manifest.as_bytes()),
+        ("library/../evil/lap.json", b"{}"),
+    ]);
+    assert!(import_archive(&root, &bytes).is_err());
+
+    let bytes = archive_bytes(&[("/library/evil/lap.json", b"{}")]);
+    assert!(import_archive(&root, &bytes).is_err());
+
+    let bytes = archive_bytes(&[("library/evil/lap.json", b"{}")]);
+    assert!(import_archive(&root, &bytes).is_err());
+
+    let wrong_format = r#"{"format":1,"exportedAt":"2026-11-22T10:00:00Z","laps":0,"bytes":0}"#;
+    let bytes = archive_bytes(&[("library.json", wrong_format.as_bytes())]);
+    assert!(import_archive(&root, &bytes).is_err());
+    assert!(
+        fs::read_dir(root.join("laps"))
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry.path().is_dir())
+    );
+}
+
+#[test]
+fn settings_round_trip_with_safe_defaults() {
+    let root = temp_root("settings");
+    let path = root.join("settings.json");
+    let defaults = Settings::default();
+    assert!(!defaults.analytics_enabled);
+    assert_eq!(defaults.ps5_ip, "");
+
+    let mut settings = Settings::default();
+    assert!(!settings.set_ps5_ip("not-an-ip"));
+    assert!(settings.set_ps5_ip(" 192.168.1.50 "));
+    assert_eq!(settings.ps5_ip, "192.168.1.50");
+    settings.chart_window_seconds = 50;
+    settings.replay_preset = lapcraft_formats::ReplayPreset::Compact;
+    settings.replay_keyframes = lapcraft_formats::ReplayKeyframes::Sparse;
+    settings.replay_audio = lapcraft_formats::ReplayAudio::Mono;
+    settings.replay_resolution = lapcraft_formats::ReplayResolution::Hd;
+    settings.replay_codec = lapcraft_formats::ReplayCodec::H264;
+    settings.save(&path).unwrap();
+    let loaded = Settings::load(&path);
+    assert_eq!(loaded.ps5_ip, "192.168.1.50");
+    assert_eq!(loaded.chart_window_seconds, 10);
+    assert_eq!(
+        loaded.replay_preset,
+        lapcraft_formats::ReplayPreset::Compact
+    );
+    assert_eq!(
+        loaded.replay_keyframes,
+        lapcraft_formats::ReplayKeyframes::Sparse
+    );
+    assert_eq!(loaded.replay_audio, lapcraft_formats::ReplayAudio::Mono);
+    assert_eq!(
+        loaded.replay_resolution,
+        lapcraft_formats::ReplayResolution::Hd
+    );
+    assert_eq!(loaded.replay_codec, lapcraft_formats::ReplayCodec::H264);
+    fs::write(&path, b"corrupt").unwrap();
+    assert_eq!(Settings::load(&path), Settings::default());
+}
+
+#[test]
+fn android_library_archive_fixture_imports_with_metadata_and_clip() {
+    let root = temp_root("android-archive-fixture");
+    let bytes =
+        lapcraft_conformance::fixture_bytes("archive/library-format2").expect("archive fixture");
+    let report = import_archive(&root, &bytes).unwrap();
+    assert_eq!(report.laps, 1);
+    assert_eq!(report.skipped, 0);
+    assert_eq!(report.failed, 0);
+    assert!(!root.join("laps/.import").exists());
+
+    let store = LapStore::new(&root);
+    let loaded = store.load("lap-archive-1").expect("imported lap");
+    assert_eq!(loaded.lap_time_ms, 90_000);
+    assert_eq!(loaded.track_label, "Suzuka Circuit");
+    assert_eq!(loaded.tyre, Some(TyreCompound::RacingSoft));
+    assert_eq!(loaded.tcs, Some(2));
+    assert_eq!(loaded.brake_balance, Some(-1));
+
+    let samples = store
+        .read_samples("lap-archive-1")
+        .expect("imported telemetry");
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].speed_mps, 42.5);
+    assert_eq!(samples[0].steering, Some(0.25));
+
+    let summary = store.summaries().into_iter().next().unwrap();
+    assert!(summary.has_replay);
+    assert_eq!(summary.video_bytes, 5);
+    assert_eq!(
+        fs::read(root.join("laps/lap-archive-1/replay.mp4")).unwrap(),
+        vec![1, 2, 3, 4, 5]
+    );
+
+    let second = import_archive(&root, &bytes).unwrap();
+    assert_eq!(second.laps, 0);
+    assert_eq!(second.skipped, 1);
+    assert_eq!(second.failed, 0);
+}
+
+#[test]
+fn copy_source_writes_pending_file_without_touching_replay() {
+    let root = temp_root("copy-source");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"old-clip").unwrap();
+    let incoming = root.join("incoming.mp4");
+    fs::write(&incoming, b"new-source").unwrap();
+
+    let destination = store.copy_source("lap-1", &incoming).unwrap();
+    assert_eq!(destination, dir.join("source.mp4"));
+    assert_eq!(fs::read(dir.join("source.mp4")).unwrap(), b"new-source");
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"old-clip");
+    assert!(!dir.join("source.mp4.tmp").exists());
+
+    let summary = store.summary("lap-1").unwrap();
+    assert!(summary.has_replay);
+    assert!(summary.replay_pending);
+    assert_eq!(summary.video_bytes, 8);
+    assert_eq!(summary.pending_bytes, 10);
+
+    fs::write(&incoming, b"replacement").unwrap();
+    store.copy_source("lap-1", &incoming).unwrap();
+    assert_eq!(fs::read(dir.join("source.mp4")).unwrap(), b"replacement");
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"old-clip");
+    assert!(!dir.join("source.mp4.tmp").exists());
+}
+
+#[test]
+fn copy_source_rejects_missing_empty_and_missing_lap() {
+    let root = temp_root("bad-source");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    assert!(matches!(
+        store.copy_source("lap-1", &root.join("missing.mp4")),
+        Err(lapcraft_storage::LapError::MissingSource)
+    ));
+    let empty = root.join("empty.mp4");
+    fs::write(&empty, b"").unwrap();
+    assert!(matches!(
+        store.copy_source("lap-1", &empty),
+        Err(lapcraft_storage::LapError::EmptyClip)
+    ));
+    assert!(!dir.join("source.mp4").exists());
+    assert!(matches!(
+        store.copy_source("missing-lap", &empty),
+        Err(lapcraft_storage::LapError::MissingRecord)
+    ));
+}
+
+#[test]
+fn discard_source_deletes_pending_file_and_temporaries() {
+    let root = temp_root("discard-source");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"clip").unwrap();
+    fs::write(dir.join("source.mp4"), b"pending").unwrap();
+    fs::write(dir.join("source.mp4.tmp"), b"temp").unwrap();
+    assert!(store.discard_source("lap-1").unwrap());
+    assert!(!dir.join("source.mp4").exists());
+    assert!(!dir.join("source.mp4.tmp").exists());
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"clip");
+    assert!(!store.discard_source("lap-1").unwrap());
+}
+
+#[test]
+fn attach_trimmed_clip_replaces_replay_and_clears_source() {
+    let root = temp_root("attach-trimmed");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"old-clip").unwrap();
+    fs::write(dir.join("replay.mp4.bak"), b"stale-backup").unwrap();
+    fs::write(dir.join("source.mp4"), b"source").unwrap();
+    fs::write(dir.join("source.mp4.tmp"), b"temp").unwrap();
+    let trimmed = root.join("trimmed.mp4");
+    fs::write(&trimmed, b"new-trimmed-clip").unwrap();
+
+    let updated = store
+        .attach_trimmed_clip("lap-1", &trimmed, 250)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.lead_in_ms, 250);
+    assert_eq!(store.load("lap-1").unwrap().lead_in_ms, 250);
+    assert_eq!(
+        fs::read(dir.join("replay.mp4")).unwrap(),
+        b"new-trimmed-clip"
+    );
+    assert!(!dir.join("replay.mp4.bak").exists());
+    assert!(!dir.join("replay.mp4.tmp").exists());
+    assert!(!dir.join("source.mp4").exists());
+    assert!(!dir.join("source.mp4.tmp").exists());
+    let summary = store.summary("lap-1").unwrap();
+    assert!(summary.has_replay);
+    assert!(!summary.replay_pending);
+    assert_eq!(summary.video_bytes, 16);
+}
+
+#[test]
+fn attach_trimmed_clip_keeps_old_replay_when_input_is_missing() {
+    let root = temp_root("attach-bad");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4"), b"old-clip").unwrap();
+    let error = store
+        .attach_trimmed_clip("lap-1", &root.join("missing.mp4"), 100)
+        .unwrap_err();
+    assert!(matches!(error, lapcraft_storage::LapError::MissingSource));
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"old-clip");
+    assert_eq!(store.load("lap-1").unwrap().lead_in_ms, 0);
+}
+
+#[test]
+fn attach_trimmed_clip_accepts_a_staged_output() {
+    let root = temp_root("attach-stage");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    let staged = dir.join("replay.mp4.tmp");
+    fs::write(&staged, b"staged-clip").unwrap();
+    store.attach_trimmed_clip("lap-1", &staged, 0).unwrap();
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"staged-clip");
+    assert!(!staged.exists());
+    assert!(matches!(
+        store.attach_trimmed_clip("missing-lap", &staged, 0),
+        Ok(None)
+    ));
+}
+
+#[test]
+fn recovery_restores_backup_and_cleans_scrub_artifacts() {
+    let root = temp_root("recover");
+    let store = LapStore::new(&root);
+    save_empty(&store, "lap-1");
+    let dir = root.join("laps/lap-1");
+    fs::write(dir.join("replay.mp4.bak"), b"previous-clip").unwrap();
+    fs::write(dir.join("replay.mp4.tmp"), b"partial").unwrap();
+    fs::write(dir.join("replay.mp4.compact.mp4"), b"compact").unwrap();
+    fs::create_dir_all(dir.join("replay.preview")).unwrap();
+    fs::write(dir.join("replay.preview/frame.bin"), b"x").unwrap();
+    store.recover_replay_artifacts("lap-1").unwrap();
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"previous-clip");
+    assert!(!dir.join("replay.mp4.bak").exists());
+    assert!(!dir.join("replay.mp4.tmp").exists());
+    assert!(!dir.join("replay.mp4.compact.mp4").exists());
+    assert!(!dir.join("replay.preview").exists());
+
+    fs::write(dir.join("replay.mp4"), b"current-clip").unwrap();
+    fs::write(dir.join("replay.mp4.bak"), b"stale").unwrap();
+    store.recover_replay_artifacts("lap-1").unwrap();
+    assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"current-clip");
+    assert!(!dir.join("replay.mp4.bak").exists());
+}
