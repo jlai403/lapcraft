@@ -110,15 +110,40 @@ plutil -lint "$contents/Info.plist" >/dev/null
 if [ -n "${FFMPEG_PREFIX:-}" ]; then
   frameworks="$contents/Frameworks"
   mkdir -p "$frameworks"
-  for lib in "$FFMPEG_PREFIX"/lib/libavcodec*.dylib \
-             "$FFMPEG_PREFIX"/lib/libavformat*.dylib \
-             "$FFMPEG_PREFIX"/lib/libavutil*.dylib \
-             "$FFMPEG_PREFIX"/lib/libswscale*.dylib \
-             "$FFMPEG_PREFIX"/lib/libswresample*.dylib; do
-    [ -f "$lib" ] || continue
-    cp -L "$lib" "$frameworks/"
+  copy_ffmpeg_family() {
+    family=$1
+    real=""
+    for lib in "$FFMPEG_PREFIX"/lib/"$family"*.dylib; do
+      [ -f "$lib" ] || continue
+      if [ ! -L "$lib" ]; then
+        real=$lib
+        break
+      fi
+    done
+    if [ -z "$real" ]; then
+      for lib in "$FFMPEG_PREFIX"/lib/"$family"*.dylib; do
+        if [ -f "$lib" ]; then
+          real=$lib
+          break
+        fi
+      done
+    fi
+    [ -n "$real" ] || return 0
+    real_base=$(basename "$real")
+    cp -L "$real" "$frameworks/$real_base"
+    for lib in "$FFMPEG_PREFIX"/lib/"$family"*.dylib; do
+      [ -f "$lib" ] || continue
+      base=$(basename "$lib")
+      [ "$base" = "$real_base" ] && continue
+      ln -sf "$real_base" "$frameworks/$base"
+    done
+  }
+  for family in libavcodec libavformat libavutil libswscale libswresample; do
+    copy_ffmpeg_family "$family"
   done
   for dylib in "$frameworks"/*.dylib; do
+    [ -e "$dylib" ] || continue
+    [ -L "$dylib" ] && continue
     install_name_tool -id "@rpath/$(basename "$dylib")" "$dylib"
     otool -L "$dylib" | tail -n +2 | awk '{print $1}' | while read -r dep; do
       case "$dep" in
@@ -130,6 +155,8 @@ if [ -n "${FFMPEG_PREFIX:-}" ]; then
     done
   done
   for dylib in "$frameworks"/*.dylib; do
+    [ -e "$dylib" ] || continue
+    [ -L "$dylib" ] && continue
     codesign --force --sign - "$dylib"
   done
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$macos_dir/lapcraft" 2>/dev/null || true
@@ -183,4 +210,16 @@ dmg="$output_dir/LapCraft-Preview-unsigned.dmg"
 rm -f "$dmg"
 hdiutil create -quiet -volname "LapCraft Preview" -srcfolder "$stage" -ov -format UDZO "$dmg"
 hdiutil verify -quiet "$dmg"
+printf 'APP_SIZE %s\n' "$(du -sh "$app" | awk '{print $1}')"
+printf 'BINARY_SIZE %s\n' "$(du -h "$macos_dir/lapcraft" | awk '{print $1}')"
+if [ -d "$contents/Frameworks" ]; then
+  printf 'FRAMEWORKS_SIZE %s\n' "$(du -sh "$contents/Frameworks" | awk '{print $1}')"
+  for library in "$contents/Frameworks"/*.dylib; do
+    [ -L "$library" ] && continue
+    [ -e "$library" ] || continue
+    printf 'LIBRARY %s %s\n' "$(basename "$library")" "$(du -h "$library" | awk '{print $1}')"
+  done
+fi
+printf 'RESOURCES_SIZE %s\n' "$(du -sh "$resources" | awk '{print $1}')"
+printf 'DMG_SIZE %s\n' "$(du -h "$dmg" | awk '{print $1}')"
 echo "$dmg"
