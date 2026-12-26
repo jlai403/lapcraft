@@ -1140,3 +1140,117 @@ fn retry_checks_stored_account_id_and_writes_missing_server_id() {
         .unwrap();
     assert_eq!(last_draft, format!("draft:{new_server}"));
 }
+
+#[test]
+fn canceled_lap_replay_upload_retry_resumes_next_part() {
+    let paths = temp_paths("cancel-lap-upload-retry");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let part_gate = gate();
+    api.set_part_gate(Some((2, (part_gate.0.clone(), part_gate.1.clone()))));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    let job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    wait_until("lap upload blocks on part 2", || {
+        api.part_calls().len() == 2
+    });
+    let running = runtime.job(&job.id).unwrap();
+    assert_eq!(running.stage, Some(PublishStage::UploadingReplay));
+    assert_eq!(running.progress, Some(33));
+    runtime.request_cancel(&job.id);
+    release_gate(&part_gate);
+    wait_until("canceled lap upload stops", || !runtime.is_busy());
+    let canceled = runtime.job(&job.id).unwrap();
+    assert_eq!(canceled.status, PublishStatus::Canceled);
+    assert_eq!(
+        canceled.upload_state.as_ref().map(|state| state.offset),
+        Some(8)
+    );
+    assert_eq!(
+        store
+            .load("lap-1")
+            .unwrap()
+            .published
+            .unwrap()
+            .account_id
+            .as_deref(),
+        Some("acct-a")
+    );
+    api.set_part_gate(None);
+    let retried = runtime.retry("lap-1", Some(PublishKind::Lap)).unwrap();
+    assert_eq!(retried.id, job.id);
+    wait_until("retried lap upload succeeds", || {
+        runtime
+            .job(&job.id)
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    let finished = runtime.job(&job.id).unwrap();
+    assert!(finished.replay_uploaded);
+    assert!(!finished.upload_failed);
+    assert_eq!(api.part_calls(), vec![(1, 0, 4), (2, 4, 4), (3, 8, 4)]);
+    assert_eq!(api.complete_calls(), vec![12]);
+}
+
+#[test]
+fn canceled_lap_replay_upload_state_seeds_new_replay_job() {
+    let paths = temp_paths("cancel-lap-upload-replay");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    fs::write(
+        paths.data_dir.join("laps/lap-1/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let part_gate = gate();
+    api.set_part_gate(Some((2, (part_gate.0.clone(), part_gate.1.clone()))));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    let lap_job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    wait_until("lap upload blocks on part 2", || {
+        api.part_calls().len() == 2
+    });
+    runtime.request_cancel(&lap_job.id);
+    release_gate(&part_gate);
+    wait_until("canceled lap upload stops", || !runtime.is_busy());
+    let canceled = runtime.job(&lap_job.id).unwrap();
+    assert_eq!(canceled.status, PublishStatus::Canceled);
+    assert_eq!(
+        canceled.upload_state.as_ref().map(|state| state.offset),
+        Some(8)
+    );
+    assert_eq!(
+        store
+            .load("lap-1")
+            .unwrap()
+            .published
+            .unwrap()
+            .account_id
+            .as_deref(),
+        Some("acct-a")
+    );
+    api.set_part_gate(None);
+    let replay_job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Replay);
+    assert_eq!(replay_job.kind, PublishKind::Replay);
+    assert_ne!(replay_job.id, lap_job.id);
+    assert_eq!(
+        replay_job.upload_state.as_ref().map(|state| state.offset),
+        Some(8)
+    );
+    wait_until("replay upload resumes", || {
+        runtime
+            .job(&replay_job.id)
+            .is_some_and(|job| job.status == PublishStatus::Succeeded)
+    });
+    let finished = runtime.job(&replay_job.id).unwrap();
+    assert!(finished.replay_uploaded);
+    assert!(!finished.upload_failed);
+    assert_eq!(api.part_calls(), vec![(1, 0, 4), (2, 4, 4), (3, 8, 4)]);
+    assert_eq!(api.complete_calls(), vec![12]);
+}

@@ -288,7 +288,7 @@ impl PublishRuntime {
                     .filter(|job| {
                         job.lap_id == lap_id
                             && !job.active()
-                            && job.upload_failed
+                            && (job.upload_failed || job.status == PublishStatus::Canceled)
                             && job.upload_state.is_some()
                     })
                     .max_by_key(|job| job.created_at)

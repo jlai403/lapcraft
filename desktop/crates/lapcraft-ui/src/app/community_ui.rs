@@ -3319,6 +3319,8 @@ impl AppState {
                             job.stage == Some(PublishStage::UploadingReplay)
                                 || job.replay_uploaded
                                 || job.upload_failed
+                                || (job.status == PublishStatus::Canceled
+                                    && job.upload_state.is_some())
                         }
                     }
             })
@@ -4369,7 +4371,12 @@ impl AppState {
         let jobs = self.publish_runtime.jobs();
         let mut changed = jobs != self.last_publish_jobs;
         for job in &jobs {
-            let outcome_key = (job.status, job.replay_uploaded, job.upload_failed);
+            let outcome_key = (
+                job.status,
+                job.replay_uploaded,
+                job.upload_failed,
+                job.created_at,
+            );
             let previous = self.publish_statuses.insert(job.id.clone(), outcome_key);
             if previous == Some(outcome_key) {
                 continue;

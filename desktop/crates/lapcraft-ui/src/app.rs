@@ -1328,7 +1328,7 @@ pub(crate) struct AppState {
     community_session: Arc<CommunitySession>,
     publish_runtime: Arc<PublishRuntime>,
     last_publish_jobs: Vec<PublishJob>,
-    publish_statuses: HashMap<String, (PublishStatus, bool, bool)>,
+    publish_statuses: HashMap<String, (PublishStatus, bool, bool, i64)>,
     community: community_ui::CommunityUi,
     settings_sync: SettingsSync,
     analytics: AnalyticsGate,

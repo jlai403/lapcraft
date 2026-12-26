@@ -4493,3 +4493,90 @@ fn cancelled_job_poll_preserves_action_feedback_and_refreshes_library() {
         });
     });
 }
+
+#[test]
+fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
+    let paths = temp_paths("yours-canceled-lap-upload");
+    save_lap(
+        &paths,
+        "lap-cancel-up",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    fs::write(
+        paths.data_dir.join("laps/lap-cancel-up/replay.mp4"),
+        b"0123456789ab",
+    )
+    .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        cx.simulate_keystrokes("secondary-2");
+        drive(&entity, cx);
+        let lock = Arc::new(Mutex::new(false));
+        let condvar = Arc::new(std::sync::Condvar::new());
+        api.set_upload_gate_part(2);
+        api.set_upload_gate(Some((lock.clone(), condvar.clone())));
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-cancel-up", window, cx)
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while api.upload_part_calls().len() < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        entity.update(cx, |app, cx| {
+            let job = app
+                .latest_job_for_lap("lap-cancel-up", Some(PublishKind::Lap))
+                .unwrap();
+            app.cancel_publish_job(&job.id, cx);
+        });
+        *lock.lock().unwrap() = true;
+        condvar.notify_all();
+        drive(&entity, cx);
+        let (job_id, reserved) = entity.read_with(cx, |app, _| {
+            let job = app
+                .latest_job_for_lap("lap-cancel-up", Some(PublishKind::Lap))
+                .unwrap();
+            assert_eq!(job.status, PublishStatus::Canceled);
+            assert_eq!(job.upload_state.as_ref().map(|state| state.offset), Some(8));
+            let replay_job = app.yours_replay_job("lap-cancel-up").unwrap();
+            assert_eq!(replay_job.kind, PublishKind::Lap);
+            assert_eq!(replay_job.id, job.id);
+            let local = app
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == "lap-cancel-up")
+                .unwrap();
+            assert!(local.published_here);
+            assert!(app.community.without_clip.contains("lap-cancel-up"));
+            (job.id, job.server_id.unwrap())
+        });
+        entity.update(cx, |app, cx| {
+            app.retry_publish_job("lap-cancel-up", Some(PublishKind::Lap), cx);
+        });
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let job = app.publish_runtime.job(&job_id).unwrap();
+            assert_eq!(job.status, PublishStatus::Succeeded);
+            assert!(job.replay_uploaded);
+            assert!(!job.upload_failed);
+            assert_eq!(job.server_id.as_deref(), Some(reserved.as_str()));
+            assert!(!app.community.without_clip.contains("lap-cancel-up"));
+        });
+        assert_eq!(
+            api.upload_part_calls(),
+            vec![(1, 0, 4), (2, 4, 4), (3, 8, 4)]
+        );
+        assert_eq!(api.complete_calls(), vec![12]);
+    });
+}
