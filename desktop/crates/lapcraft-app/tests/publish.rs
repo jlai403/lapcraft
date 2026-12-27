@@ -784,29 +784,29 @@ fn auto_publish_policy_queues_new_laps_and_published_replays_only() {
         "acct-a",
         Some("owner_psn")
     ));
-    let mut published = record.clone();
-    published.published = Some(PublishedRef {
-        id: "lap-1".to_owned(),
-        published_at: None,
-        account_id: Some("acct-a".to_owned()),
-    });
+    let (_, published_record) = save_lap(&paths, "lap-published", "suzuka", Some("owner_psn"));
+    store
+        .mark_published(
+            "lap-published",
+            Some(PublishedRef {
+                id: "lap-1".to_owned(),
+                published_at: None,
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
     assert!(!auto_publish_lap_eligible(
         &store,
-        "lap-new",
-        &published,
+        "lap-published",
+        &published_record,
         "acct-a",
         Some("owner_psn")
     ));
-    published.published = Some(PublishedRef {
-        id: "lap-other".to_owned(),
-        published_at: None,
-        account_id: Some("acct-b".to_owned()),
-    });
     assert!(!auto_publish_lap_eligible(
         &store,
-        "lap-new",
-        &published,
-        "acct-a",
+        "lap-published",
+        &published_record,
+        "acct-b",
         Some("owner_psn")
     ));
     let replay_job = runtime.auto_publish_replay_saved(&settings, &store, "lap-new");
@@ -838,13 +838,9 @@ fn auto_publish_policy_queues_new_laps_and_published_replays_only() {
             .job(&replay_job.id)
             .is_some_and(|job| job.status == PublishStatus::Succeeded)
     });
-    let mut unpublished = weak.clone();
-    unpublished.published = None;
+    store.mark_published("lap-new", None).unwrap();
     assert!(!auto_publish_replay_eligible(
-        &store,
-        "lap-new",
-        &unpublished,
-        "acct-a"
+        &store, "lap-new", &weak, "acct-a"
     ));
 }
 
@@ -1628,6 +1624,101 @@ fn legacy_active_replay_job_backfills_server_id_and_resumes_upload() {
         !api.calls()
             .iter()
             .any(|call| call.starts_with("begin_clip:"))
+    );
+}
+
+#[test]
+fn account_switch_during_publish_does_not_record_local_ref() {
+    let paths = temp_paths("publish-account-switch");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let publish_gate = gate();
+    api.set_publish_gate(Some((publish_gate.0.clone(), publish_gate.1.clone())));
+    let runtime =
+        PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session.clone(), 0);
+    let job = runtime.enqueue("lap-1", PublishOrigin::Manual, PublishKind::Lap);
+    wait_until("publish call", || {
+        api.calls().iter().any(|call| call.starts_with("publish:"))
+    });
+    session.clear();
+    session.remember("token-b");
+    session.save_account_id("acct-b");
+    release_gate(&publish_gate);
+    wait_until("job finishes", || {
+        runtime.job(&job.id).is_some_and(|job| !job.active())
+    });
+    let finished = runtime.job(&job.id).unwrap();
+    assert_eq!(finished.status, PublishStatus::Failed);
+    assert_eq!(
+        finished.message.as_deref(),
+        Some("Account changed. Publish again.")
+    );
+    assert!(!finished.lap_published);
+    assert!(store.load("lap-1").unwrap().published.is_none());
+}
+
+#[test]
+fn auto_publish_replay_uses_active_account_capability() {
+    let paths = temp_paths("auto-replay-capability");
+    let (store, record) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    store
+        .mark_published(
+            "lap-1",
+            Some(PublishedRef {
+                id: "server-1".to_owned(),
+                published_at: None,
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    fs::write(paths.data_dir.join("laps/lap-1/replay.mp4"), b"01234567").unwrap();
+    assert!(auto_publish_replay_eligible(
+        &store, "lap-1", &record, "acct-a"
+    ));
+    assert!(!auto_publish_replay_eligible(
+        &store, "lap-1", &record, "acct-b"
+    ));
+    assert!(!auto_publish_replay_eligible(&store, "lap-1", &record, ""));
+
+    let (_, legacy_record) = save_lap(&paths, "lap-legacy", "suzuka", Some("owner_psn"));
+    store
+        .mark_published(
+            "lap-legacy",
+            Some(PublishedRef {
+                id: "server-legacy".to_owned(),
+                published_at: None,
+                account_id: None,
+            }),
+        )
+        .unwrap();
+    fs::write(
+        paths.data_dir.join("laps/lap-legacy/replay.mp4"),
+        b"01234567",
+    )
+    .unwrap();
+    assert!(!auto_publish_replay_eligible(
+        &store,
+        "lap-legacy",
+        &legacy_record,
+        "acct-a"
+    ));
+
+    let secrets = Arc::new(MemorySecretStore::new());
+    let other_session = session(&secrets, "token-b", Some("acct-b"));
+    let other_runtime = PublishRuntime::with_retry_delay_ms(
+        paths.clone(),
+        Arc::new(FakeApi::new("acct-b")),
+        other_session,
+        0,
+    );
+    let mut settings = Settings::default();
+    settings.auto_publish = true;
+    assert!(
+        other_runtime
+            .auto_publish_replay_saved(&settings, &store, "lap-1")
+            .is_none()
     );
 }
 

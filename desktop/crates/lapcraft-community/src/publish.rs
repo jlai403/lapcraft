@@ -1,7 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use lapcraft_formats::{LapOrigin, LapRecord, validate_record};
+use lapcraft_formats::{LapRecord, validate_record};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -74,18 +74,6 @@ pub fn publish_lap<A: CommunityApi + ?Sized>(
     key: &PublishKey,
     telemetry: &[u8],
 ) -> Result<PublishedLap, CommunityError> {
-    if record.origin == LapOrigin::Fetched {
-        return Err(CommunityError::Refused {
-            code: "forbidden".to_owned(),
-            reason: None,
-        });
-    }
-    if record.published.is_some() {
-        return Err(CommunityError::Refused {
-            code: "conflict".to_owned(),
-            reason: None,
-        });
-    }
     if telemetry.is_empty() {
         return Err(CommunityError::Failed(
             "This lap has no telemetry to publish.".to_owned(),

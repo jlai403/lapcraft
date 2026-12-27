@@ -5,8 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use lapcraft_community::{
     BoardLap, CommunityApi, CommunityError, download_clip_to_file, extract_lap_id,
 };
-use lapcraft_formats::{LapOrigin, LapRecord, PublishedRef};
-use lapcraft_storage::{LapError, LapStore};
+use lapcraft_formats::{LapOrigin, LapRecord};
+use lapcraft_storage::{
+    LapError, LapStore, PublishedAction, PublishedDenial, PublishedError, PublishedOwnLap,
+};
+
+use crate::secrets::CommunitySession;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FetchReport {
@@ -65,8 +69,8 @@ pub fn fetch_lap_to_library_cancelable(
         ));
     }
     let written = store
-        .write_fetched(&id, &fetched.record, &fetched.telemetry)
-        .map_err(lap_error)?;
+        .fetch_lap(&id, &fetched.record, &fetched.telemetry)
+        .map_err(published_error)?;
     if !written {
         return Ok(FetchReport {
             id,
@@ -103,26 +107,25 @@ pub fn fetch_clip(
     resume: bool,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<u64, CommunityError> {
+    let state = store
+        .published_state(lap_id, account_id)
+        .ok_or_else(|| CommunityError::Failed("This lap is not on the device.".to_owned()))?;
+    if let Some(denial) = state.denial(PublishedAction::FetchReplay) {
+        return Err(published_denial_error(denial));
+    }
     let record = store
         .load(lap_id)
         .ok_or_else(|| CommunityError::Failed("This lap is not on the device.".to_owned()))?;
     let fetched = record.origin == LapOrigin::Fetched;
-    let own_published = record.origin == LapOrigin::Captured
-        && record
-            .published
-            .as_ref()
-            .is_some_and(|published| published.is_active_for(account_id));
-    if !fetched && !own_published {
-        return Err(CommunityError::Refused {
-            code: "forbidden".to_owned(),
-            reason: None,
-        });
-    }
-    let server_id = record
-        .published
-        .as_ref()
-        .map(|published| published.id.clone())
-        .unwrap_or_else(|| lap_id.to_owned());
+    let server_id = if fetched {
+        store
+            .stored_published_id(lap_id)
+            .unwrap_or_else(|| lap_id.to_owned())
+    } else {
+        account_id
+            .and_then(|account_id| store.active_published_id(lap_id, account_id))
+            .ok_or_else(|| published_denial_error(PublishedDenial::NotPublished))?
+    };
     let target = if fetched {
         store.fetched_replay_target(lap_id).map_err(lap_error)?
     } else {
@@ -147,75 +150,32 @@ pub fn download_replay_staging_path(
     Ok(PathBuf::from(path))
 }
 
-pub struct ReconcilePublishedRefs<'a> {
-    store: &'a LapStore,
-}
-
-impl<'a> ReconcilePublishedRefs<'a> {
-    pub fn new(store: &'a LapStore) -> Self {
-        Self { store }
-    }
-
-    pub fn reconcile(&self, account_id: &str, own_laps: &[BoardLap]) -> usize {
-        reconcile_published_refs(self.store, account_id, own_laps)
-    }
-}
-
 pub fn reconcile_published_refs(
     store: &LapStore,
     account_id: &str,
     own_laps: &[BoardLap],
 ) -> usize {
-    let mut updated_count = 0;
-    for summary in store.summaries(Some(account_id)) {
-        if summary.origin == LapOrigin::Fetched {
-            continue;
-        }
-        let Some(reference) = summary.published.as_ref() else {
-            continue;
-        };
-        let Some(row) = own_laps.iter().find(|row| row.id == reference.id) else {
-            continue;
-        };
-        match reference.account_id.as_deref() {
-            Some(owner) if owner != account_id => continue,
-            Some(_) => {}
-            None => {}
-        }
-        let updated = PublishedRef {
-            id: reference.id.clone(),
+    let rows = own_laps
+        .iter()
+        .map(|row| PublishedOwnLap {
+            id: row.id.clone(),
             published_at: row.published_at.clone(),
-            account_id: Some(account_id.to_owned()),
-        };
-        if updated != *reference && store.mark_published(&summary.lap_id, Some(updated)).is_ok() {
-            updated_count += 1;
-        }
-    }
-    updated_count
-}
-
-pub struct RestoreOwnLap<'a> {
-    store: &'a LapStore,
-    api: &'a dyn CommunityApi,
-}
-
-impl<'a> RestoreOwnLap<'a> {
-    pub fn new(store: &'a LapStore, api: &'a dyn CommunityApi) -> Self {
-        Self { store, api }
-    }
-
-    pub fn restore(&self, server_id: &str, account_id: &str) -> Result<String, CommunityError> {
-        restore_own_lap(self.api, self.store, server_id, account_id)
-    }
+        })
+        .collect::<Vec<_>>();
+    store.reconcile_own_laps(account_id, &rows)
 }
 
 pub fn restore_own_lap(
     api: &dyn CommunityApi,
     store: &LapStore,
+    session: &CommunitySession,
     server_id: &str,
     account_id: &str,
 ) -> Result<String, CommunityError> {
-    if let Some(local_id) = find_own_local(store, server_id, account_id) {
+    if let Some(denial) = session_account_denial(session, account_id) {
+        return Err(published_denial_error(denial));
+    }
+    if let Some(local_id) = store.find_own_local(server_id, account_id) {
         return Ok(local_id);
     }
     let fetched = api.fetch(server_id)?;
@@ -224,65 +184,47 @@ pub fn restore_own_lap(
             "The server returned a different lap.".to_owned(),
         ));
     }
-    let published_at = fetched
-        .record
-        .published
-        .as_ref()
-        .and_then(|published| published.published_at.clone());
-    let record = LapRecord {
-        schema_version: 4,
-        origin: LapOrigin::Captured,
-        published: Some(PublishedRef {
-            id: fetched.id.clone(),
-            published_at,
-            account_id: Some(account_id.to_owned()),
-        }),
-        ..fetched.record
-    };
+    if let Some(denial) = session_account_denial(session, account_id) {
+        return Err(published_denial_error(denial));
+    }
     let written = store
-        .write_restored(server_id, &record, &fetched.telemetry)
-        .map_err(lap_error)?;
+        .restore_own_lap(server_id, &fetched.record, &fetched.telemetry, account_id)
+        .map_err(published_error)?;
     if written {
         return Ok(server_id.to_owned());
     }
-    find_own_local(store, server_id, account_id)
-        .ok_or_else(|| CommunityError::Failed("This lap is already on this device.".to_owned()))
-}
-
-fn find_own_local(store: &LapStore, server_id: &str, account_id: &str) -> Option<String> {
     store
-        .summaries(Some(account_id))
-        .into_iter()
-        .find(|summary| {
-            summary.origin == LapOrigin::Captured
-                && summary.published.as_ref().is_some_and(|published| {
-                    published.account_id.as_deref() == Some(account_id) && published.id == server_id
-                })
-        })
-        .map(|summary| summary.lap_id)
+        .find_own_local(server_id, account_id)
+        .ok_or_else(|| CommunityError::Failed("This lap is already on this device.".to_owned()))
 }
 
 pub fn unpublish_lap(
     api: &dyn CommunityApi,
     store: &LapStore,
+    session: &CommunitySession,
     lap_id: &str,
+    account_id: &str,
 ) -> Result<UnpublishReport, CommunityError> {
-    let record = store
-        .load(lap_id)
-        .ok_or_else(|| CommunityError::Failed("This lap is no longer on the device.".to_owned()))?;
-    if record.origin == LapOrigin::Fetched {
-        return Err(CommunityError::Refused {
-            code: "forbidden".to_owned(),
-            reason: None,
-        });
+    if let Some(denial) = session_account_denial(session, account_id) {
+        return Err(published_denial_error(denial));
     }
-    let published = record.published.ok_or_else(|| CommunityError::Refused {
-        code: "conflict".to_owned(),
-        reason: None,
-    })?;
-    api.unpublish(&published.id)?;
-    store.mark_published(lap_id, None).map_err(lap_error)?;
-    Ok(UnpublishReport { id: published.id })
+    let state = store
+        .published_state(lap_id, Some(account_id))
+        .ok_or_else(|| published_denial_error(PublishedDenial::MissingLap))?;
+    if let Some(denial) = state.denial(PublishedAction::Unpublish) {
+        return Err(published_denial_error(denial));
+    }
+    let server_id = store
+        .active_published_id(lap_id, account_id)
+        .ok_or_else(|| published_denial_error(PublishedDenial::NotPublished))?;
+    api.unpublish(&server_id)?;
+    if let Some(denial) = session_account_denial(session, account_id) {
+        return Err(published_denial_error(denial));
+    }
+    store
+        .complete_unpublish(lap_id, account_id, &server_id)
+        .map_err(published_error)?;
+    Ok(UnpublishReport { id: server_id })
 }
 
 pub fn local_remove_lap(store: &LapStore, lap_id: &str) -> bool {
@@ -294,6 +236,50 @@ pub fn fetched_replay_staging_path(
     lap_id: &str,
 ) -> Result<PathBuf, CommunityError> {
     store.fetched_replay_staging_path(lap_id).map_err(lap_error)
+}
+
+pub(crate) fn session_account_denial(
+    session: &CommunitySession,
+    account_id: &str,
+) -> Option<PublishedDenial> {
+    if account_id.trim().is_empty() || session.token().is_none() {
+        return Some(PublishedDenial::SignedOut);
+    }
+    if session.account_id().as_deref() == Some(account_id) {
+        None
+    } else {
+        Some(PublishedDenial::PublishedByAnotherAccount)
+    }
+}
+
+fn published_error(error: PublishedError) -> CommunityError {
+    match error {
+        PublishedError::Denied(denial) => published_denial_error(denial),
+        PublishedError::Lap(error) => lap_error(error),
+    }
+}
+
+fn published_denial_error(denial: PublishedDenial) -> CommunityError {
+    match denial {
+        PublishedDenial::FetchedReadOnly
+        | PublishedDenial::PublishedByAnotherAccount
+        | PublishedDenial::SignedOut => CommunityError::Refused {
+            code: "forbidden".to_owned(),
+            reason: None,
+        },
+        PublishedDenial::NotPublished
+        | PublishedDenial::AlreadyPublished
+        | PublishedDenial::PublishedIdRetired => CommunityError::Refused {
+            code: "conflict".to_owned(),
+            reason: None,
+        },
+        PublishedDenial::MissingLap => {
+            CommunityError::Failed("This lap is no longer on the device.".to_owned())
+        }
+        PublishedDenial::InvalidPublishedId => {
+            CommunityError::Failed("The lap id is not valid.".to_owned())
+        }
+    }
 }
 
 fn lap_error(error: LapError) -> CommunityError {

@@ -10,7 +10,7 @@ use lapcraft_community::{
     extract_lap_id, parse_community_link, pull_settings, push_settings, sha256_hex, valid_lap_id,
     validate_settings,
 };
-use lapcraft_formats::{LapOrigin, LapRecord, PublishedRef};
+use lapcraft_formats::{LapOrigin, LapRecord};
 use support::{lap_body_json, sample_record};
 
 struct FlowState {
@@ -365,29 +365,9 @@ fn publish_lap_runs_draft_telemetry_and_publish_with_same_key() {
 }
 
 #[test]
-fn publish_rejects_fetched_and_already_published_laps_before_network() {
+fn publish_rejects_missing_telemetry_and_invalid_records_before_network() {
     let api = FlowApi::new(telemetry_metadata(b"telemetry"), b"telemetry".to_vec());
     let key = PublishKey::from_id("lap-12345678").unwrap();
-    let mut fetched = sample_record();
-    fetched.origin = LapOrigin::Fetched;
-    let error = api.publish_lap(&fetched, &key, b"telemetry").unwrap_err();
-    assert_eq!(
-        error,
-        CommunityError::Refused {
-            code: "forbidden".to_owned(),
-            reason: None,
-        }
-    );
-    assert_eq!(error.display_message(), "This account may not do that.");
-
-    let mut published = sample_record();
-    published.published = Some(PublishedRef {
-        id: "lap-old".to_owned(),
-        published_at: None,
-        account_id: None,
-    });
-    let error = api.publish_lap(&published, &key, b"telemetry").unwrap_err();
-    assert_eq!(error.code(), Some("conflict"));
 
     let error = api.publish_lap(&sample_record(), &key, b"").unwrap_err();
     assert_eq!(

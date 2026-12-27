@@ -951,9 +951,16 @@ impl AppState {
         let store = LapStore::new(self.paths.data_dir.clone());
         let generation = self.community.generation;
         let thread_server = server_id.clone();
+        let thread_session = self.community_session.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let result = restore_own_lap(api.as_ref(), &store, &thread_server, &account_id);
+            let result = restore_own_lap(
+                api.as_ref(),
+                &store,
+                thread_session.as_ref(),
+                &thread_server,
+                &account_id,
+            );
             let _ = sender.send((generation, thread_server, result));
         });
         self.community.restore_task = Some(receiver);
@@ -1635,6 +1642,11 @@ impl AppState {
             cx.notify();
             return;
         }
+        let Some(account_id) = self.current_account_id() else {
+            self.community.unpublish_error = Some("Checking your account. Try again.".to_owned());
+            cx.notify();
+            return;
+        };
         self.publish_runtime.cancel_for_lap(&lap_id);
         self.publish_runtime.forget_server_id(&lap_id);
         self.community.unpublish_running = true;
@@ -1647,12 +1659,21 @@ impl AppState {
         self.community.unpublish_cancel = Some(cancel_flag);
         let (sender, receiver) = std::sync::mpsc::channel();
         let thread_lap = lap_id.clone();
+        let thread_account = account_id.clone();
+        let thread_session = self.community_session.clone();
         std::thread::spawn(move || {
             let cancel_api = CancelableApi {
                 inner: api.as_ref(),
                 cancel: thread_cancel,
             };
-            let result = unpublish_lap(&cancel_api, &store, &thread_lap).map(|report| report.id);
+            let result = unpublish_lap(
+                &cancel_api,
+                &store,
+                thread_session.as_ref(),
+                &thread_lap,
+                &thread_account,
+            )
+            .map(|report| report.id);
             let _ = sender.send((generation, thread_lap, result));
         });
         self.community.unpublish_task = Some(receiver);

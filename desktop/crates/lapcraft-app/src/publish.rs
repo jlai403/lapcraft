@@ -12,12 +12,15 @@ use lapcraft_community::{
     ClipUploadState, CommunityApi, CommunityError, FetchedLap, LapMetadata, PublishKey,
     PublishedLap, UploadFailure, upload_clip_file_with_state,
 };
-use lapcraft_formats::{LapOrigin, LapRecord, PublishedRef};
-use lapcraft_storage::{AppPaths, DriverProfileStore, LapStore, Settings};
+use lapcraft_formats::LapRecord;
+use lapcraft_storage::{
+    AppPaths, DriverProfileStore, LapStore, PublishedAction, PublishedDenial, Settings,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::account::{AccountIdentity, resolve_account_id};
+use crate::community::session_account_denial;
 use crate::secrets::CommunitySession;
 
 const JOBS_FILE: &str = "publish-jobs.json";
@@ -187,10 +190,10 @@ impl PublishRuntime {
                     job.message = None;
                 }
                 if job.kind == PublishKind::Replay && job.server_id.is_none() {
-                    job.server_id = store
-                        .load(&job.lap_id)
-                        .and_then(|record| record.published)
-                        .map(|published| published.id);
+                    job.server_id = match job.account_id.as_deref() {
+                        Some(account_id) => store.active_published_id(&job.lap_id, account_id),
+                        None => store.stored_published_id(&job.lap_id),
+                    };
                 }
                 job
             })
@@ -327,10 +330,12 @@ impl PublishRuntime {
         let lap_id = lap_id.into();
         let account_id = self.inner.session.account_id();
         let published_server_id = (kind == PublishKind::Replay)
-            .then(|| LapStore::new(self.inner.data_dir.clone()).load(&lap_id))
-            .flatten()
-            .and_then(|record| record.published)
-            .map(|published| published.id);
+            .then(|| {
+                account_id.as_deref().and_then(|account| {
+                    LapStore::new(self.inner.data_dir.clone()).active_published_id(&lap_id, account)
+                })
+            })
+            .flatten();
         let created = {
             let mut state = self.inner.lock();
             if let Some(same) = state
@@ -583,10 +588,13 @@ pub fn auto_publish_lap_eligible(
     account_id: &str,
     owner_psn: Option<&str>,
 ) -> bool {
-    if account_id.trim().is_empty()
-        || record.origin != LapOrigin::Captured
-        || record.published.is_some()
-    {
+    if account_id.trim().is_empty() {
+        return false;
+    }
+    let Some(state) = store.published_state(lap_id, Some(account_id)) else {
+        return false;
+    };
+    if !state.can(PublishedAction::Publish) {
         return false;
     }
     if record.track_id.trim().is_empty() || record.lap_time_ms <= 0 {
@@ -607,14 +615,17 @@ pub fn auto_publish_lap_eligible(
 pub fn auto_publish_replay_eligible(
     store: &LapStore,
     lap_id: &str,
-    record: &LapRecord,
+    _record: &LapRecord,
     account_id: &str,
 ) -> bool {
-    record.origin == LapOrigin::Captured
-        && record
-            .published
-            .as_ref()
-            .is_some_and(|published| published.is_active_for(Some(account_id)))
+    if account_id.trim().is_empty() {
+        return false;
+    }
+    let Some(state) = store.published_state(lap_id, Some(account_id)) else {
+        return false;
+    };
+    state.can(PublishedAction::UploadReplay)
+        && store.active_published_id(lap_id, account_id).is_some()
         && replay_file_present(store, lap_id)
 }
 
@@ -760,11 +771,7 @@ fn execute_job(inner: &Arc<RuntimeInner>, mut job: PublishJob, cancel: Arc<Atomi
     }
     if job.kind == PublishKind::Replay && job.server_id.is_none() {
         let store = LapStore::new(inner.data_dir.clone());
-        if let Some(published_id) = store
-            .load(&job.lap_id)
-            .and_then(|record| record.published)
-            .map(|published| published.id)
-        {
+        if let Some(published_id) = store.active_published_id(&job.lap_id, &account_id) {
             job.server_id = Some(published_id);
             changed_identity = true;
         }
@@ -891,25 +898,28 @@ fn flow_publish(
     let Some(mut record) = store.load(&job.lap_id) else {
         return FlowResult::done(false, "This lap is no longer on the device.");
     };
-    if record.origin == LapOrigin::Fetched {
-        return FlowResult::done(false, "This lap is not yours to publish.");
-    }
-    if job.kind == PublishKind::Replay && record.published.is_none() {
-        return FlowResult::done(false, "Publish the lap before uploading its replay.");
-    }
-    if record.published.is_some()
-        && !record
-            .published
-            .as_ref()
-            .is_some_and(|published| published.is_active_for(Some(account_id)))
-    {
-        return FlowResult::done(false, "This lap is not published from this account.");
+    let Some(state) = store.published_state(&job.lap_id, Some(account_id)) else {
+        return FlowResult::done(false, "This lap is no longer on the device.");
+    };
+    match job.kind {
+        PublishKind::Replay => {
+            if let Some(denial) = state.denial(PublishedAction::UploadReplay) {
+                return FlowResult::done(false, flow_denial_message(denial));
+            }
+        }
+        PublishKind::Lap => {
+            if !state.is_published_here()
+                && let Some(denial) = state.denial(PublishedAction::Publish)
+            {
+                return FlowResult::done(false, flow_denial_message(denial));
+            }
+        }
     }
     let api = CancellableApi {
         inner: inner.api.as_ref(),
         cancel: cancel.clone(),
     };
-    if job.kind == PublishKind::Lap && record.published.is_none() {
+    if job.kind == PublishKind::Lap && !state.is_published_here() {
         update_progress(inner, &job.id, PublishStage::PublishingLap, None);
         if is_cancelled(inner, job, cancel) {
             return FlowResult::Cancelled;
@@ -959,28 +969,40 @@ fn flow_publish(
             Ok(published) => published,
             Err(error) => return publish_error_result(inner, job, cancel, error),
         };
-        let reference = PublishedRef {
-            id: published.id.clone(),
-            published_at: published.published_at,
-            account_id: Some(account_id.to_owned()),
-        };
-        if let Err(error) = store.mark_published(&job.lap_id, Some(reference)) {
+        if session_account_denial(&inner.session, account_id).is_some() {
+            return FlowResult::done(false, "Account changed. Publish again.");
+        }
+        if let Err(error) = store.record_published(
+            &job.lap_id,
+            account_id,
+            &published.id,
+            published.published_at.as_deref(),
+        ) {
             return FlowResult::done(
                 false,
                 format!("Published, but the local lap could not be updated: {error}"),
             );
         }
         mark_lap_published(inner, &job.id);
-        record.published = store.load(&job.lap_id).and_then(|record| record.published);
         if is_cancelled(inner, job, cancel) {
             return FlowResult::Cancelled;
         }
-        if record.published.is_none() {
-            return FlowResult::done(false, "Published, but the local lap could not be updated.");
-        }
-        return upload_replay_result(inner, job, &store, &record, account_id, &api, cancel);
+        return upload_replay_result(inner, job, &store, account_id, &api, cancel);
     }
-    upload_replay_result(inner, job, &store, &record, account_id, &api, cancel)
+    upload_replay_result(inner, job, &store, account_id, &api, cancel)
+}
+
+fn flow_denial_message(denial: PublishedDenial) -> &'static str {
+    match denial {
+        PublishedDenial::FetchedReadOnly => "This lap is not yours to publish.",
+        PublishedDenial::NotPublished => "Publish the lap before uploading its replay.",
+        PublishedDenial::PublishedByAnotherAccount
+        | PublishedDenial::AlreadyPublished
+        | PublishedDenial::SignedOut => "This lap is not published from this account.",
+        PublishedDenial::PublishedIdRetired => "The published lap id is retired.",
+        PublishedDenial::MissingLap => "This lap is no longer on the device.",
+        PublishedDenial::InvalidPublishedId => "The lap id is not valid.",
+    }
 }
 
 fn publish_error_result(
@@ -1005,17 +1027,22 @@ fn upload_replay_result(
     inner: &Arc<RuntimeInner>,
     job: &PublishJob,
     store: &LapStore,
-    record: &LapRecord,
     account_id: &str,
     api: &CancellableApi<'_>,
     cancel: &Arc<AtomicBool>,
 ) -> FlowResult {
-    let Some(published) = record.published.as_ref() else {
-        return FlowResult::done(false, "Publish the lap before uploading its replay.");
-    };
-    if !published.is_active_for(Some(account_id)) {
-        return FlowResult::done(false, "This lap is not published from this account.");
+    if session_account_denial(&inner.session, account_id).is_some() {
+        return FlowResult::done(false, "Account changed. Publish again.");
     }
+    let Some(state) = store.published_state(&job.lap_id, Some(account_id)) else {
+        return FlowResult::done(false, "This lap is no longer on the device.");
+    };
+    if let Some(denial) = state.denial(PublishedAction::UploadReplay) {
+        return FlowResult::done(false, flow_denial_message(denial));
+    }
+    let Some(published_id) = store.active_published_id(&job.lap_id, account_id) else {
+        return FlowResult::done(false, "This lap is not published from this account.");
+    };
     let replay_path = match store.lap_dir(&job.lap_id) {
         Ok(dir) => dir.join("replay.mp4"),
         Err(error) => {
@@ -1043,7 +1070,6 @@ fn upload_replay_result(
     if is_cancelled(inner, job, cancel) {
         return FlowResult::Cancelled;
     }
-    let published_id = published.id.clone();
     let scope_server_id = job.server_id.as_deref().unwrap_or(&published_id);
     let resume_state = current_upload_state(inner, &job.id, scope_server_id, account_id);
     let uploaded = upload_clip_file_with_state(

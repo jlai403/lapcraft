@@ -9,9 +9,8 @@ use lapcraft_app::secrets::{
     SESSION_NOT_REMEMBERED_NOTICE, SESSION_REMOVE_FAILED_NOTICE, SecretError, SecretStore,
 };
 use lapcraft_app::{
-    AccountIdentity, download_fetched_replay, fetch_clip, fetch_lap_to_library,
-    fetched_replay_staging_path, local_remove_lap, reconcile_published_refs, resolve_account_id,
-    restore_own_lap, unpublish_lap,
+    AccountIdentity, fetch_clip, fetch_lap_to_library, fetched_replay_staging_path,
+    local_remove_lap, reconcile_published_refs, resolve_account_id, restore_own_lap, unpublish_lap,
 };
 use lapcraft_community::{
     AccountProfile, BoardLap, BoardPage, BrowseQuery, ClipDownload, ClipPart, ClipSink, ClipTicket,
@@ -84,6 +83,19 @@ fn board_lap(id: &str, published_at: &str) -> BoardLap {
     }
 }
 
+fn signed_in_session(account_id: &str) -> Arc<CommunitySession> {
+    let session = CommunitySession::new(Arc::new(MemorySecretStore::new()));
+    session.remember("token");
+    session.save_account_id(account_id);
+    Arc::new(session)
+}
+
+fn cleared_session() -> Arc<CommunitySession> {
+    Arc::new(CommunitySession::new(Arc::new(MemorySecretStore::new())))
+}
+
+type Hook = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 struct FakeState {
     fetched: Option<FetchedLap>,
@@ -94,6 +106,8 @@ struct FakeState {
     fail_unpublish: bool,
     me_result: Option<Result<AccountProfile, CommunityError>>,
     me_calls: usize,
+    fetch_hook: Option<Hook>,
+    unpublish_hook: Option<Hook>,
 }
 
 struct FakeApi {
@@ -128,6 +142,14 @@ impl FakeApi {
 
     fn set_fail_unpublish(&self, fail: bool) {
         self.state.lock().unwrap().fail_unpublish = fail;
+    }
+
+    fn set_fetch_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        self.state.lock().unwrap().fetch_hook = Some(Box::new(hook));
+    }
+
+    fn set_unpublish_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        self.state.lock().unwrap().unpublish_hook = Some(Box::new(hook));
     }
 
     fn set_me_result(&self, result: Result<AccountProfile, CommunityError>) {
@@ -206,8 +228,15 @@ impl CommunityApi for FakeApi {
     }
 
     fn fetch(&self, server_id: &str) -> Result<FetchedLap, CommunityError> {
-        let mut state = self.state.lock().unwrap();
-        state.fetch_calls.push(server_id.to_owned());
+        let hook = {
+            let mut state = self.state.lock().unwrap();
+            state.fetch_calls.push(server_id.to_owned());
+            state.fetch_hook.take()
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+        let state = self.state.lock().unwrap();
         state.fetched.clone().ok_or(CommunityError::NotFound)
     }
 
@@ -258,9 +287,15 @@ impl CommunityApi for FakeApi {
     }
 
     fn unpublish(&self, server_id: &str) -> Result<(), CommunityError> {
-        let mut state = self.state.lock().unwrap();
-        state.unpublish_calls.push(server_id.to_owned());
-        if state.fail_unpublish {
+        let (hook, fail) = {
+            let mut state = self.state.lock().unwrap();
+            state.unpublish_calls.push(server_id.to_owned());
+            (state.unpublish_hook.take(), state.fail_unpublish)
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+        if fail {
             return Err(CommunityError::Unavailable("offline".to_owned()));
         }
         Ok(())
@@ -557,9 +592,16 @@ fn fetched_replay_download_stages_atomically_and_refuses_captured_laps() {
     );
 
     let mut progress = Vec::new();
-    let written = download_fetched_replay(&api, &store, id, false, &mut |done, total| {
-        progress.push((done, total));
-    })
+    let written = fetch_clip(
+        &api,
+        &store,
+        id,
+        Some("acct-a"),
+        false,
+        &mut |done, total| {
+            progress.push((done, total));
+        },
+    )
     .unwrap();
     assert_eq!(written, 4);
     assert_eq!(progress, vec![(4, 4)]);
@@ -571,7 +613,7 @@ fn fetched_replay_download_stages_atomically_and_refuses_captured_laps() {
     assert!(store.summary(id).unwrap().has_replay);
 
     api.set_fail_download(true);
-    let failed = download_fetched_replay(&api, &store, id, false, &mut |_, _| {}).unwrap_err();
+    let failed = fetch_clip(&api, &store, id, Some("acct-a"), false, &mut |_, _| {}).unwrap_err();
     assert_eq!(failed.code(), None);
     assert!(store.has_lap(id));
     assert_eq!(
@@ -583,9 +625,16 @@ fn fetched_replay_download_stages_atomically_and_refuses_captured_laps() {
     store
         .save(captured, &LapRecord::new("2026-12-11T19:00:00Z", 90_000))
         .unwrap();
-    let refused =
-        download_fetched_replay(&api, &store, captured, false, &mut |_, _| {}).unwrap_err();
-    assert_eq!(refused.code(), Some("forbidden"));
+    let refused = fetch_clip(
+        &api,
+        &store,
+        captured,
+        Some("acct-a"),
+        false,
+        &mut |_, _| {},
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), Some("conflict"));
     assert_eq!(api.download_calls(), vec![id, id]);
 }
 
@@ -602,7 +651,7 @@ fn fetched_failed_download_leaves_no_replay_and_lap_locked() {
     fetch_lap_to_library(&api, &store, id).unwrap();
     api.set_fail_download(true);
 
-    let error = download_fetched_replay(&api, &store, id, false, &mut |_, _| {}).unwrap_err();
+    let error = fetch_clip(&api, &store, id, Some("acct-a"), false, &mut |_, _| {}).unwrap_err();
     assert!(matches!(error, CommunityError::Unavailable(_)));
     assert!(store.has_lap(id));
     assert!(!root.join("laps/lap-fetched-1/replay.mp4").exists());
@@ -613,6 +662,7 @@ fn fetched_failed_download_leaves_no_replay_and_lap_locked() {
 fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
     let root = temp_root("unpublish");
     let store = LapStore::new(&root);
+    let session = signed_in_session("acct-a");
     let lap_id = "lap-own";
     let server_id = "lap-server-one";
     store
@@ -624,19 +674,19 @@ fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
             Some(PublishedRef {
                 id: server_id.to_owned(),
                 published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: None,
+                account_id: Some("acct-a".to_owned()),
             }),
         )
         .unwrap();
     let api = FakeApi::new(None);
 
     api.set_fail_unpublish(true);
-    assert!(unpublish_lap(&api, &store, lap_id).is_err());
+    assert!(unpublish_lap(&api, &store, &session, lap_id, "acct-a").is_err());
     assert_eq!(store.load(lap_id).unwrap().published.unwrap().id, server_id);
     assert!(!store.is_published_id_retired(server_id));
 
     api.set_fail_unpublish(false);
-    let report = unpublish_lap(&api, &store, lap_id).unwrap();
+    let report = unpublish_lap(&api, &store, &session, lap_id, "acct-a").unwrap();
     assert_eq!(report.id, server_id);
     assert_eq!(api.unpublish_calls(), vec![server_id, server_id]);
     assert!(store.load(lap_id).unwrap().published.is_none());
@@ -647,7 +697,7 @@ fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
             Some(PublishedRef {
                 id: server_id.to_owned(),
                 published_at: None,
-                account_id: None,
+                account_id: Some("acct-a".to_owned()),
             }),
         ),
         Err(LapError::PublishedIdRetired)
@@ -660,7 +710,7 @@ fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
         telemetry: telemetry(),
     }));
     fetch_lap_to_library(&fetched_api, &store, fetched_id).unwrap();
-    let refused = unpublish_lap(&api, &store, fetched_id).unwrap_err();
+    let refused = unpublish_lap(&api, &store, &session, fetched_id, "acct-a").unwrap_err();
     assert_eq!(refused.code(), Some("forbidden"));
     assert_eq!(api.unpublish_calls(), vec![server_id, server_id]);
 
@@ -904,13 +954,14 @@ fn reconcile_updates_active_refs_and_binds_legacy_refs_only_from_own_list() {
 fn restore_own_lap_writes_captured_lap_and_is_idempotent() {
     let root = temp_root("restore");
     let store = LapStore::new(&root);
+    let session = signed_in_session("acct-a");
     let api = FakeApi::new(Some(FetchedLap {
         id: "server-1".to_owned(),
         record: fetched_record("server-1"),
         telemetry: telemetry(),
     }));
 
-    let local = restore_own_lap(&api, &store, "server-1", "acct-a").unwrap();
+    let local = restore_own_lap(&api, &store, &session, "server-1", "acct-a").unwrap();
     assert_eq!(local, "server-1");
     assert_eq!(api.fetch_calls(), vec!["server-1"]);
     let record = store.load("server-1").unwrap();
@@ -931,7 +982,7 @@ fn restore_own_lap_writes_captured_lap_and_is_idempotent() {
     let mut edited = store.load("server-1").unwrap();
     edited.track_label = "Edited locally".to_owned();
     store.save("server-1", &edited).unwrap();
-    let again = restore_own_lap(&api, &store, "server-1", "acct-a").unwrap();
+    let again = restore_own_lap(&api, &store, &session, "server-1", "acct-a").unwrap();
     assert_eq!(again, "server-1");
     assert_eq!(api.fetch_calls(), vec!["server-1"]);
     assert_eq!(
@@ -944,6 +995,7 @@ fn restore_own_lap_writes_captured_lap_and_is_idempotent() {
 fn restore_own_lap_opens_existing_local_copy_without_fetching() {
     let root = temp_root("restore-local");
     let store = LapStore::new(&root);
+    let session = signed_in_session("acct-a");
     let mut record = LapRecord::new("2026-12-11T20:00:00Z", 90_000);
     record.published = Some(PublishedRef {
         id: "server-1".to_owned(),
@@ -957,7 +1009,7 @@ fn restore_own_lap_opens_existing_local_copy_without_fetching() {
         telemetry: telemetry(),
     }));
 
-    let local = restore_own_lap(&api, &store, "server-1", "acct-a").unwrap();
+    let local = restore_own_lap(&api, &store, &session, "server-1", "acct-a").unwrap();
     assert_eq!(local, "local-9");
     assert!(api.fetch_calls().is_empty());
     assert!(!store.has_lap("server-1"));
@@ -967,14 +1019,15 @@ fn restore_own_lap_opens_existing_local_copy_without_fetching() {
 fn restore_own_lap_refused_fetch_writes_nothing() {
     let root = temp_root("restore-refused");
     let store = LapStore::new(&root);
+    let session = signed_in_session("acct-a");
     let api = FakeApi::new(None);
-    let error = restore_own_lap(&api, &store, "server-1", "acct-a").unwrap_err();
+    let error = restore_own_lap(&api, &store, &session, "server-1", "acct-a").unwrap_err();
     assert_eq!(error, CommunityError::NotFound);
     assert!(store.summaries(None).is_empty());
 }
 
 #[test]
-fn fetch_clip_allows_fetched_or_active_published_ref_for_the_account() {
+fn fetch_clip_requires_published_capability() {
     let root = temp_root("fetch-clip");
     let store = LapStore::new(&root);
     let api = FakeApi::new(None);
@@ -1010,7 +1063,15 @@ fn fetch_clip_allows_fetched_or_active_published_ref_for_the_account() {
         .unwrap();
 
     assert_eq!(
-        fetch_clip(&api, &store, "fetched-1", None, false, &mut |_, _| {}).unwrap(),
+        fetch_clip(
+            &api,
+            &store,
+            "fetched-1",
+            Some("acct-a"),
+            false,
+            &mut |_, _| {}
+        )
+        .unwrap(),
         4
     );
     assert_eq!(
@@ -1025,15 +1086,137 @@ fn fetch_clip_allows_fetched_or_active_published_ref_for_the_account() {
     for (id, account) in [
         ("other-1", Some("acct-a")),
         ("legacy-1", Some("acct-a")),
-        ("unpublished-1", Some("acct-a")),
         ("own-1", Some("acct-b")),
         ("own-1", None),
+        ("fetched-1", None),
     ] {
         let error = fetch_clip(&api, &store, id, account, false, &mut |_, _| {})
             .err()
             .unwrap();
         assert_eq!(error.code(), Some("forbidden"));
     }
+    let unpublished = fetch_clip(
+        &api,
+        &store,
+        "unpublished-1",
+        Some("acct-a"),
+        false,
+        &mut |_, _| {},
+    )
+    .unwrap_err();
+    assert_eq!(unpublished.code(), Some("conflict"));
+}
+
+#[test]
+fn restore_and_unpublish_require_matching_account_and_active_session() {
+    let root = temp_root("session-check");
+    let store = LapStore::new(&root);
+    let lap_id = "lap-own";
+    let server_id = "server-own";
+    store
+        .save(lap_id, &LapRecord::new("2026-12-11T19:00:00Z", 90_000))
+        .unwrap();
+    store
+        .mark_published(
+            lap_id,
+            Some(PublishedRef {
+                id: server_id.to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = FakeApi::new(Some(FetchedLap {
+        id: "server-1".to_owned(),
+        record: fetched_record("server-1"),
+        telemetry: telemetry(),
+    }));
+    let cleared = cleared_session();
+    let other = signed_in_session("acct-b");
+
+    for session in [&cleared, &other] {
+        let error = unpublish_lap(&api, &store, session, lap_id, "acct-a").unwrap_err();
+        assert_eq!(error.code(), Some("forbidden"));
+        assert_eq!(store.load(lap_id).unwrap().published.unwrap().id, server_id);
+        let error = restore_own_lap(&api, &store, session, "server-1", "acct-a").unwrap_err();
+        assert_eq!(error.code(), Some("forbidden"));
+    }
+    assert!(api.unpublish_calls().is_empty());
+    assert!(api.fetch_calls().is_empty());
+    assert!(!store.has_lap("server-1"));
+
+    let owner = signed_in_session("acct-a");
+    let fetched_id = "lap-fetched-1";
+    store
+        .write_fetched(fetched_id, &fetched_record(fetched_id), &telemetry())
+        .unwrap();
+    let refused = unpublish_lap(&api, &store, &owner, fetched_id, "acct-a").unwrap_err();
+    assert_eq!(refused.code(), Some("forbidden"));
+    let other_lap = "lap-other";
+    store
+        .save(other_lap, &LapRecord::new("2026-12-11T19:00:00Z", 90_000))
+        .unwrap();
+    store
+        .mark_published(
+            other_lap,
+            Some(PublishedRef {
+                id: "server-other".to_owned(),
+                published_at: None,
+                account_id: Some("acct-b".to_owned()),
+            }),
+        )
+        .unwrap();
+    let refused = unpublish_lap(&api, &store, &owner, other_lap, "acct-a").unwrap_err();
+    assert_eq!(refused.code(), Some("forbidden"));
+    assert!(api.unpublish_calls().is_empty());
+}
+
+#[test]
+fn account_switch_during_unpublish_and_restore_leaves_local_state_untouched() {
+    let root = temp_root("switch-in-flight");
+    let store = LapStore::new(&root);
+    let lap_id = "lap-own";
+    let server_id = "server-own";
+    store
+        .save(lap_id, &LapRecord::new("2026-12-11T19:00:00Z", 90_000))
+        .unwrap();
+    store
+        .mark_published(
+            lap_id,
+            Some(PublishedRef {
+                id: server_id.to_owned(),
+                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+                account_id: Some("acct-a".to_owned()),
+            }),
+        )
+        .unwrap();
+    let api = FakeApi::new(Some(FetchedLap {
+        id: "server-1".to_owned(),
+        record: fetched_record("server-1"),
+        telemetry: telemetry(),
+    }));
+    let session = signed_in_session("acct-a");
+    let switch_session = session.clone();
+    api.set_unpublish_hook(move || {
+        switch_session.clear();
+        switch_session.remember("token-b");
+        switch_session.save_account_id("acct-b");
+    });
+    let error = unpublish_lap(&api, &store, &session, lap_id, "acct-a").unwrap_err();
+    assert_eq!(error.code(), Some("forbidden"));
+    assert_eq!(api.unpublish_calls(), vec![server_id]);
+    assert_eq!(store.load(lap_id).unwrap().published.unwrap().id, server_id);
+    assert!(!store.is_published_id_retired(server_id));
+
+    let restore_session = signed_in_session("acct-a");
+    let switch_restore = restore_session.clone();
+    api.set_fetch_hook(move || {
+        switch_restore.clear();
+    });
+    let error = restore_own_lap(&api, &store, &restore_session, "server-1", "acct-a").unwrap_err();
+    assert_eq!(error.code(), Some("forbidden"));
+    assert_eq!(api.fetch_calls(), vec!["server-1"]);
+    assert!(!store.has_lap("server-1"));
 }
 
 trait SingleOne<T> {
