@@ -12,6 +12,8 @@ use lapcraft_formats::{
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::published::PublishedState;
+
 #[derive(Debug, Error)]
 pub enum LapError {
     #[error("invalid lap id")]
@@ -59,6 +61,8 @@ pub struct LapSummary {
     pub published: Option<PublishedRef>,
     pub published_here: bool,
     pub published_elsewhere: bool,
+    #[serde(skip)]
+    pub published_state: PublishedState,
 }
 
 impl LapSummary {
@@ -216,7 +220,7 @@ impl LapStore {
         Ok(true)
     }
 
-    fn write_lap_files(
+    pub(crate) fn write_lap_files(
         &self,
         dir: &Path,
         record: &LapRecord,
@@ -658,6 +662,7 @@ impl LapStore {
             && record.published.is_some()
             && account_id.is_some()
             && !published_here;
+        let published_state = PublishedState::from_record(&record, account_id);
         Some(LapSummary {
             lap_id: id.to_owned(),
             lap_time_ms: record.lap_time_ms,
@@ -682,6 +687,7 @@ impl LapStore {
             published: record.published,
             published_here,
             published_elsewhere,
+            published_state,
         })
     }
 
@@ -749,7 +755,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 {
         return false;
