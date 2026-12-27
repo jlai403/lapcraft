@@ -4819,6 +4819,7 @@ impl AppState {
                 || self.secret_task.is_some()
                 || !self.secret_queue.is_empty()
                 || self.community_tasks_pending()
+                || self.publish_runtime.is_busy()
                 || self.update_check_task.is_some()
                 || self.update_download.is_some()
                 || self.update_install_task.is_some();

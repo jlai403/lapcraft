@@ -108,15 +108,19 @@ impl LapStore {
             .is_ok_and(|dir| dir.join("lap.json").is_file())
     }
 
-    pub fn list_ids(&self) -> Vec<String> {
-        let mut entries: Vec<String> = fs::read_dir(self.laps_dir())
+    pub(crate) fn unsorted_lap_ids(&self) -> Vec<String> {
+        fs::read_dir(self.laps_dir())
             .into_iter()
             .flatten()
             .flatten()
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter(|name| !name.starts_with('.') && valid_id(name))
-            .collect();
+            .collect()
+    }
+
+    pub fn list_ids(&self) -> Vec<String> {
+        let mut entries = self.unsorted_lap_ids();
         entries.sort_by(|left, right| {
             let left_time = self
                 .load(left)

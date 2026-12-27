@@ -1591,6 +1591,67 @@ fn legacy_active_replay_job_backfills_server_id_and_resumes_upload() {
 }
 
 #[test]
+fn resumed_lap_job_with_retired_reserved_id_fails_without_network() {
+    let paths = temp_paths("retired-reserved-id");
+    let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
+    fs::write(paths.data_dir.join("laps/lap-1/lap.gt7lap"), b"telemetry").unwrap();
+    save_lap(&paths, "retire-holder", "suzuka", Some("owner_psn"));
+    store
+        .record_published("retire-holder", "acct-a", "server-retired", None)
+        .unwrap();
+    store
+        .complete_unpublish("retire-holder", "acct-a", "server-retired")
+        .unwrap();
+    let seeded = vec![PublishJob {
+        id: "job-retired".to_owned(),
+        lap_id: "lap-1".to_owned(),
+        origin: PublishOrigin::Manual,
+        kind: PublishKind::Lap,
+        status: PublishStatus::Running,
+        stage: Some(PublishStage::PublishingLap),
+        progress: None,
+        message: None,
+        server_id: Some("server-retired".to_owned()),
+        account_id: Some("acct-a".to_owned()),
+        created_at: 1,
+        upload_state: None,
+        replay_uploaded: false,
+        upload_failed: false,
+        lap_published: false,
+        attempt: 0,
+    }];
+    fs::write(
+        paths.data_dir.join("publish-jobs.json"),
+        serde_json::to_string(&seeded).unwrap(),
+    )
+    .unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let session = session(&secrets, "token", Some("acct-a"));
+    let api = Arc::new(FakeApi::new("acct-a"));
+    let runtime = PublishRuntime::with_retry_delay_ms(paths.clone(), api.clone(), session, 0);
+    wait_until("retired job finishes", || {
+        runtime
+            .job("job-retired")
+            .is_some_and(|job| job.status == PublishStatus::Failed)
+    });
+    let finished = runtime.job("job-retired").unwrap();
+    assert_eq!(
+        finished.message.as_deref(),
+        Some("The published lap id is retired.")
+    );
+    assert!(
+        !api.calls().iter().any(|call| {
+            call.starts_with("draft:")
+                || call.starts_with("telemetry:")
+                || call.starts_with("publish:")
+        }),
+        "unexpected calls: {:?}",
+        api.calls()
+    );
+    assert!(store.load("lap-1").unwrap().published.is_none());
+}
+
+#[test]
 fn account_switch_during_publish_does_not_record_local_ref() {
     let paths = temp_paths("publish-account-switch");
     let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));

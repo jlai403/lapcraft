@@ -1005,6 +1005,36 @@ fn restore_own_lap_opens_existing_local_copy_without_fetching() {
 }
 
 #[test]
+fn restore_own_lap_rechecks_local_copy_created_during_fetch() {
+    let root = temp_root("restore-race");
+    let store = LapStore::new(&root);
+    let session = signed_in_session("acct-a");
+    let mut record = LapRecord::new("2026-12-11T20:00:00Z", 90_000);
+    record.published = Some(PublishedRef {
+        id: "server-1".to_owned(),
+        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        account_id: Some("acct-a".to_owned()),
+    });
+    let hook_root = root.clone();
+    let api = FakeApi::new(Some(FetchedLap {
+        id: "server-1".to_owned(),
+        record: fetched_record("server-1"),
+        telemetry: telemetry(),
+    }));
+    api.set_fetch_hook(move || {
+        LapStore::new(&hook_root)
+            .save("local-race", &record)
+            .unwrap();
+    });
+
+    let local = restore_own_lap(&api, &store, &session, "server-1", "acct-a").unwrap();
+    assert_eq!(local, "local-race");
+    assert_eq!(api.fetch_calls(), vec!["server-1"]);
+    assert!(store.has_lap("local-race"));
+    assert!(!store.has_lap("server-1"));
+}
+
+#[test]
 fn restore_own_lap_refused_fetch_writes_nothing() {
     let root = temp_root("restore-refused");
     let store = LapStore::new(&root);

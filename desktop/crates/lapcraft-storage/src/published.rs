@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
@@ -258,7 +258,7 @@ impl LapStore {
         if account_id.trim().is_empty() || !valid_id(server_id) {
             return None;
         }
-        self.list_ids().into_iter().find(|lap_id| {
+        self.unsorted_lap_ids().into_iter().find(|lap_id| {
             self.load(lap_id).is_some_and(|record| {
                 record.origin == LapOrigin::Captured
                     && record.published.as_ref().is_some_and(|published| {
@@ -267,6 +267,29 @@ impl LapStore {
                     })
             })
         })
+    }
+
+    pub fn own_local_by_server_id(&self, account_id: &str) -> BTreeMap<String, String> {
+        if account_id.trim().is_empty() {
+            return BTreeMap::new();
+        }
+        let mut found = BTreeMap::new();
+        for lap_id in self.unsorted_lap_ids() {
+            let Some(record) = self.load(&lap_id) else {
+                continue;
+            };
+            if record.origin != LapOrigin::Captured {
+                continue;
+            }
+            let Some(published) = record.published.as_ref() else {
+                continue;
+            };
+            if published.account_id.as_deref() != Some(account_id) || !valid_id(&published.id) {
+                continue;
+            }
+            found.entry(published.id.clone()).or_insert(lap_id);
+        }
+        found
     }
 
     pub fn fetch_lap(
@@ -374,7 +397,7 @@ impl LapStore {
                 if existing.id != server_id {
                     return Err(PublishedError::Denied(PublishedDenial::AlreadyPublished));
                 }
-                if *existing != target {
+                if *existing != target || record.schema_version != 4 {
                     record.published = Some(target);
                     self.save(lap_id, &record)?;
                 }

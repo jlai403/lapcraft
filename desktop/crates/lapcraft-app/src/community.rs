@@ -177,6 +177,9 @@ pub fn restore_own_lap(
     if let Some(denial) = session_account_denial(session, account_id) {
         return Err(published_denial_error(denial));
     }
+    if let Some(local_id) = store.find_own_local(server_id, account_id) {
+        return Ok(local_id);
+    }
     let written = store
         .restore_own_lap(server_id, &fetched.record, &fetched.telemetry, account_id)
         .map_err(published_error)?;

@@ -465,6 +465,53 @@ fn restore_own_lap_writes_captured_lap_and_is_idempotent() {
 }
 
 #[test]
+fn own_local_by_server_id_maps_only_own_captured_laps() {
+    let root = temp_root("own-local-map");
+    let store = LapStore::new(&root);
+    save_with_ref(
+        &store,
+        "own-a",
+        "server-a",
+        Some("acct-a"),
+        None,
+        LapOrigin::Captured,
+    );
+    save_with_ref(
+        &store,
+        "own-b",
+        "server-b",
+        Some("acct-b"),
+        None,
+        LapOrigin::Captured,
+    );
+    save_with_ref(
+        &store,
+        "legacy",
+        "server-legacy",
+        None,
+        None,
+        LapOrigin::Captured,
+    );
+    save_with_ref(
+        &store,
+        "fetched",
+        "server-fetched",
+        Some("acct-a"),
+        None,
+        LapOrigin::Fetched,
+    );
+    save_lap(&store, "unpublished");
+
+    let map = store.own_local_by_server_id("acct-a");
+    assert_eq!(map.len(), 1);
+    assert_eq!(map.get("server-a").map(String::as_str), Some("own-a"));
+    assert!(!map.contains_key("server-b"));
+    assert!(!map.contains_key("server-legacy"));
+    assert!(!map.contains_key("server-fetched"));
+    assert!(store.own_local_by_server_id("").is_empty());
+}
+
+#[test]
 fn record_published_sets_account_and_rejects_stale_results() {
     let root = temp_root("record-published");
     let store = LapStore::new(&root);
@@ -548,6 +595,38 @@ fn record_published_sets_account_and_rejects_stale_results() {
         store.record_published("fetched", "acct-a", "server-5", None),
         PublishedDenial::FetchedReadOnly,
     );
+}
+
+#[test]
+fn record_published_same_ref_upgrades_v3_record_to_v4() {
+    let root = temp_root("record-published-v3");
+    let dir = root.join("laps/lap-v3");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("lap.json"),
+        r#"{
+            "schemaVersion": 3,
+            "capturedAt": "2026-11-22T10:00:00Z",
+            "lapTimeMs": 90000,
+            "published": {
+                "id": "server-1",
+                "publishedAt": "2026-11-22T11:00:00Z",
+                "accountId": "acct-a"
+            }
+        }"#,
+    )
+    .unwrap();
+    let store = LapStore::new(&root);
+    assert_eq!(store.load("lap-v3").unwrap().schema_version, 3);
+
+    let recorded = store
+        .record_published("lap-v3", "acct-a", "server-1", Some("2026-11-22T11:00:00Z"))
+        .unwrap();
+    assert_eq!(recorded.schema_version, 4);
+    assert_eq!(store.load("lap-v3").unwrap().schema_version, 4);
+    let raw: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("lap.json")).unwrap()).unwrap();
+    assert_eq!(raw["schemaVersion"], 4);
 }
 
 #[test]

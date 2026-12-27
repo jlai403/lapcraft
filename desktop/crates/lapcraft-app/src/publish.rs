@@ -962,6 +962,12 @@ fn flow_publish(
             Ok(key) => key,
             Err(error) => return FlowResult::done(false, error.display_message()),
         };
+        if store.is_published_id_retired(key.as_str()) {
+            return FlowResult::done(
+                false,
+                flow_denial_message(PublishedDenial::PublishedIdRetired),
+            );
+        }
         if is_cancelled(inner, job, cancel) {
             return FlowResult::Cancelled;
         }

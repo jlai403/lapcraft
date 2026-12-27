@@ -1102,12 +1102,14 @@ impl AppState {
         groups
     }
 
+    fn local_summary(&self, lap_id: &str) -> Option<&LapSummary> {
+        self.library.iter().find(|summary| summary.lap_id == lap_id)
+    }
+
     pub(crate) fn yours_local_for(&self, server_id: &str) -> Option<&LapSummary> {
         let account_id = self.current_account_id()?;
         let local_id = self.store.find_own_local(server_id, &account_id)?;
-        self.library
-            .iter()
-            .find(|summary| summary.lap_id == local_id)
+        self.local_summary(&local_id)
     }
 
     pub(crate) fn primary_community_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3485,6 +3487,10 @@ impl AppState {
             return empty;
         }
         let rows = &self.community.yours_rows;
+        let own_local = self
+            .current_account_id()
+            .map(|account_id| self.store.own_local_by_server_id(&account_id))
+            .unwrap_or_default();
         let mut list = div()
             .id("community-yours-scroll")
             .flex()
@@ -3498,7 +3504,10 @@ impl AppState {
         }
         list = list.children(rows.iter().enumerate().map(|(index, row)| {
             let is_selected = index == selected;
-            let local = self.yours_local_for(&row.id).cloned();
+            let local = own_local
+                .get(&row.id)
+                .and_then(|local_id| self.local_summary(local_id))
+                .cloned();
             let restoring = self.community.restore_running.as_deref() == Some(row.id.as_str());
             let upload = local
                 .as_ref()

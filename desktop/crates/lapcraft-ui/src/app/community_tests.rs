@@ -2514,7 +2514,6 @@ fn in_flight_unpublish_after_sign_out_keeps_local_ref() {
         });
         *lock.lock().unwrap() = true;
         condvar.notify_all();
-        std::thread::sleep(Duration::from_millis(50));
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             let record = app.store.load("lap-own").unwrap();
