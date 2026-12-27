@@ -1210,7 +1210,7 @@ fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> 
         track_pedal.push(if sample.brake > 24 {
             theme::RED
         } else if sample.throttle > 48 {
-            theme::CYAN
+            theme::MINT
         } else {
             theme::MUTED_DIM
         });
@@ -7151,7 +7151,7 @@ impl AppState {
                             .font_family(theme::MONO)
                             .font_weight(FontWeight::BLACK)
                             .text_size(px(26.))
-                            .text_color(rgb(theme::MINT))
+                            .text_color(rgb(theme::AMBER))
                             .child(if sample.gear <= 0 {
                                 "N".to_owned()
                             } else {
@@ -8809,7 +8809,7 @@ impl AppState {
         let delta_color = if delta_ms <= 0 {
             theme::MINT
         } else {
-            theme::RED
+            theme::AMBER
         };
         let looping = primary
             .replay
@@ -8881,7 +8881,7 @@ impl AppState {
                 "PRIMARY",
                 primary,
                 primary_ms,
-                theme::MINT,
+                theme::CYAN,
                 self.settings.imperial_units,
             ))
             .child(compare_lap_pane(
@@ -9060,7 +9060,7 @@ impl AppState {
                     primary_ms,
                     primary.duration_ms,
                     self.settings.chart_window_seconds,
-                    theme::MINT,
+                    theme::CYAN,
                     true,
                 )
             } else {
@@ -9127,7 +9127,7 @@ impl AppState {
                         primary.current_track_point(),
                         reference_cursor_point,
                         false,
-                        true,
+                        theme::AMBER,
                     )))
                     .child(
                         div()
@@ -9137,9 +9137,9 @@ impl AppState {
                             .justify_center()
                             .gap(px(6.))
                             .w(px(64.))
-                            .child(map_legend("Throttle", theme::CYAN))
+                            .child(map_legend("Throttle", theme::MINT))
                             .child(map_legend("Brake", theme::RED))
-                            .child(map_legend("Reference", theme::MUTED)),
+                            .child(map_legend("Reference", theme::AMBER)),
                     ),
             );
         div()
@@ -9642,7 +9642,7 @@ impl AppState {
                             player.telemetry_ms(),
                             player.duration_ms,
                             self.settings.chart_window_seconds,
-                            theme::MINT,
+                            theme::CYAN,
                             true,
                         )
                     } else {
@@ -9671,7 +9671,7 @@ impl AppState {
                                     .flex()
                                     .items_center()
                                     .gap(px(12.))
-                                    .child(legend_dot("Throttle", theme::CYAN))
+                                    .child(legend_dot("Throttle", theme::MINT))
                                     .child(legend_dot("Brake", theme::RED)),
                             ),
                     )
@@ -9685,7 +9685,7 @@ impl AppState {
                                 player.telemetry_ms(),
                                 player.duration_ms,
                                 self.settings.chart_window_seconds,
-                                theme::CYAN,
+                                theme::MINT,
                                 false,
                             ))
                             .child(chart_panel(
@@ -9748,7 +9748,7 @@ impl AppState {
                                     .font_family(theme::MONO)
                                     .font_weight(FontWeight::BLACK)
                                     .text_size(px(22.))
-                                    .text_color(rgb(theme::MINT))
+                                    .text_color(rgb(theme::AMBER))
                                     .child(gear_text),
                             )
                             .child(
@@ -9762,7 +9762,7 @@ impl AppState {
             .child(bar_row(
                 "Throttle",
                 throttle as f32 / 255.0,
-                theme::CYAN,
+                theme::MINT,
                 format!("{}%", throttle * 100 / 255),
             ))
             .child(bar_row(
@@ -9849,11 +9849,15 @@ impl AppState {
                 .child(meta_item("SAMPLES", player.samples.len().to_string())),
         );
 
-        let ghost_path = player
-            .ghost
-            .as_ref()
-            .map(|ghost| ghost.track.clone())
-            .unwrap_or_default();
+        let ghost_path = if player.show_ghost {
+            player
+                .ghost
+                .as_ref()
+                .map(|ghost| ghost.track.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let map =
             panel()
                 .p(px(12.))
@@ -9912,7 +9916,7 @@ impl AppState {
                             track_cursor,
                             None,
                             player.map_follow,
-                            player.show_ghost,
+                            theme::MUTED,
                         )))
                         .child(
                             div()
@@ -9922,7 +9926,7 @@ impl AppState {
                                 .justify_center()
                                 .gap(px(6.))
                                 .w(px(64.))
-                                .child(map_legend("Throttle", theme::CYAN))
+                                .child(map_legend("Throttle", theme::MINT))
                                 .child(map_legend("Brake", theme::RED))
                                 .child(map_legend("Ghost", theme::MUTED)),
                         )
@@ -11756,7 +11760,7 @@ fn compare_lap_pane(
         .child(bar_row(
             "Throttle",
             throttle as f32 / 255.0,
-            theme::CYAN,
+            theme::MINT,
             format!("{}%", throttle * 100 / 255),
         ))
         .child(bar_row(
@@ -11929,7 +11933,7 @@ fn player_video_panel(
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .child(hud_pedal_preview("THROTTLE", throttle, theme::CYAN))
+                .child(hud_pedal_preview("THROTTLE", throttle, theme::MINT))
                 .child(hud_pedal_preview("BRAKE", brake, theme::RED)),
         );
     }
@@ -12019,9 +12023,9 @@ fn player_ruler(player: &PlayerState) -> Div {
         .map(|event| {
             let color = match event.kind {
                 LapEventType::Brake => theme::RED,
-                LapEventType::Throttle => theme::CYAN,
+                LapEventType::Throttle => theme::MINT,
                 LapEventType::Apex => theme::AMBER,
-                LapEventType::Exit => theme::MINT,
+                LapEventType::Exit => theme::MUTED,
             };
             (event.time_ms, color)
         })
@@ -12174,7 +12178,7 @@ fn track_map_view(
     cursor_point: Option<(f32, f32)>,
     second_cursor: Option<(f32, f32)>,
     follow: bool,
-    show_ghost: bool,
+    ghost_color: u32,
 ) -> Div {
     div()
         .w_full()
@@ -12194,7 +12198,7 @@ fn track_map_view(
                         cursor_point,
                         second_cursor,
                         follow,
-                        show_ghost,
+                        ghost_color,
                     )
                 },
                 |_bounds, data, window, _cx| {
@@ -12206,7 +12210,7 @@ fn track_map_view(
                         cursor_point,
                         second_cursor,
                         follow,
-                        show_ghost,
+                        ghost_color,
                     ) = data;
                     let width = bounds.size.width.as_f32();
                     let height = bounds.size.height.as_f32();
@@ -12227,7 +12231,7 @@ fn track_map_view(
                             bounds.bottom() - px(pad + ty * draw_height),
                         )
                     };
-                    if show_ghost && ghost.len() >= 2 {
+                    if ghost.len() >= 2 {
                         let mut dashes = PathBuilder::stroke(px(1.5));
                         for (index, pair) in ghost.windows(2).enumerate() {
                             if !index.is_multiple_of(2) {
@@ -12237,7 +12241,7 @@ fn track_map_view(
                             dashes.line_to(map_point(pair[1].0, pair[1].1));
                         }
                         if let Ok(path) = dashes.build() {
-                            window.paint_path(path, theme::tint(0xa7b0ba, 0x99));
+                            window.paint_path(path, theme::tint(ghost_color, 0x99));
                         }
                     }
                     if series.len() >= 2 {
@@ -12257,12 +12261,12 @@ fn track_map_view(
                         let mut brake = PathBuilder::stroke(px(2.2));
                         for index in 0..series.len() - 1 {
                             let color = colors.get(index).copied().unwrap_or(theme::MUTED_DIM);
-                            if color != theme::CYAN && color != theme::RED {
+                            if color != theme::MINT && color != theme::RED {
                                 continue;
                             }
                             let from = map_point(series[index].0, series[index].1);
                             let to = map_point(series[index + 1].0, series[index + 1].1);
-                            let builder = if color == theme::CYAN {
+                            let builder = if color == theme::MINT {
                                 &mut throttle
                             } else {
                                 &mut brake
@@ -12271,7 +12275,7 @@ fn track_map_view(
                             builder.line_to(to);
                         }
                         if let Ok(path) = throttle.build() {
-                            window.paint_path(path, rgb(theme::CYAN));
+                            window.paint_path(path, rgb(theme::MINT));
                         }
                         if let Ok(path) = brake.build() {
                             window.paint_path(path, rgb(theme::RED));
@@ -12296,21 +12300,6 @@ fn track_map_view(
                         if let Ok(path) = dot.build() {
                             window.paint_path(path, rgb(theme::TEXT));
                         }
-                        let mut ring = PathBuilder::fill();
-                        for step in 0..=12 {
-                            let angle = std::f32::consts::TAU * step as f32 / 12.0;
-                            let point =
-                                point(cx + px(angle.cos() * 4.0), cy + px(angle.sin() * 4.0));
-                            if step == 0 {
-                                ring.move_to(point);
-                            } else {
-                                ring.line_to(point);
-                            }
-                        }
-                        ring.close();
-                        if let Ok(path) = ring.build() {
-                            window.paint_path(path, rgb(theme::AMBER));
-                        }
                     }
                     if let Some((x, y)) = second_cursor {
                         let center = map_point(x, y);
@@ -12329,7 +12318,7 @@ fn track_map_view(
                         }
                         dot.close();
                         if let Ok(path) = dot.build() {
-                            window.paint_path(path, rgb(theme::CYAN));
+                            window.paint_path(path, rgb(theme::AMBER));
                         }
                     }
                 },
