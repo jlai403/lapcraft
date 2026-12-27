@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use lapcraft_domain::Sample;
 use lapcraft_formats::{
-    BRAKE_BALANCE_LEVELS, LapOrigin, LapRecord, PublishedRef, TCS_LEVELS, TyreCompound,
-    decode_telemetry, encode_telemetry, validate_record,
+    BRAKE_BALANCE_LEVELS, LapOrigin, LapRecord, TCS_LEVELS, TyreCompound, decode_telemetry,
+    encode_telemetry, validate_record,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -58,22 +57,11 @@ pub struct LapSummary {
     pub pending_bytes: u64,
     pub lap_count: i32,
     pub origin: LapOrigin,
-    pub published: Option<PublishedRef>,
-    pub published_here: bool,
-    pub published_elsewhere: bool,
     #[serde(skip)]
     pub published_state: PublishedState,
 }
 
 impl LapSummary {
-    pub fn published_here(&self) -> bool {
-        self.published_here
-    }
-
-    pub fn published_elsewhere(&self) -> bool {
-        self.published_elsewhere
-    }
-
     pub fn can_compare_with(&self, primary: &Self) -> bool {
         self.track_key() == primary.track_key()
             && self.event.as_ref().map(|event| event.match_key())
@@ -164,62 +152,6 @@ impl LapStore {
         Ok(())
     }
 
-    pub fn write_fetched(
-        &self,
-        id: &str,
-        record: &LapRecord,
-        telemetry: &[u8],
-    ) -> Result<bool, LapError> {
-        let dir = self.lap_dir(id)?;
-        if self.is_published_id_retired(id) {
-            return Err(LapError::PublishedIdRetired);
-        }
-        if self.has_lap(id) {
-            return Ok(false);
-        }
-        let mut stored = record.clone();
-        stored.schema_version = 4;
-        stored.origin = LapOrigin::Fetched;
-        if let Some(published) = &stored.published
-            && self.is_published_id_retired(&published.id)
-        {
-            return Err(LapError::PublishedIdRetired);
-        }
-        validate_record(&stored).map_err(LapError::InvalidRecord)?;
-        lapcraft_formats::validate_telemetry_header(telemetry)
-            .map_err(|error| LapError::InvalidTelemetry(error.to_string()))?;
-        self.write_lap_files(&dir, &stored, telemetry)?;
-        Ok(true)
-    }
-
-    pub fn write_restored(
-        &self,
-        id: &str,
-        record: &LapRecord,
-        telemetry: &[u8],
-    ) -> Result<bool, LapError> {
-        let dir = self.lap_dir(id)?;
-        if self.is_published_id_retired(id) {
-            return Err(LapError::PublishedIdRetired);
-        }
-        if self.has_lap(id) {
-            return Ok(false);
-        }
-        let mut stored = record.clone();
-        stored.schema_version = 4;
-        stored.origin = LapOrigin::Captured;
-        if let Some(published) = &stored.published
-            && self.is_published_id_retired(&published.id)
-        {
-            return Err(LapError::PublishedIdRetired);
-        }
-        validate_record(&stored).map_err(LapError::InvalidRecord)?;
-        lapcraft_formats::validate_telemetry_header(telemetry)
-            .map_err(|error| LapError::InvalidTelemetry(error.to_string()))?;
-        self.write_lap_files(&dir, &stored, telemetry)?;
-        Ok(true)
-    }
-
     pub(crate) fn write_lap_files(
         &self,
         dir: &Path,
@@ -260,11 +192,7 @@ impl LapStore {
         let mut stored = record.clone();
         stored.schema_version = 4;
         stored.origin = LapOrigin::Fetched;
-        if let Some(published) = &stored.published
-            && self.is_published_id_retired(&published.id)
-        {
-            return Err(LapError::PublishedIdRetired);
-        }
+        self.reject_retired_published_ref(&stored)?;
         validate_record(&stored).map_err(LapError::InvalidRecord)?;
         self.save(id, &stored)?;
         Ok(Some(LapRecord {
@@ -289,81 +217,6 @@ impl LapStore {
         let mut path = self.fetched_replay_target(id)?.into_os_string();
         path.push(".tmp");
         Ok(PathBuf::from(path))
-    }
-
-    pub fn mark_published(
-        &self,
-        id: &str,
-        published: Option<PublishedRef>,
-    ) -> Result<Option<LapRecord>, LapError> {
-        let Some(mut record) = self.load(id) else {
-            return Ok(None);
-        };
-        if record.origin == LapOrigin::Fetched {
-            return Err(LapError::ReadOnly);
-        }
-        if let Some(target) = &published {
-            if !valid_id(&target.id) {
-                return Err(LapError::InvalidId);
-            }
-            if self.is_published_id_retired(&target.id) {
-                return Err(LapError::PublishedIdRetired);
-            }
-        }
-        if let Some(previous) = &record.published {
-            let same = published
-                .as_ref()
-                .is_some_and(|target| target.id == previous.id);
-            if !same && valid_id(&previous.id) {
-                self.retire_published_id(&previous.id)?;
-            }
-        }
-        record.published = published;
-        self.save(id, &record)?;
-        Ok(Some(LapRecord {
-            schema_version: 4,
-            ..record
-        }))
-    }
-
-    pub fn retire_published_id(&self, server_id: &str) -> Result<(), LapError> {
-        if !valid_id(server_id) {
-            return Err(LapError::InvalidId);
-        }
-        let mut retired = self.read_retired_published_ids();
-        if retired.insert(server_id.to_owned()) {
-            self.write_retired_published_ids(&retired)?;
-        }
-        Ok(())
-    }
-
-    pub fn is_published_id_retired(&self, server_id: &str) -> bool {
-        self.read_retired_published_ids().contains(server_id)
-    }
-
-    pub fn retired_published_ids(&self) -> Vec<String> {
-        self.read_retired_published_ids().into_iter().collect()
-    }
-
-    fn retired_published_path(&self) -> PathBuf {
-        self.root_dir.join("retired-published.json")
-    }
-
-    fn read_retired_published_ids(&self) -> BTreeSet<String> {
-        let Ok(text) = fs::read_to_string(self.retired_published_path()) else {
-            return BTreeSet::new();
-        };
-        serde_json::from_str::<Vec<String>>(&text)
-            .map(|ids| ids.into_iter().collect())
-            .unwrap_or_default()
-    }
-
-    fn write_retired_published_ids(&self, ids: &BTreeSet<String>) -> Result<(), LapError> {
-        let list: Vec<&String> = ids.iter().collect();
-        let text = serde_json::to_string_pretty(&list)
-            .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
-        write_atomic(&self.retired_published_path(), text.as_bytes())?;
-        Ok(())
     }
 
     pub fn read_samples(&self, id: &str) -> Result<Vec<Sample>, LapError> {
@@ -653,15 +506,6 @@ impl LapStore {
         };
         let replay = dir.join("replay.mp4");
         let pending = dir.join("source.mp4");
-        let published_here = record.origin == LapOrigin::Captured
-            && record
-                .published
-                .as_ref()
-                .is_some_and(|published| published.is_active_for(account_id));
-        let published_elsewhere = record.origin == LapOrigin::Captured
-            && record.published.is_some()
-            && account_id.is_some()
-            && !published_here;
         let published_state = PublishedState::from_record(&record, account_id);
         Some(LapSummary {
             lap_id: id.to_owned(),
@@ -684,9 +528,6 @@ impl LapStore {
             pending_bytes: size("source.mp4"),
             lap_count: record.lap_count,
             origin: record.origin,
-            published: record.published,
-            published_here,
-            published_elsewhere,
             published_state,
         })
     }

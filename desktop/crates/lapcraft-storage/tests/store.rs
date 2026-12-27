@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use lapcraft_domain::Sample;
 use lapcraft_formats::{LapRecord, TyreCompound, encode_telemetry};
-use lapcraft_storage::{LapError, LapStore, Settings, export_archive, import_archive};
+use lapcraft_storage::{
+    LapError, LapStore, PublishedDenial, PublishedError, PublishedOwnLap, Settings, export_archive,
+    import_archive,
+};
 use zip::write::SimpleFileOptions;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -742,7 +745,7 @@ fn fetched_laps_reject_replay_and_metadata_mutations() {
     let id = "lap-fetched-1";
     let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
     store
-        .write_fetched(id, &fetched_record(id), &telemetry)
+        .fetch_lap(id, &fetched_record(id), &telemetry)
         .unwrap();
     let dir = root.join("laps").join(id);
     fs::write(dir.join("replay.mp4"), b"downloaded-clip").unwrap();
@@ -958,7 +961,7 @@ fn fetched_helpers_store_read_only_laps_and_never_replace_captured() {
 
     assert!(
         store
-            .write_fetched("lap-fetched-1", &record, &telemetry)
+            .fetch_lap("lap-fetched-1", &record, &telemetry)
             .unwrap()
     );
     let loaded = store.load("lap-fetched-1").unwrap();
@@ -978,7 +981,7 @@ fn fetched_helpers_store_read_only_laps_and_never_replace_captured() {
     ));
     assert!(
         !store
-            .write_fetched("lap-fetched-1", &record, &telemetry)
+            .fetch_lap("lap-fetched-1", &record, &telemetry)
             .unwrap()
     );
 
@@ -996,7 +999,7 @@ fn fetched_helpers_store_read_only_laps_and_never_replace_captured() {
 
     save_empty(&store, "lap-captured");
     assert!(matches!(
-        store.write_fetched("lap-captured", &record, &telemetry),
+        store.fetch_lap("lap-captured", &record, &telemetry),
         Ok(false)
     ));
     let captured = store.load("lap-captured").unwrap();
@@ -1017,9 +1020,12 @@ fn fetched_helpers_store_read_only_laps_and_never_replace_captured() {
     );
 
     let bad_telemetry = store
-        .write_fetched("lap-bad", &record, b"not telemetry")
+        .fetch_lap("lap-bad", &record, b"not telemetry")
         .unwrap_err();
-    assert!(matches!(bad_telemetry, LapError::InvalidTelemetry(_)));
+    assert!(matches!(
+        bad_telemetry,
+        PublishedError::Lap(LapError::InvalidTelemetry(_))
+    ));
     assert!(!store.has_lap("lap-bad"));
 
     let (bytes, report) = export_archive(
@@ -1041,7 +1047,7 @@ fn fetched_replay_staging_refuses_captured_and_missing_laps() {
     let store = LapStore::new(&root);
     let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
     store
-        .write_fetched(
+        .fetch_lap(
             "lap-fetched-1",
             &fetched_record("lap-fetched-1"),
             &telemetry,
@@ -1073,113 +1079,85 @@ fn unpublish_retires_the_published_id_and_blocks_reuse() {
     let store = LapStore::new(&root);
     save_empty(&store, "lap-own");
     store
-        .mark_published(
+        .record_published(
             "lap-own",
-            Some(lapcraft_formats::PublishedRef {
-                id: "lap-server-one".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: None,
-            }),
+            "acct-a",
+            "lap-server-one",
+            Some("2026-12-12T00:00:00Z"),
         )
-        .unwrap()
         .unwrap();
     assert!(!store.is_published_id_retired("lap-server-one"));
 
-    let cleared = store.mark_published("lap-own", None).unwrap().unwrap();
+    let cleared = store
+        .complete_unpublish("lap-own", "acct-a", "lap-server-one")
+        .unwrap();
     assert!(cleared.published.is_none());
     assert!(store.is_published_id_retired("lap-server-one"));
     assert_eq!(
         store.retired_published_ids(),
         vec!["lap-server-one".to_owned()]
     );
-    assert!(matches!(
-        store.mark_published(
-            "lap-own",
-            Some(lapcraft_formats::PublishedRef {
-                id: "lap-server-one".to_owned(),
-                published_at: None,
-                account_id: None,
-            }),
-        ),
-        Err(LapError::PublishedIdRetired)
-    ));
+    let retired = store
+        .record_published("lap-own", "acct-a", "lap-server-one", None)
+        .unwrap_err();
+    assert_eq!(retired.denial(), Some(PublishedDenial::PublishedIdRetired));
     let reopened = LapStore::new(&root);
     assert!(reopened.is_published_id_retired("lap-server-one"));
 
     let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
-    assert!(matches!(
-        reopened.write_fetched(
+    let fetched = reopened
+        .fetch_lap(
             "lap-fetched-retired",
             &fetched_record("lap-server-one"),
             &telemetry,
-        ),
-        Err(LapError::PublishedIdRetired)
-    ));
+        )
+        .unwrap_err();
+    assert_eq!(fetched.denial(), Some(PublishedDenial::PublishedIdRetired));
 
     reopened
-        .mark_published(
-            "lap-own",
-            Some(lapcraft_formats::PublishedRef {
-                id: "lap-server-two".to_owned(),
-                published_at: None,
-                account_id: None,
-            }),
-        )
-        .unwrap()
+        .record_published("lap-own", "acct-a", "lap-server-two", None)
         .unwrap();
     assert_eq!(
         reopened.load("lap-own").unwrap().published.unwrap().id,
         "lap-server-two"
     );
     reopened
-        .mark_published(
-            "lap-own",
-            Some(lapcraft_formats::PublishedRef {
-                id: "lap-server-three".to_owned(),
-                published_at: None,
-                account_id: None,
-            }),
-        )
-        .unwrap()
+        .complete_unpublish("lap-own", "acct-a", "lap-server-two")
         .unwrap();
     assert!(reopened.is_published_id_retired("lap-server-two"));
+    reopened
+        .record_published("lap-own", "acct-a", "lap-server-three", None)
+        .unwrap();
     assert_eq!(
         reopened.load("lap-own").unwrap().published.unwrap().id,
         "lap-server-three"
     );
-    assert!(matches!(
-        reopened.mark_published(
-            "lap-own",
-            Some(lapcraft_formats::PublishedRef {
-                id: "lap-server-two".to_owned(),
-                published_at: None,
-                account_id: None,
-            }),
-        ),
-        Err(LapError::PublishedIdRetired)
-    ));
+    let retired = reopened
+        .record_published("lap-own", "acct-a", "lap-server-two", None)
+        .unwrap_err();
+    assert_eq!(retired.denial(), Some(PublishedDenial::PublishedIdRetired));
     let mut fresh_record = fetched_record("lap-server-four");
     fresh_record.published = Some(lapcraft_formats::PublishedRef {
         id: "lap-server-four".to_owned(),
         published_at: None,
         account_id: None,
     });
-    assert!(matches!(
-        reopened.write_fetched("lap-server-one", &fresh_record, &telemetry),
-        Err(LapError::PublishedIdRetired)
-    ));
+    let fetched = reopened
+        .fetch_lap("lap-server-one", &fresh_record, &telemetry)
+        .unwrap_err();
+    assert_eq!(fetched.denial(), Some(PublishedDenial::PublishedIdRetired));
 
     let mut fetched = fetched_record("lap-fetched-2");
     fetched.origin = lapcraft_formats::LapOrigin::Fetched;
     reopened.save("lap-fetched-2", &fetched).unwrap();
-    assert!(matches!(
-        reopened.mark_published("lap-fetched-2", None),
-        Err(LapError::ReadOnly)
-    ));
-    assert!(matches!(
-        reopened.retire_published_id("../bad"),
-        Err(LapError::InvalidId)
-    ));
+    let read_only = reopened
+        .record_published("lap-fetched-2", "acct-a", "lap-server-five", None)
+        .unwrap_err();
+    assert_eq!(read_only.denial(), Some(PublishedDenial::FetchedReadOnly));
+    let invalid = reopened
+        .record_published("lap-own", "acct-a", "../bad", None)
+        .unwrap_err();
+    assert_eq!(invalid.denial(), Some(PublishedDenial::InvalidPublishedId));
 }
 
 #[test]
@@ -1188,57 +1166,53 @@ fn summaries_mark_published_refs_for_the_signed_in_account() {
     let store = LapStore::new(&root);
     save_empty(&store, "lap-1");
     store
-        .mark_published(
+        .record_published(
             "lap-1",
-            Some(lapcraft_formats::PublishedRef {
-                id: "lap-server-1".to_owned(),
-                published_at: Some("2026-11-22T11:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
+            "acct-a",
+            "lap-server-1",
+            Some("2026-11-22T11:00:00Z"),
         )
         .unwrap();
 
     let own = store.summaries(Some("acct-a")).into_iter().next().unwrap();
-    assert!(own.published_here);
-    assert!(!own.published_elsewhere);
+    assert!(own.published_state.is_published_here());
+    assert!(!own.published_state.is_published_elsewhere());
 
     let other = store.summaries(Some("acct-b")).into_iter().next().unwrap();
-    assert!(!other.published_here);
-    assert!(other.published_elsewhere);
+    assert!(!other.published_state.is_published_here());
+    assert!(other.published_state.is_published_elsewhere());
 
     let signed_out = store.summaries(None).into_iter().next().unwrap();
-    assert!(!signed_out.published_here);
-    assert!(!signed_out.published_elsewhere);
+    assert!(!signed_out.published_state.is_published_here());
+    assert!(!signed_out.published_state.is_published_elsewhere());
 }
 
 #[test]
-fn write_restored_writes_a_captured_lap_and_is_idempotent() {
-    let root = temp_root("write-restored");
+fn restore_own_lap_writes_a_captured_lap_and_is_idempotent() {
+    let root = temp_root("restore-own-lap");
     let store = LapStore::new(&root);
     let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
     let record = fetched_record("server-1");
-    let record = LapRecord {
-        origin: lapcraft_formats::LapOrigin::Fetched,
-        published: Some(lapcraft_formats::PublishedRef {
-            id: "server-1".to_owned(),
-            published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-            account_id: Some("acct-a".to_owned()),
-        }),
-        ..record
-    };
 
     assert!(
         store
-            .write_restored("lap-restored", &record, &telemetry)
+            .restore_own_lap("server-1", &record, &telemetry, "acct-a")
             .unwrap()
     );
-    let loaded = store.load("lap-restored").unwrap();
+    let loaded = store.load("server-1").unwrap();
     assert_eq!(loaded.origin, lapcraft_formats::LapOrigin::Captured);
     assert_eq!(loaded.schema_version, 4);
-    assert_eq!(loaded.published, record.published);
-    assert_eq!(store.read_samples("lap-restored").unwrap().len(), 1);
+    assert_eq!(
+        loaded.published,
+        Some(lapcraft_formats::PublishedRef {
+            id: "server-1".to_owned(),
+            published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+            account_id: Some("acct-a".to_owned()),
+        })
+    );
+    assert_eq!(store.read_samples("server-1").unwrap().len(), 1);
     let summary = store.summaries(Some("acct-a")).into_iter().next().unwrap();
-    assert!(summary.published_here);
+    assert!(summary.published_state.is_published_here());
 
     let replacement = encode_telemetry(&[
         Sample::test_sample(0, 2, 0),
@@ -1246,14 +1220,14 @@ fn write_restored_writes_a_captured_lap_and_is_idempotent() {
     ]);
     assert!(
         !store
-            .write_restored("lap-restored", &record, &replacement)
+            .restore_own_lap("server-1", &record, &replacement, "acct-a")
             .unwrap()
     );
     assert_eq!(
-        store.load("lap-restored").unwrap().lap_time_ms,
+        store.load("server-1").unwrap().lap_time_ms,
         record.lap_time_ms
     );
-    assert_eq!(store.read_samples("lap-restored").unwrap().len(), 1);
+    assert_eq!(store.read_samples("server-1").unwrap().len(), 1);
 }
 
 #[test]
@@ -1280,18 +1254,16 @@ fn v3_record_loads_and_upgrades_to_v4_on_write() {
     assert_eq!(loaded.schema_version, 3);
     assert_eq!(loaded.published.as_ref().unwrap().account_id, None);
 
-    let updated = store
-        .mark_published(
-            "lap-v3",
-            Some(lapcraft_formats::PublishedRef {
+    assert_eq!(
+        store.reconcile_own_laps(
+            "acct-a",
+            &[PublishedOwnLap {
                 id: "server-1".to_owned(),
                 published_at: Some("2026-11-22T11:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(updated.schema_version, 4);
+            }],
+        ),
+        1
+    );
     assert_eq!(store.load("lap-v3").unwrap().schema_version, 4);
     let raw: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(dir.join("lap.json")).unwrap()).unwrap();
@@ -1300,41 +1272,44 @@ fn v3_record_loads_and_upgrades_to_v4_on_write() {
 }
 
 #[test]
-fn write_restored_rejects_invalid_telemetry_and_retired_published_ids() {
-    let root = temp_root("write-restored-validation");
+fn restore_own_lap_rejects_invalid_telemetry_and_retired_published_ids() {
+    let root = temp_root("restore-own-validation");
     let store = LapStore::new(&root);
     let telemetry = encode_telemetry(&[Sample::test_sample(0, 1, 0)]);
-    let mut record = fetched_record("server-1");
-    record.origin = lapcraft_formats::LapOrigin::Fetched;
-    record.published = Some(lapcraft_formats::PublishedRef {
-        id: "server-1".to_owned(),
-        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-        account_id: Some("acct-a".to_owned()),
-    });
+    let record = fetched_record("server-1");
 
     let invalid = store
-        .write_restored("lap-bad-telemetry", &record, b"not-telemetry")
+        .restore_own_lap("server-1", &record, b"not-telemetry", "acct-a")
         .unwrap_err();
-    assert!(matches!(invalid, LapError::InvalidTelemetry(_)));
-    assert!(!store.has_lap("lap-bad-telemetry"));
+    assert!(matches!(
+        invalid,
+        PublishedError::Lap(LapError::InvalidTelemetry(_))
+    ));
+    assert!(!store.has_lap("server-1"));
 
-    store.retire_published_id("server-retired").unwrap();
-    let mut retired_ref = record.clone();
-    retired_ref.published = Some(lapcraft_formats::PublishedRef {
-        id: "server-retired".to_owned(),
-        published_at: None,
-        account_id: Some("acct-a".to_owned()),
-    });
+    save_empty(&store, "retire-holder");
+    store
+        .record_published("retire-holder", "acct-a", "server-retired", None)
+        .unwrap();
+    store
+        .complete_unpublish("retire-holder", "acct-a", "server-retired")
+        .unwrap();
     let retired = store
-        .write_restored("lap-retired-ref", &retired_ref, &telemetry)
+        .restore_own_lap("server-retired", &record, &telemetry, "acct-a")
         .unwrap_err();
-    assert!(matches!(retired, LapError::PublishedIdRetired));
-    assert!(!store.has_lap("lap-retired-ref"));
+    assert_eq!(retired.denial(), Some(PublishedDenial::PublishedIdRetired));
+    assert!(!store.has_lap("server-retired"));
 
-    store.retire_published_id("lap-retired-id").unwrap();
+    save_empty(&store, "retire-holder-2");
+    store
+        .record_published("retire-holder-2", "acct-a", "lap-retired-id", None)
+        .unwrap();
+    store
+        .complete_unpublish("retire-holder-2", "acct-a", "lap-retired-id")
+        .unwrap();
     let retired = store
-        .write_restored("lap-retired-id", &record, &telemetry)
+        .restore_own_lap("lap-retired-id", &record, &telemetry, "acct-a")
         .unwrap_err();
-    assert!(matches!(retired, LapError::PublishedIdRetired));
+    assert_eq!(retired.denial(), Some(PublishedDenial::PublishedIdRetired));
     assert!(!store.has_lap("lap-retired-id"));
 }

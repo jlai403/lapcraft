@@ -18,7 +18,7 @@ use lapcraft_community::{
 };
 use lapcraft_domain::Sample;
 use lapcraft_formats::{LapOrigin, LapRecord, PublishedRef, encode_telemetry};
-use lapcraft_storage::{LapError, LapStore, Settings, export_archive};
+use lapcraft_storage::{LapError, LapStore, PublishedDenial, Settings, export_archive};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -669,14 +669,7 @@ fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
         .save(lap_id, &LapRecord::new("2026-12-11T19:00:00Z", 90_000))
         .unwrap();
     store
-        .mark_published(
-            lap_id,
-            Some(PublishedRef {
-                id: server_id.to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published(lap_id, "acct-a", server_id, Some("2026-12-12T00:00:00Z"))
         .unwrap();
     let api = FakeApi::new(None);
 
@@ -691,17 +684,13 @@ fn unpublish_deletes_on_server_retires_id_and_local_remove_is_separate() {
     assert_eq!(api.unpublish_calls(), vec![server_id, server_id]);
     assert!(store.load(lap_id).unwrap().published.is_none());
     assert!(store.is_published_id_retired(server_id));
-    assert!(matches!(
-        store.mark_published(
-            lap_id,
-            Some(PublishedRef {
-                id: server_id.to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        ),
-        Err(LapError::PublishedIdRetired)
-    ));
+    assert_eq!(
+        store
+            .record_published(lap_id, "acct-a", server_id, None)
+            .unwrap_err()
+            .denial(),
+        Some(PublishedDenial::PublishedIdRetired)
+    );
 
     let fetched_id = "lap-fetched-1";
     let fetched_api = FakeApi::new(Some(FetchedLap {
@@ -977,7 +966,7 @@ fn restore_own_lap_writes_captured_lap_and_is_idempotent() {
     );
     assert!(store.read_samples("server-1").is_ok());
     let summary = store.summaries(Some("acct-a")).single_one();
-    assert!(summary.published_here);
+    assert!(summary.published_state.is_published_here());
 
     let mut edited = store.load("server-1").unwrap();
     edited.track_label = "Edited locally".to_owned();
@@ -1032,7 +1021,7 @@ fn fetch_clip_requires_published_capability() {
     let store = LapStore::new(&root);
     let api = FakeApi::new(None);
     store
-        .write_fetched("fetched-1", &fetched_record("fetched-1"), &telemetry())
+        .fetch_lap("fetched-1", &fetched_record("fetched-1"), &telemetry())
         .unwrap();
     let mut own = LapRecord::new("2026-12-11T20:00:00Z", 90_000);
     own.published = Some(PublishedRef {
@@ -1117,14 +1106,7 @@ fn restore_and_unpublish_require_matching_account_and_active_session() {
         .save(lap_id, &LapRecord::new("2026-12-11T19:00:00Z", 90_000))
         .unwrap();
     store
-        .mark_published(
-            lap_id,
-            Some(PublishedRef {
-                id: server_id.to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published(lap_id, "acct-a", server_id, Some("2026-12-12T00:00:00Z"))
         .unwrap();
     let api = FakeApi::new(Some(FetchedLap {
         id: "server-1".to_owned(),
@@ -1148,7 +1130,7 @@ fn restore_and_unpublish_require_matching_account_and_active_session() {
     let owner = signed_in_session("acct-a");
     let fetched_id = "lap-fetched-1";
     store
-        .write_fetched(fetched_id, &fetched_record(fetched_id), &telemetry())
+        .fetch_lap(fetched_id, &fetched_record(fetched_id), &telemetry())
         .unwrap();
     let refused = unpublish_lap(&api, &store, &owner, fetched_id, "acct-a").unwrap_err();
     assert_eq!(refused.code(), Some("forbidden"));
@@ -1157,14 +1139,7 @@ fn restore_and_unpublish_require_matching_account_and_active_session() {
         .save(other_lap, &LapRecord::new("2026-12-11T19:00:00Z", 90_000))
         .unwrap();
     store
-        .mark_published(
-            other_lap,
-            Some(PublishedRef {
-                id: "server-other".to_owned(),
-                published_at: None,
-                account_id: Some("acct-b".to_owned()),
-            }),
-        )
+        .record_published(other_lap, "acct-b", "server-other", None)
         .unwrap();
     let refused = unpublish_lap(&api, &store, &owner, other_lap, "acct-a").unwrap_err();
     assert_eq!(refused.code(), Some("forbidden"));
@@ -1181,14 +1156,7 @@ fn account_switch_during_unpublish_and_restore_leaves_local_state_untouched() {
         .save(lap_id, &LapRecord::new("2026-12-11T19:00:00Z", 90_000))
         .unwrap();
     store
-        .mark_published(
-            lap_id,
-            Some(PublishedRef {
-                id: server_id.to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published(lap_id, "acct-a", server_id, Some("2026-12-12T00:00:00Z"))
         .unwrap();
     let api = FakeApi::new(Some(FetchedLap {
         id: "server-1".to_owned(),

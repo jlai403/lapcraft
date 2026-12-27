@@ -165,12 +165,6 @@ pub struct PublishedRef {
     pub account_id: Option<String>,
 }
 
-impl PublishedRef {
-    pub fn is_active_for(&self, account_id: Option<&str>) -> bool {
-        account_id.is_some_and(|account| self.account_id.as_deref() == Some(account))
-    }
-}
-
 fn default_schema() -> u32 {
     4
 }

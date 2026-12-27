@@ -58,6 +58,22 @@ fn save_lap(paths: &AppPaths, id: &str, track: &str, track_id: &str, driver: Opt
     store.write_samples(id, &samples).unwrap();
 }
 
+fn set_published_ref(
+    store: &LapStore,
+    lap_id: &str,
+    server_id: &str,
+    account_id: Option<&str>,
+    published_at: Option<&str>,
+) {
+    let mut record = store.load(lap_id).unwrap();
+    record.published = Some(PublishedRef {
+        id: server_id.to_owned(),
+        published_at: published_at.map(str::to_owned),
+        account_id: account_id.map(str::to_owned),
+    });
+    store.save(lap_id, &record).unwrap();
+}
+
 fn fetched_record(id: &str) -> LapRecord {
     LapRecord {
         schema_version: 3,
@@ -1226,7 +1242,7 @@ fn fetched_replay_download_failure_then_retry_and_cancel() {
     let paths = temp_paths("community-download");
     let store = LapStore::new(&paths.data_dir);
     store
-        .write_fetched(
+        .fetch_lap(
             "lap-fetched-1",
             &fetched_record("lap-fetched-1"),
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
@@ -1280,7 +1296,7 @@ fn fetched_replay_download_failure_then_retry_and_cancel() {
     let paths = temp_paths("community-download-cancel");
     let store = LapStore::new(&paths.data_dir);
     store
-        .write_fetched(
+        .fetch_lap(
             "lap-fetched-2",
             &fetched_record("lap-fetched-2"),
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
@@ -1455,7 +1471,7 @@ fn publish_two_step_retries_resumes_upload_and_handles_published_without_clip() 
     );
     let store = LapStore::new(&paths.data_dir);
     store
-        .write_fetched(
+        .fetch_lap(
             "lap-fetched-gate",
             &fetched_record("lap-fetched-gate"),
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
@@ -1506,13 +1522,11 @@ fn unpublish_confirms_server_deletion_and_keeps_local_lap() {
     );
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-own",
-            Some(PublishedRef {
-                id: "lap-server-one".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "lap-server-one",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -1966,13 +1980,11 @@ fn upload_cancel_resumes_from_recorded_part_via_shortcut() {
     fs::write(lap_dir.join("replay.mp4"), b"clip-bytes!!").unwrap();
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-up",
-            Some(PublishedRef {
-                id: "lap-server-up".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "lap-server-up",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -2046,7 +2058,7 @@ fn removing_fetched_lap_cancels_in_flight_download() {
     let paths = temp_paths("community-remove-downloading");
     let store = LapStore::new(&paths.data_dir);
     store
-        .write_fetched(
+        .fetch_lap(
             "lap-fetched-3",
             &fetched_record("lap-fetched-3"),
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
@@ -2114,7 +2126,7 @@ fn sign_out_cancels_in_flight_download_and_restores_signed_out_state() {
     let paths = temp_paths("community-signout-download");
     let store = LapStore::new(&paths.data_dir);
     store
-        .write_fetched(
+        .fetch_lap(
             "lap-fetched-4",
             &fetched_record("lap-fetched-4"),
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
@@ -2466,13 +2478,11 @@ fn in_flight_unpublish_after_sign_out_keeps_local_ref() {
     );
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-own",
-            Some(PublishedRef {
-                id: "lap-server-cancel".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "lap-server-cancel",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -2525,7 +2535,7 @@ fn cancel_download_shortcut_works_while_player_is_open() {
     let paths = temp_paths("community-download-cancel-player");
     let store = LapStore::new(&paths.data_dir);
     store
-        .write_fetched(
+        .fetch_lap(
             "lap-fetched-5",
             &fetched_record("lap-fetched-5"),
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
@@ -3012,7 +3022,7 @@ fn fetched_lap_ui_blocks_replay_import_replace_and_remove() {
     let id = "lap-fetched-guard";
     let store = LapStore::new(&paths.data_dir);
     store
-        .write_fetched(
+        .fetch_lap(
             id,
             &fetched_record(id),
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
@@ -3156,13 +3166,11 @@ fn account_identity_backfills_missing_id_and_surfaces_unavailable_retry() {
     );
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-own",
-            Some(PublishedRef {
-                id: "lap-server-1".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "lap-server-1",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -3186,7 +3194,7 @@ fn account_identity_backfills_missing_id_and_surfaces_unavailable_retry() {
                 assert!(app.community_signed_in());
                 assert_eq!(app.community_session.account_id(), None);
                 assert_eq!(app.community.identity_error.as_deref(), Some("offline"));
-                assert!(!app.library[0].published_here);
+                assert!(!app.library[0].published_state.is_published_here());
             });
             api.set_me_fail(None);
             entity.update(cx, |app, cx| app.retry_identity(cx));
@@ -3197,8 +3205,8 @@ fn account_identity_backfills_missing_id_and_surfaces_unavailable_retry() {
                     Some("account-1")
                 );
                 assert_eq!(app.community.identity_error, None);
-                assert!(app.library[0].published_here);
-                assert!(!app.library[0].published_elsewhere);
+                assert!(app.library[0].published_state.is_published_here());
+                assert!(!app.library[0].published_state.is_published_elsewhere());
             });
             assert_eq!(
                 secrets
@@ -3258,16 +3266,13 @@ fn yours_loads_every_page_and_binds_legacy_ref_from_the_own_list() {
         Some("owner_psn"),
     );
     let store = LapStore::new(&paths.data_dir);
-    store
-        .mark_published(
-            "local-1",
-            Some(PublishedRef {
-                id: "lap-1".to_owned(),
-                published_at: Some("2026-12-11T20:00:00Z".to_owned()),
-                account_id: None,
-            }),
-        )
-        .unwrap();
+    set_published_ref(
+        &store,
+        "local-1",
+        "lap-1",
+        None,
+        Some("2026-12-11T20:00:00Z"),
+    );
     let api = Arc::new(FakeApi::with_profile(
         "driver@example.com",
         Some("owner_psn"),
@@ -3314,8 +3319,8 @@ fn yours_loads_every_page_and_binds_legacy_ref_from_the_own_list() {
                 .iter()
                 .find(|summary| summary.lap_id == "local-1")
                 .unwrap();
-            assert!(summary.published_here);
-            assert!(!summary.published_elsewhere);
+            assert!(summary.published_state.is_published_here());
+            assert!(!summary.published_state.is_published_elsewhere());
         });
         assert_eq!(api.own_cursors(), vec![None, Some("cursor-1".to_owned())]);
     });
@@ -3370,9 +3375,8 @@ fn yours_download_restores_own_lap_as_captured_and_opens_it() {
                 Some("lap-1")
             );
             assert!(
-                app.library
-                    .iter()
-                    .any(|summary| summary.lap_id == "lap-1" && summary.published_here)
+                app.library.iter().any(|summary| summary.lap_id == "lap-1"
+                    && summary.published_state.is_published_here())
             );
         });
     });
@@ -3390,13 +3394,11 @@ fn yours_unpublish_clears_local_ref_and_reloads_server_list() {
     );
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "local-1",
-            Some(PublishedRef {
-                id: "lap-1".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "lap-1",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -3428,7 +3430,7 @@ fn yours_unpublish_clears_local_ref_and_reloads_server_list() {
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
             assert!(app.store.load("local-1").unwrap().published.is_none());
-            assert!(!app.library[0].published_here);
+            assert!(!app.library[0].published_state.is_published_here());
         });
         assert_eq!(api.unpublish_calls(), vec!["lap-1".to_owned()]);
         assert!(api.own_cursors().len() >= 2);
@@ -3447,17 +3449,10 @@ fn library_survives_sign_out_and_account_switch_including_fetched_laps() {
     );
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
-            "lap-a",
-            Some(PublishedRef {
-                id: "server-a".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-a", "acct-a", "server-a", Some("2026-12-12T00:00:00Z"))
         .unwrap();
     store
-        .write_fetched(
+        .fetch_lap(
             "lap-fetched",
             &fetched_record("lap-fetched"),
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
@@ -3487,16 +3482,16 @@ fn library_survives_sign_out_and_account_switch_including_fetched_laps() {
                     .iter()
                     .find(|summary| summary.lap_id == "lap-a")
                     .unwrap();
-                assert!(!captured.published_here);
-                assert!(captured.published_elsewhere);
+                assert!(!captured.published_state.is_published_here());
+                assert!(captured.published_state.is_published_elsewhere());
                 let fetched = app
                     .library
                     .iter()
                     .find(|summary| summary.lap_id == "lap-fetched")
                     .unwrap();
                 assert_eq!(fetched.origin, LapOrigin::Fetched);
-                assert!(!fetched.published_here);
-                assert!(!fetched.published_elsewhere);
+                assert!(!fetched.published_state.is_published_here());
+                assert!(!fetched.published_state.is_published_elsewhere());
             });
             entity.update(cx, |app, cx| app.sign_out_community(cx));
             entity.read_with(cx, |app, _| {
@@ -3506,7 +3501,8 @@ fn library_survives_sign_out_and_account_switch_including_fetched_laps() {
                 assert!(
                     app.library
                         .iter()
-                        .all(|summary| !summary.published_here && !summary.published_elsewhere)
+                        .all(|summary| !summary.published_state.is_published_here()
+                            && !summary.published_state.is_published_elsewhere())
                 );
             });
             api.set_profile_id("acct-a");
@@ -3518,8 +3514,8 @@ fn library_survives_sign_out_and_account_switch_including_fetched_laps() {
                     .iter()
                     .find(|summary| summary.lap_id == "lap-a")
                     .unwrap();
-                assert!(captured.published_here);
-                assert!(!captured.published_elsewhere);
+                assert!(captured.published_state.is_published_here());
+                assert!(!captured.published_state.is_published_elsewhere());
                 assert!(app.library.iter().any(|summary| {
                     summary.lap_id == "lap-fetched" && summary.origin == LapOrigin::Fetched
                 }));
@@ -3540,14 +3536,7 @@ fn published_by_another_account_has_no_publish_unpublish_or_upload_actions() {
     );
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
-            "lap-a",
-            Some(PublishedRef {
-                id: "server-a".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-a", "acct-a", "server-a", Some("2026-12-12T00:00:00Z"))
         .unwrap();
     fs::write(paths.data_dir.join("laps/lap-a/replay.mp4"), b"clip").unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -3614,13 +3603,11 @@ fn own_published_lap_without_replay_downloads_but_unpublished_captured_does_not(
     save_lap(&paths, "lap-local", "Monza", "monza", Some("owner_psn"));
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-own",
-            Some(PublishedRef {
-                id: "server-7".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "server-7",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -3682,13 +3669,11 @@ fn upload_replay_checks_account_identity_before_owner_gate_and_retries() {
     .unwrap();
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-up",
-            Some(PublishedRef {
-                id: "lap-server-up".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "lap-server-up",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -3712,7 +3697,7 @@ fn upload_replay_checks_account_identity_before_owner_gate_and_retries() {
         entity.read_with(cx, |app, _| {
             assert!(!app.publish_runtime.has_active());
             assert_eq!(app.community.identity_error.as_deref(), Some("offline"));
-            assert!(!app.library[0].published_here);
+            assert!(!app.library[0].published_state.is_published_here());
         });
         assert!(
             !api.calls()
@@ -3727,7 +3712,7 @@ fn upload_replay_checks_account_identity_before_owner_gate_and_retries() {
                 app.community_session.account_id().as_deref(),
                 Some("account-1")
             );
-            assert!(app.library[0].published_here);
+            assert!(app.library[0].published_state.is_published_here());
         });
         entity.update(cx, |app, cx| app.start_upload_replay("lap-up", None, cx));
         drive(&entity, cx);
@@ -3953,23 +3938,19 @@ fn auto_publish_replay_saved_uploads_only_active_account_published_captured_lap(
     );
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-own",
-            Some(PublishedRef {
-                id: "server-own".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "server-own",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     store
-        .mark_published(
+        .record_published(
             "lap-other",
-            Some(PublishedRef {
-                id: "server-other".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("other-account".to_owned()),
-            }),
+            "other-account",
+            "server-other",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     for lap in ["lap-own", "lap-other", "lap-draft"] {
@@ -4143,13 +4124,11 @@ fn replay_upload_failure_reports_failure_without_analytics_and_retry_succeeds() 
     .unwrap();
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-up",
-            Some(PublishedRef {
-                id: "server-up".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "server-up",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let api = Arc::new(FakeApi::with_profile(
@@ -4271,7 +4250,7 @@ fn yours_retry_upload_accepts_succeeded_lap_with_failed_replay_upload() {
                 .store
                 .summary_with_account("lap-yours", Some("account-1"))
                 .unwrap();
-            assert!(local.published_here);
+            assert!(local.published_state.is_published_here());
             let row = board_lap(&job.server_id.clone().unwrap(), "Suzuka Circuit", 1000);
             let status = app.yours_row_status(&row, Some(&local));
             assert!(status.contains("offline"));
@@ -4488,14 +4467,13 @@ fn cancelled_job_poll_preserves_action_feedback_and_refreshes_library() {
                 .latest_job_for_lap("lap-cancel", Some(PublishKind::Lap))
                 .unwrap();
             app.cancel_publish_job(&job.id, cx);
+            let server_id = job.server_id.unwrap();
             app.store
-                .mark_published(
+                .record_published(
                     "lap-cancel",
-                    Some(PublishedRef {
-                        id: job.server_id.unwrap(),
-                        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                        account_id: Some("account-1".to_owned()),
-                    }),
+                    "account-1",
+                    &server_id,
+                    Some("2026-12-12T00:00:00Z"),
                 )
                 .unwrap();
             app.set_notice("Custom action", NoticeKind::Success);
@@ -4512,7 +4490,7 @@ fn cancelled_job_poll_preserves_action_feedback_and_refreshes_library() {
                 .iter()
                 .find(|summary| summary.lap_id == "lap-cancel")
                 .unwrap();
-            assert!(summary.published_here);
+            assert!(summary.published_state.is_published_here());
         });
     });
 }
@@ -4582,7 +4560,7 @@ fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
                 .iter()
                 .find(|summary| summary.lap_id == "lap-cancel-up")
                 .unwrap();
-            assert!(local.published_here);
+            assert!(local.published_state.is_published_here());
             assert!(app.community.without_clip.contains("lap-cancel-up"));
             assert!(job.lap_published);
             (job.id, job.server_id.unwrap())
@@ -4928,13 +4906,11 @@ fn fresh_window_restored_terminal_upload_jobs_do_not_notify_or_track_analytics()
     .unwrap();
     let store = LapStore::new(&paths.data_dir);
     store
-        .mark_published(
+        .record_published(
             "lap-1",
-            Some(PublishedRef {
-                id: "server-1".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("account-1".to_owned()),
-            }),
+            "account-1",
+            "server-1",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     let settings = Settings {

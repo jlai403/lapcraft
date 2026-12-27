@@ -28,6 +28,19 @@ fn save_lap(store: &LapStore, id: &str) {
         .unwrap();
 }
 
+fn retire_server_id(store: &LapStore, server_id: &str) {
+    let holder = "retire-holder";
+    if !store.has_lap(holder) {
+        save_lap(store, holder);
+    }
+    store
+        .record_published(holder, "acct-a", server_id, None)
+        .unwrap();
+    store
+        .complete_unpublish(holder, "acct-a", server_id)
+        .unwrap();
+}
+
 fn save_with_ref(
     store: &LapStore,
     id: &str,
@@ -160,6 +173,54 @@ fn summaries_report_account_scoped_published_states() {
     assert!(fetched.has_published_ref());
     assert!(!fetched.is_published_here());
     assert!(!fetched.is_published_elsewhere());
+}
+
+#[test]
+fn persisted_account_id_and_legacy_refs_drive_published_state() {
+    let root = temp_root("persisted-account");
+    let store = LapStore::new(&root);
+    save_with_ref(
+        &store,
+        "owned",
+        "server-owned",
+        Some("account-1"),
+        Some("2026-11-22T11:00:00Z"),
+        LapOrigin::Captured,
+    );
+    save_with_ref(
+        &store,
+        "legacy",
+        "server-legacy",
+        None,
+        Some("2026-11-22T11:00:00Z"),
+        LapOrigin::Captured,
+    );
+
+    assert_eq!(
+        store
+            .published_state("owned", Some("account-1"))
+            .unwrap()
+            .status(),
+        PublishedStatus::PublishedHere
+    );
+    assert_eq!(
+        store
+            .published_state("owned", Some("account-2"))
+            .unwrap()
+            .status(),
+        PublishedStatus::PublishedElsewhere
+    );
+    assert_eq!(
+        store
+            .published_state("legacy", Some("account-1"))
+            .unwrap()
+            .status(),
+        PublishedStatus::PublishedElsewhere
+    );
+    assert_eq!(
+        store.published_state("owned", None).unwrap().status(),
+        PublishedStatus::PublishedSignedOut
+    );
 }
 
 #[test]
@@ -302,14 +363,14 @@ fn fetch_lap_writes_fetched_lap_and_rejects_retired_ids() {
     assert_eq!(store.read_samples("fetched").unwrap().len(), 1);
     assert!(!store.fetch_lap("fetched", &record, &telemetry()).unwrap());
 
-    store.retire_published_id("retired-id").unwrap();
+    retire_server_id(&store, "retired-id");
     assert_denied(
         store.fetch_lap("retired-id", &record, &telemetry()),
         PublishedDenial::PublishedIdRetired,
     );
     assert!(!store.has_lap("retired-id"));
 
-    store.retire_published_id("retired-ref").unwrap();
+    retire_server_id(&store, "retired-ref");
     assert_denied(
         store.fetch_lap(
             "fetched-retired-ref",
@@ -390,7 +451,7 @@ fn restore_own_lap_writes_captured_lap_and_is_idempotent() {
         ),
         PublishedDenial::InvalidPublishedId,
     );
-    store.retire_published_id("server-retired").unwrap();
+    retire_server_id(&store, "server-retired");
     assert_denied(
         store.restore_own_lap(
             "server-retired",
@@ -463,7 +524,7 @@ fn record_published_sets_account_and_rejects_stale_results() {
         None
     );
 
-    store.retire_published_id("server-retired").unwrap();
+    retire_server_id(&store, "server-retired");
     save_lap(&store, "lap-3");
     assert_denied(
         store.record_published("lap-3", "acct-a", "server-retired", None),
@@ -734,6 +795,9 @@ fn published_transitions_preserve_record_and_retired_file_shapes() {
 
     let summary = store.summary_with_account("lap-1", Some("acct-a")).unwrap();
     let summary_json = serde_json::to_value(&summary).unwrap();
+    assert!(summary_json.get("published").is_none());
+    assert!(summary_json.get("published_here").is_none());
+    assert!(summary_json.get("published_elsewhere").is_none());
     assert!(summary_json.get("publishedState").is_none());
 
     store

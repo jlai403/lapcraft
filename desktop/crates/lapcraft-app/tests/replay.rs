@@ -259,7 +259,7 @@ fn fetched_lap_blocks_replay_import_save_and_remove() {
         account_id: None,
     });
     store
-        .write_fetched(
+        .fetch_lap(
             id,
             &record,
             &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),

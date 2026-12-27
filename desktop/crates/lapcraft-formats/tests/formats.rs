@@ -219,13 +219,6 @@ fn lap_record_v4_round_trips_account_id_and_reads_v3() {
     let parsed = LapRecord::from_json(legacy).unwrap();
     assert_eq!(parsed.schema_version, 3);
     assert_eq!(parsed.published.as_ref().unwrap().account_id, None);
-    assert!(
-        !parsed
-            .published
-            .as_ref()
-            .unwrap()
-            .is_active_for(Some("account-1"))
-    );
 
     let mut future = record.clone();
     future.schema_version = 5;

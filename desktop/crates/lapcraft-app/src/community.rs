@@ -89,16 +89,6 @@ pub fn fetch_lap_to_library_cancelable(
     })
 }
 
-pub fn download_fetched_replay(
-    api: &dyn CommunityApi,
-    store: &LapStore,
-    lap_id: &str,
-    resume: bool,
-    on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<u64, CommunityError> {
-    fetch_clip(api, store, lap_id, None, resume, on_progress)
-}
-
 pub fn fetch_clip(
     api: &dyn CommunityApi,
     store: &LapStore,

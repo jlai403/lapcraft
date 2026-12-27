@@ -85,6 +85,22 @@ fn save_lap(
     (store, record)
 }
 
+fn set_published_ref(
+    store: &LapStore,
+    lap_id: &str,
+    server_id: &str,
+    account_id: Option<&str>,
+    published_at: Option<&str>,
+) {
+    let mut record = store.load(lap_id).unwrap();
+    record.published = Some(PublishedRef {
+        id: server_id.to_owned(),
+        published_at: published_at.map(str::to_owned),
+        account_id: account_id.map(str::to_owned),
+    });
+    store.save(lap_id, &record).unwrap();
+}
+
 fn session(
     secrets: &Arc<MemorySecretStore>,
     token: &str,
@@ -656,13 +672,11 @@ fn upload_progress_cancel_and_retry_resume_from_recorded_part() {
     let paths = temp_paths("upload-resume");
     let (store, _) = save_lap(&paths, "lap-up", "suzuka", Some("owner_psn"));
     store
-        .mark_published(
+        .record_published(
             "lap-up",
-            Some(PublishedRef {
-                id: "lap-server-up".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
+            "acct-a",
+            "lap-server-up",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     fs::write(
@@ -711,14 +725,7 @@ fn failed_upload_part_retries_from_resumed_part() {
     let paths = temp_paths("upload-retry");
     let (store, _) = save_lap(&paths, "lap-retry", "suzuka", Some("owner_psn"));
     store
-        .mark_published(
-            "lap-retry",
-            Some(PublishedRef {
-                id: "lap-server-retry".to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-retry", "acct-a", "lap-server-retry", None)
         .unwrap();
     fs::write(
         paths.data_dir.join("laps/lap-retry/replay.mp4"),
@@ -786,14 +793,7 @@ fn auto_publish_policy_queues_new_laps_and_published_replays_only() {
     ));
     let (_, published_record) = save_lap(&paths, "lap-published", "suzuka", Some("owner_psn"));
     store
-        .mark_published(
-            "lap-published",
-            Some(PublishedRef {
-                id: "lap-1".to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-published", "acct-a", "lap-1", None)
         .unwrap();
     assert!(!auto_publish_lap_eligible(
         &store,
@@ -838,7 +838,10 @@ fn auto_publish_policy_queues_new_laps_and_published_replays_only() {
             .job(&replay_job.id)
             .is_some_and(|job| job.status == PublishStatus::Succeeded)
     });
-    store.mark_published("lap-new", None).unwrap();
+    let server_id = store.active_published_id("lap-new", "acct-a").unwrap();
+    store
+        .complete_unpublish("lap-new", "acct-a", &server_id)
+        .unwrap();
     assert!(!auto_publish_replay_eligible(
         &store, "lap-new", &weak, "acct-a"
     ));
@@ -886,13 +889,11 @@ fn permanent_replay_upload_failure_fails_job_and_retry_succeeds() {
     let paths = temp_paths("permanent-upload-fail");
     let (store, _) = save_lap(&paths, "lap-up", "suzuka", Some("owner_psn"));
     store
-        .mark_published(
+        .record_published(
             "lap-up",
-            Some(PublishedRef {
-                id: "lap-server-up".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
+            "acct-a",
+            "lap-server-up",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     fs::write(
@@ -1007,7 +1008,9 @@ fn forget_server_id_clears_completed_jobs_and_stale_upload_state() {
     let old_server = runtime.job(&old.id).unwrap().server_id.unwrap();
     assert!(runtime.job(&old.id).unwrap().upload_state.is_some());
     let calls_before = api.part_calls().len();
-    store.mark_published("lap-1", None).unwrap();
+    store
+        .complete_unpublish("lap-1", "acct-a", &old_server)
+        .unwrap();
     runtime.cancel_for_lap("lap-1");
     runtime.forget_server_id("lap-1");
     assert!(runtime.job(&old.id).is_none());
@@ -1041,16 +1044,13 @@ fn forget_server_id_clears_completed_jobs_and_stale_upload_state() {
 fn legacy_published_ref_without_account_id_does_not_upload_replay() {
     let paths = temp_paths("legacy-ref-upload");
     let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
-    store
-        .mark_published(
-            "lap-1",
-            Some(PublishedRef {
-                id: "lap-server-legacy".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: None,
-            }),
-        )
-        .unwrap();
+    set_published_ref(
+        &store,
+        "lap-1",
+        "lap-server-legacy",
+        None,
+        Some("2026-12-12T00:00:00Z"),
+    );
     fs::write(
         paths.data_dir.join("laps/lap-1/replay.mp4"),
         b"0123456789ab",
@@ -1321,14 +1321,7 @@ fn resume_state_is_scoped_by_server_id_and_account() {
     let paths = temp_paths("resume-scope-server");
     let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
     store
-        .mark_published(
-            "lap-1",
-            Some(PublishedRef {
-                id: "server-a".to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-1", "acct-a", "server-a", None)
         .unwrap();
     fs::write(
         paths.data_dir.join("laps/lap-1/replay.mp4"),
@@ -1358,14 +1351,10 @@ fn resume_state_is_scoped_by_server_id_and_account() {
     );
 
     store
-        .mark_published(
-            "lap-1",
-            Some(PublishedRef {
-                id: "server-b".to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .complete_unpublish("lap-1", "acct-a", "server-a")
+        .unwrap();
+    store
+        .record_published("lap-1", "acct-a", "server-b", None)
         .unwrap();
     let part_gate_b = gate();
     api.set_part_gate(Some((1, (part_gate_b.0.clone(), part_gate_b.1.clone()))));
@@ -1381,14 +1370,7 @@ fn resume_state_is_scoped_by_server_id_and_account() {
     let accounts_paths = temp_paths("resume-scope-account");
     let (accounts_store, _) = save_lap(&accounts_paths, "lap-2", "suzuka", Some("owner_psn"));
     accounts_store
-        .mark_published(
-            "lap-2",
-            Some(PublishedRef {
-                id: "server-shared".to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-2", "acct-a", "server-shared", None)
         .unwrap();
     fs::write(
         accounts_paths.data_dir.join("laps/lap-2/replay.mp4"),
@@ -1411,16 +1393,13 @@ fn resume_state_is_scoped_by_server_id_and_account() {
     account_runtime.request_cancel(&first.id);
     release_gate(&account_gate);
     wait_until("account upload stops", || !account_runtime.is_busy());
-    accounts_store
-        .mark_published(
-            "lap-2",
-            Some(PublishedRef {
-                id: "server-shared".to_owned(),
-                published_at: None,
-                account_id: Some("acct-b".to_owned()),
-            }),
-        )
-        .unwrap();
+    set_published_ref(
+        &accounts_store,
+        "lap-2",
+        "server-shared",
+        Some("acct-b"),
+        None,
+    );
     let other_session = session(&secrets, "token", Some("acct-b"));
     let other_runtime = PublishRuntime::with_retry_delay_ms(
         accounts_paths,
@@ -1438,14 +1417,7 @@ fn resumable_canceled_and_failed_upload_state_persists_across_restart() {
     let paths = temp_paths("persist-canceled");
     let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
     store
-        .mark_published(
-            "lap-1",
-            Some(PublishedRef {
-                id: "server-persist".to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-1", "acct-a", "server-persist", None)
         .unwrap();
     fs::write(
         paths.data_dir.join("laps/lap-1/replay.mp4"),
@@ -1499,14 +1471,7 @@ fn resumable_canceled_and_failed_upload_state_persists_across_restart() {
     let failed_paths = temp_paths("persist-failed");
     let (failed_store, _) = save_lap(&failed_paths, "lap-2", "suzuka", Some("owner_psn"));
     failed_store
-        .mark_published(
-            "lap-2",
-            Some(PublishedRef {
-                id: "server-failed".to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-2", "acct-a", "server-failed", None)
         .unwrap();
     fs::write(
         failed_paths.data_dir.join("laps/lap-2/replay.mp4"),
@@ -1558,13 +1523,11 @@ fn legacy_active_replay_job_backfills_server_id_and_resumes_upload() {
     let paths = temp_paths("legacy-replay-job");
     let (store, _) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
     store
-        .mark_published(
+        .record_published(
             "lap-1",
-            Some(PublishedRef {
-                id: "server-legacy".to_owned(),
-                published_at: Some("2026-12-12T00:00:00Z".to_owned()),
-                account_id: Some("acct-a".to_owned()),
-            }),
+            "acct-a",
+            "server-legacy",
+            Some("2026-12-12T00:00:00Z"),
         )
         .unwrap();
     fs::write(
@@ -1664,14 +1627,7 @@ fn auto_publish_replay_uses_active_account_capability() {
     let paths = temp_paths("auto-replay-capability");
     let (store, record) = save_lap(&paths, "lap-1", "suzuka", Some("owner_psn"));
     store
-        .mark_published(
-            "lap-1",
-            Some(PublishedRef {
-                id: "server-1".to_owned(),
-                published_at: None,
-                account_id: Some("acct-a".to_owned()),
-            }),
-        )
+        .record_published("lap-1", "acct-a", "server-1", None)
         .unwrap();
     fs::write(paths.data_dir.join("laps/lap-1/replay.mp4"), b"01234567").unwrap();
     assert!(auto_publish_replay_eligible(
@@ -1683,16 +1639,7 @@ fn auto_publish_replay_uses_active_account_capability() {
     assert!(!auto_publish_replay_eligible(&store, "lap-1", &record, ""));
 
     let (_, legacy_record) = save_lap(&paths, "lap-legacy", "suzuka", Some("owner_psn"));
-    store
-        .mark_published(
-            "lap-legacy",
-            Some(PublishedRef {
-                id: "server-legacy".to_owned(),
-                published_at: None,
-                account_id: None,
-            }),
-        )
-        .unwrap();
+    set_published_ref(&store, "lap-legacy", "server-legacy", None, None);
     fs::write(
         paths.data_dir.join("laps/lap-legacy/replay.mp4"),
         b"01234567",
@@ -1713,8 +1660,10 @@ fn auto_publish_replay_uses_active_account_capability() {
         other_session,
         0,
     );
-    let mut settings = Settings::default();
-    settings.auto_publish = true;
+    let settings = Settings {
+        auto_publish: true,
+        ..Settings::default()
+    };
     assert!(
         other_runtime
             .auto_publish_replay_saved(&settings, &store, "lap-1")

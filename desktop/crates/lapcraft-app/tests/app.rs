@@ -292,9 +292,6 @@ fn library_sorting_and_fastest_marker_follow_android_rules() {
         pending_bytes: 0,
         lap_count: 1,
         origin: lapcraft_formats::LapOrigin::Captured,
-        published: None,
-        published_here: false,
-        published_elsewhere: false,
         published_state: lapcraft_storage::PublishedState::default(),
     };
     let second = LapSummary {

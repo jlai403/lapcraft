@@ -34,9 +34,9 @@ pub use capture::{
 pub use capture_runtime::CaptureRuntime;
 pub use catalog::Catalog;
 pub use community::{
-    FetchReport, UnpublishReport, download_fetched_replay, download_replay_staging_path,
-    fetch_clip, fetch_lap_to_library, fetch_lap_to_library_cancelable, fetched_replay_staging_path,
-    local_remove_lap, reconcile_published_refs, restore_own_lap, unpublish_lap,
+    FetchReport, UnpublishReport, download_replay_staging_path, fetch_clip, fetch_lap_to_library,
+    fetch_lap_to_library_cancelable, fetched_replay_staging_path, local_remove_lap,
+    reconcile_published_refs, restore_own_lap, unpublish_lap,
 };
 pub use events::{
     RefreshResult, auto_tag_lap, event_suggestions, refresh_events, repair_championship_tags,

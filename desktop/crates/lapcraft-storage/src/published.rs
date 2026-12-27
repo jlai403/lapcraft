@@ -1,11 +1,14 @@
+use std::collections::BTreeSet;
 use std::fmt;
+use std::fs;
+use std::path::PathBuf;
 
 use lapcraft_formats::{
     LapOrigin, LapRecord, PublishedRef, validate_record, validate_telemetry_header,
 };
 use thiserror::Error;
 
-use crate::store::{LapError, LapStore, valid_id};
+use crate::store::{LapError, LapStore, valid_id, write_atomic};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublishedStatus {
@@ -178,6 +181,57 @@ impl PublishedState {
 }
 
 impl LapStore {
+    pub fn is_published_id_retired(&self, server_id: &str) -> bool {
+        self.read_retired_published_ids().contains(server_id)
+    }
+
+    pub fn retired_published_ids(&self) -> Vec<String> {
+        self.read_retired_published_ids().into_iter().collect()
+    }
+
+    fn retire_published_id(&self, server_id: &str) -> Result<(), LapError> {
+        if !valid_id(server_id) {
+            return Err(LapError::InvalidId);
+        }
+        let mut retired = self.read_retired_published_ids();
+        if retired.insert(server_id.to_owned()) {
+            self.write_retired_published_ids(&retired)?;
+        }
+        Ok(())
+    }
+
+    fn retired_published_path(&self) -> PathBuf {
+        self.root_dir().join("retired-published.json")
+    }
+
+    fn read_retired_published_ids(&self) -> BTreeSet<String> {
+        let Ok(text) = fs::read_to_string(self.retired_published_path()) else {
+            return BTreeSet::new();
+        };
+        serde_json::from_str::<Vec<String>>(&text)
+            .map(|ids| ids.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn write_retired_published_ids(&self, ids: &BTreeSet<String>) -> Result<(), LapError> {
+        let list: Vec<&String> = ids.iter().collect();
+        let text = serde_json::to_string_pretty(&list)
+            .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
+        write_atomic(&self.retired_published_path(), text.as_bytes())?;
+        Ok(())
+    }
+
+    pub(crate) fn reject_retired_published_ref(&self, record: &LapRecord) -> Result<(), LapError> {
+        if record
+            .published
+            .as_ref()
+            .is_some_and(|published| self.is_published_id_retired(&published.id))
+        {
+            return Err(LapError::PublishedIdRetired);
+        }
+        Ok(())
+    }
+
     pub fn published_state(
         &self,
         lap_id: &str,
