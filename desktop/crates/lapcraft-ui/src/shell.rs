@@ -24,6 +24,13 @@ use crate::app::{AppState, NoticeKind, QuitWarningKind};
 
 pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
+fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    let bytes = include_bytes!("../../../../docs/branding/ic_launcher_playstore.png");
+    image::load_from_memory(bytes)
+        .ok()
+        .map(|image| Arc::new(image.to_rgba8()))
+}
+
 #[derive(Clone)]
 pub(crate) struct ActivationConfig {
     pub(crate) policy: Arc<dyn ActivationPolicy>,
@@ -548,11 +555,13 @@ impl Shell {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
-        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
         let build = BuildInfo::current();
         let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1080.), px(700.))),
+                icon: window_icon(),
                 titlebar: Some(TitlebarOptions {
                     title: Some(build.app_name.into()),
                     ..Default::default()

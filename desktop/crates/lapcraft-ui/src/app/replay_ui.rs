@@ -1365,7 +1365,7 @@ impl AppState {
                             .child(
                                 div()
                                     .ml_auto()
-                                    .text_size(px(10.))
+                                    .text_size(px(11.))
                                     .font_family(theme::MONO)
                                     .text_color(rgb(theme::MUTED_DIM))
                                     .child("Esc"),
@@ -1632,10 +1632,13 @@ impl AppState {
                         ),
                     )
                     .child(
-                        action_button("save-clip", "Save clip", "⌘S", screen.save_enabled())
-                            .on_click(
-                                cx.listener(|this, _, _window, cx| this.save_replay_clip(cx)),
-                            ),
+                        action_button(
+                            "save-clip",
+                            "Save clip",
+                            mod_shortcut("S"),
+                            screen.save_enabled(),
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| this.save_replay_clip(cx))),
                     );
                 if manual || matches!(auto_sync, AutoSyncState::Failed) {
                     buttons = div()
@@ -1653,12 +1656,19 @@ impl AppState {
                             ),
                         )
                         .child(
-                            action_button("step-second-back", "−1 s", "⇧←", false).on_click(
-                                cx.listener(|this, _, _window, cx| this.replay_nudge_ms(-1000, cx)),
-                            ),
+                            action_button("step-second-back", "−1 s", shift_shortcut("←"), false)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.replay_nudge_ms(-1000, cx)
+                                })),
                         )
                         .child(
-                            action_button("step-second-forward", "+1 s", "⇧→", false).on_click(
+                            action_button(
+                                "step-second-forward",
+                                "+1 s",
+                                shift_shortcut("→"),
+                                false,
+                            )
+                            .on_click(
                                 cx.listener(|this, _, _window, cx| this.replay_nudge_ms(1000, cx)),
                             ),
                         )
@@ -1670,10 +1680,15 @@ impl AppState {
                             ),
                         )
                         .child(
-                            action_button("save-clip", "Save clip", "⌘S", screen.save_enabled())
-                                .on_click(
-                                    cx.listener(|this, _, _window, cx| this.save_replay_clip(cx)),
-                                ),
+                            action_button(
+                                "save-clip",
+                                "Save clip",
+                                mod_shortcut("S"),
+                                screen.save_enabled(),
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _window, cx| this.save_replay_clip(cx)),
+                            ),
                         );
                 }
             }
@@ -1737,7 +1752,11 @@ impl AppState {
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
-                    .child("←→ frame step · Shift←→ 1 s · T retry · M manual · F review frames · A quality · P preset · ⌘S save · Esc back"),
+                    .child(format!(
+                        "←→ frame step · {shift}←→ 1 s · T retry · M manual · F review frames · A quality · P preset · {save} save · Esc back",
+                        shift = shift_modifier(),
+                        save = mod_shortcut("S")
+                    )),
             )
     }
 
@@ -1778,7 +1797,7 @@ impl AppState {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.))
+                                .text_size(px(11.))
                                 .text_color(rgb(theme::MUTED_DIM))
                                 .child("No frame"),
                         );
@@ -1789,7 +1808,7 @@ impl AppState {
                         .px(px(4.))
                         .pb(px(3.))
                         .font_family(theme::MONO)
-                        .text_size(px(9.))
+                        .text_size(px(11.))
                         .text_color(rgb(if probe.timer_ms.is_some() {
                             theme::MINT
                         } else {
@@ -2054,7 +2073,7 @@ impl AppState {
                             .pb(px(6.))
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(px(11.))
                                     .font_family(theme::MONO)
                                     .text_color(rgb(theme::MUTED_DIM))
                                     .child("TIMER"),
@@ -2161,7 +2180,7 @@ fn warning_banner(text: impl Into<String>) -> Div {
         .px(px(12.))
         .py(px(8.))
         .rounded_md()
-        .bg(rgba(0x26fbbf24))
+        .bg(theme::tint(0xfbbf24, 0x26))
         .text_size(px(12.))
         .text_color(rgb(theme::AMBER))
         .child(text.into())
@@ -2186,14 +2205,14 @@ fn replay_still_pane(
                 .child(
                     div()
                         .font_family(theme::MONO)
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .text_color(rgb(theme::MUTED_DIM))
                         .child(label),
                 )
                 .child(
                     div()
                         .font_family(theme::MONO)
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .text_color(rgb(theme::MUTED))
                         .child(
                             clip_ms
@@ -2304,14 +2323,14 @@ fn replay_trim_strip(range: Option<TrimRange>, duration_ms: i64, manual: bool) -
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .font_family(theme::MONO)
                         .text_color(rgb(theme::MUTED_DIM))
                         .child(if manual { "FRAME RULER" } else { "TRIM STRIP" }),
                 )
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .font_family(theme::MONO)
                         .text_color(rgb(theme::MUTED))
                         .child(format!(
@@ -2342,7 +2361,7 @@ fn replay_trim_strip(range: Option<TrimRange>, duration_ms: i64, manual: bool) -
                         .bottom(px(0.))
                         .left(relative(start_fraction))
                         .w(relative(selected))
-                        .bg(rgba(0x4034d399)),
+                        .bg(theme::tint(0x34d399, 0x40)),
                 )
                 .child(
                     div()
@@ -2367,7 +2386,7 @@ fn replay_trim_strip(range: Option<TrimRange>, duration_ms: i64, manual: bool) -
         div()
             .flex()
             .justify_between()
-            .text_size(px(10.))
+            .text_size(px(11.))
             .font_family(theme::MONO)
             .text_color(rgb(theme::MUTED_DIM))
             .child("0:00.000")

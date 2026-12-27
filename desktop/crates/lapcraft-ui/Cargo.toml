@@ -14,7 +14,7 @@ lapcraft-formats = { path = "../lapcraft-formats" }
 lapcraft-media = { path = "../lapcraft-media" }
 lapcraft-platform = { path = "../lapcraft-platform" }
 lapcraft-playback = { path = "../lapcraft-playback" }
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 lapcraft-storage = { path = "../lapcraft-storage" }
 time = { version = "0.3", features = ["formatting"] }
 

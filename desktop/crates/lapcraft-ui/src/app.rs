@@ -209,14 +209,43 @@ impl Section {
         }
     }
 
-    fn shortcut(self) -> &'static str {
-        match self {
-            Self::Library => "⌘1",
-            Self::Community => "⌘2",
-            Self::Record => "⌘3",
-            Self::Settings => "⌘4",
-        }
+    fn shortcut(self) -> String {
+        let key = match self {
+            Self::Library => "1",
+            Self::Community => "2",
+            Self::Record => "3",
+            Self::Settings => "4",
+        };
+        mod_shortcut(key)
     }
+}
+
+pub(crate) fn secondary_modifier() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl+"
+    }
+}
+
+pub(crate) fn shift_modifier() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⇧"
+    } else {
+        "Shift+"
+    }
+}
+
+pub(crate) fn mod_shortcut(key: &str) -> String {
+    format!("{}{key}", secondary_modifier())
+}
+
+pub(crate) fn shift_shortcut(key: &str) -> String {
+    format!("{}{key}", shift_modifier())
+}
+
+pub(crate) fn mod_shift_shortcut(key: &str) -> String {
+    format!("{}{}{key}", secondary_modifier(), shift_modifier())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +308,21 @@ pub(crate) enum NoticeKind {
 struct Notice {
     text: String,
     kind: NoticeKind,
+    expires_at: Instant,
+}
+
+impl Notice {
+    fn new(text: impl Into<String>, kind: NoticeKind) -> Self {
+        let ttl = match kind {
+            NoticeKind::Info | NoticeKind::Success => Duration::from_millis(3500),
+            NoticeKind::Error => Duration::from_millis(7000),
+        };
+        Self {
+            text: text.into(),
+            kind,
+            expires_at: Instant::now() + ttl,
+        }
+    }
 }
 
 struct UpdateCheckMessage {
@@ -1779,7 +1823,13 @@ impl AppState {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let mut changed = self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| Instant::now() >= notice.expires_at);
+        if changed {
+            self.notice = None;
+        }
         if let Some(player) = self.player.as_mut() {
             changed |= player.tick_playback();
         }
@@ -1804,17 +1854,18 @@ impl AppState {
                             {
                                 self.set_notice(error, NoticeKind::Error);
                             } else {
-                                self.notice = Some(Notice {
-                                    text: format!(
+                                let kind = if report.failed > 0 {
+                                    NoticeKind::Info
+                                } else {
+                                    NoticeKind::Success
+                                };
+                                self.set_notice(
+                                    format!(
                                         "Backup imported: {} laps, {} skipped, {} failed",
                                         report.laps, report.skipped, report.failed
                                     ),
-                                    kind: if report.failed > 0 {
-                                        NoticeKind::Info
-                                    } else {
-                                        NoticeKind::Success
-                                    },
-                                });
+                                    kind,
+                                );
                             }
                             self.refresh_library();
                             self.backfill_library_metadata();
@@ -1822,10 +1873,7 @@ impl AppState {
                             cx.notify();
                         }
                         Err(error) => {
-                            self.notice = Some(Notice {
-                                text: error,
-                                kind: NoticeKind::Error,
-                            });
+                            self.set_notice(error, NoticeKind::Error);
                         }
                     }
                 }
@@ -1833,10 +1881,7 @@ impl AppState {
                 Err(TryRecvError::Disconnected) => {
                     self.import_task = None;
                     changed = true;
-                    self.notice = Some(Notice {
-                        text: "Backup import stopped unexpectedly".to_owned(),
-                        kind: NoticeKind::Error,
-                    });
+                    self.set_notice("Backup import stopped unexpectedly", NoticeKind::Error);
                 }
             }
         }
@@ -1975,10 +2020,10 @@ impl AppState {
             } => {
                 self.auto_tag_saved_lap(&lap_id);
                 self.refresh_library();
-                self.notice = Some(Notice {
-                    text: format!("Lap saved · {}", format_lap_time(lap_time_ms)),
-                    kind: NoticeKind::Success,
-                });
+                self.set_notice(
+                    format!("Lap saved · {}", format_lap_time(lap_time_ms)),
+                    NoticeKind::Success,
+                );
                 if self.settings.open_edit_after_capture {
                     self.open_edit_lap(&lap_id, window, cx);
                 }
@@ -1986,10 +2031,7 @@ impl AppState {
                 self.auto_publish_saved_lap(&lap_id, cx);
             }
             CaptureEvent::Error(error) => {
-                self.notice = Some(Notice {
-                    text: error,
-                    kind: NoticeKind::Error,
-                });
+                self.set_notice(error, NoticeKind::Error);
             }
             CaptureEvent::Stopped => {}
         }
@@ -2133,10 +2175,7 @@ impl AppState {
     }
 
     pub(crate) fn set_notice(&mut self, text: impl Into<String>, kind: NoticeKind) {
-        self.notice = Some(Notice {
-            text: text.into(),
-            kind,
-        });
+        self.notice = Some(Notice::new(text, kind));
     }
 
     #[cfg(test)]
@@ -6247,50 +6286,6 @@ impl AppState {
                     .flex_1()
                     .gap(px(4.))
                     .p(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .px(px(8.))
-                            .pb(px(20.))
-                            .child(
-                                div()
-                                    .w(px(28.))
-                                    .h(px(28.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_md()
-                                    .bg(rgb(theme::MINT))
-                                    .text_color(rgb(0x04130d))
-                                    .font_weight(FontWeight::BLACK)
-                                    .text_size(px(15.))
-                                    .child("L"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::BLACK)
-                                            .text_size(px(19.))
-                                            .text_color(rgb(theme::TEXT))
-                                            .child(build.app_name),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.))
-                                            .font_family(theme::MONO)
-                                            .text_color(rgb(theme::MUTED_DIM))
-                                            .child(format!(
-                                                "DESKTOP {}",
-                                                build.channel.as_str().to_ascii_uppercase()
-                                            )),
-                                    ),
-                            ),
-                    )
                     .children(Section::ALL.iter().enumerate().map(|(index, section)| {
                         let section = *section;
                         let handle = self.nav_handles[index].clone();
@@ -6302,7 +6297,7 @@ impl AppState {
                             None
                         };
                         let bg = if active {
-                            rgba(0x2634d399)
+                            theme::tint(0x34d399, 0x26)
                         } else if focused {
                             rgb(theme::PANEL_RAISED)
                         } else {
@@ -6373,7 +6368,7 @@ impl AppState {
                                     }))
                                     .child(
                                         div()
-                                            .text_size(px(10.))
+                                            .text_size(px(11.))
                                             .font_family(theme::MONO)
                                             .text_color(rgb(theme::MUTED_DIM))
                                             .child(section.shortcut()),
@@ -6394,7 +6389,13 @@ impl AppState {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(dot_color)))
+                            .child(
+                                div()
+                                    .w(px(10.))
+                                    .h(px(10.))
+                                    .rounded_full()
+                                    .bg(rgb(dot_color)),
+                            )
                             .child(
                                 div()
                                     .text_size(px(12.))
@@ -6403,31 +6404,21 @@ impl AppState {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded_md()
-                                    .bg(rgba(0x2638bdf8))
-                                    .text_color(rgb(theme::CYAN))
-                                    .text_size(px(10.))
-                                    .font_family(theme::MONO)
-                                    .child(format!(
-                                        "{} {}",
-                                        build.channel.as_str().to_ascii_uppercase(),
-                                        build.version
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(theme::MUTED_DIM))
-                                    .child("Ad-hoc build"),
-                            ),
+                        div().flex().items_center().child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded_md()
+                                .bg(theme::tint(0x38bdf8, 0x26))
+                                .text_color(rgb(theme::CYAN))
+                                .text_size(px(11.))
+                                .font_family(theme::MONO)
+                                .child(format!(
+                                    "{} {}",
+                                    build.channel.as_str().to_ascii_uppercase(),
+                                    build.version
+                                )),
+                        ),
                     ),
             )
     }
@@ -6448,6 +6439,7 @@ impl AppState {
 
         let toolbar = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(12.))
@@ -6487,6 +6479,7 @@ impl AppState {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(8.))
                     .child(
@@ -6568,13 +6561,13 @@ impl AppState {
                 .px(px(12.))
                 .py(px(8.))
                 .rounded_md()
-                .bg(rgba(0x2638bdf8))
+                .bg(theme::tint(0x38bdf8, 0x26))
                 .text_size(px(12.))
                 .text_color(rgb(theme::CYAN))
                 .child(text)
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .font_family(theme::MONO)
                         .text_color(rgb(theme::MUTED))
                         .child("Enter pick · Esc cancel"),
@@ -6597,20 +6590,6 @@ impl AppState {
                         .flex_col()
                         .items_center()
                         .gap(px(12.))
-                        .child(
-                            div()
-                                .w(px(44.))
-                                .h(px(44.))
-                                .rounded_lg()
-                                .bg(rgba(0x2634d399))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(rgb(theme::MINT))
-                                .font_family(theme::MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .child("G7"),
-                        )
                         .child(
                             div()
                                 .font_weight(FontWeight::BOLD)
@@ -6666,20 +6645,6 @@ impl AppState {
                         .flex_col()
                         .items_center()
                         .gap(px(12.))
-                        .child(
-                            div()
-                                .w(px(44.))
-                                .h(px(44.))
-                                .rounded_lg()
-                                .bg(rgba(0x2634d399))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(rgb(theme::MINT))
-                                .font_family(theme::MONO)
-                                .font_weight(FontWeight::BOLD)
-                                .child("G7"),
-                        )
                         .child(div().font_weight(FontWeight::BOLD).text_size(px(20.)).child("No laps yet"))
                         .child(
                             div()
@@ -6878,10 +6843,15 @@ impl AppState {
                     if self.compare_mode
                         && self.compare_primary_id.as_deref() == Some(summary.lap_id.as_str())
                     {
-                        badges = badges.child(pill("Primary", theme::MINT, rgba(0x2634d399)));
+                        badges =
+                            badges.child(pill("Primary", theme::MINT, theme::tint(0x34d399, 0x26)));
                     }
                     if is_fastest {
-                        badges = badges.child(pill("Fastest", theme::AMBER, rgba(0x33fbbf24)));
+                        badges = badges.child(pill(
+                            "Fastest",
+                            theme::AMBER,
+                            theme::tint(0xfbbf24, 0x33),
+                        ));
                     }
                     if summary.origin == LapOrigin::Fetched {
                         badges = badges
@@ -6893,17 +6863,24 @@ impl AppState {
                             ));
                     }
                     if let Some(label) = published_pill_label(summary.published_state.status()) {
-                        badges = badges.child(pill(label, theme::CYAN, rgba(0x2638bdf8)));
+                        badges =
+                            badges.child(pill(label, theme::CYAN, theme::tint(0x38bdf8, 0x26)));
                     }
                     if summary.has_replay {
-                        badges = badges.child(pill("Replay", theme::CYAN, rgba(0x2638bdf8)));
+                        badges =
+                            badges.child(pill("Replay", theme::CYAN, theme::tint(0x38bdf8, 0x26)));
                     }
                     if summary.replay_pending {
-                        badges = badges.child(pill("Pending", theme::AMBER, rgba(0x26fbbf24)));
+                        badges = badges.child(pill(
+                            "Pending",
+                            theme::AMBER,
+                            theme::tint(0xfbbf24, 0x26),
+                        ));
                     }
                     if let Some(tyre) = summary.tyre {
                         let color = theme::TYRE_COLORS[tyre as usize % theme::TYRE_COLORS.len()];
-                        badges = badges.child(pill(tyre.code(), color, rgba(0x1a1a2226)));
+                        badges =
+                            badges.child(pill(tyre.code(), color, theme::tint(0x1a2226, 0x1a)));
                     }
                     if let Some(event) = summary.event.as_ref() {
                         badges = badges.child(pill(
@@ -6934,12 +6911,12 @@ impl AppState {
                         .rounded_md()
                         .border_1()
                         .border_color(if is_selected {
-                            rgba(0x4034d399)
+                            theme::tint(0x34d399, 0x59)
                         } else {
                             rgba(0x00000000)
                         })
                         .bg(if is_selected {
-                            rgb(theme::PANEL_RAISED)
+                            theme::tint(0x34d399, 0x14)
                         } else {
                             rgb(theme::PANEL)
                         })
@@ -6948,11 +6925,6 @@ impl AppState {
                         .on_click(cx.listener(move |this, _, _window, cx| {
                             this.library_selected = index;
                             this.activate_library_row(&lap_id, cx);
-                        }))
-                        .child(div().w(px(4.)).h(px(36.)).rounded_md().bg(if is_selected {
-                            rgb(theme::MINT)
-                        } else {
-                            rgba(0x00000000)
                         }))
                         .child(
                             div()
@@ -6969,6 +6941,7 @@ impl AppState {
                                 .flex_col()
                                 .gap(px(3.))
                                 .flex_1()
+                                .min_w(px(0.))
                                 .child(
                                     div()
                                         .font_weight(FontWeight::MEDIUM)
@@ -7018,6 +6991,7 @@ impl AppState {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(10.))
@@ -7035,7 +7009,7 @@ impl AppState {
                                     })),
                             )
                             .child(
-                                action_button("export-library", "Export", "⌘E", false)
+                                action_button("export-library", "Export", mod_shortcut("E"), false)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_export_archive(window, cx)
                                     })),
@@ -7045,7 +7019,10 @@ impl AppState {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(theme::MUTED_DIM))
-                            .child("↑↓ select · Enter open · E edit · R replay · K compare · I import · S sort · Delete remove · ⌘K commands"),
+                            .child(format!(
+                                "↑↓ select · Enter open · E edit · R replay · K compare · I import · S sort · Delete remove · {} commands",
+                                mod_shortcut("K")
+                            )),
                     ),
             )
     }
@@ -7105,7 +7082,7 @@ impl AppState {
                 panel()
                     .p(px(16.))
                     .border_color(rgb(theme::AMBER))
-                    .bg(rgba(0x22fbbf24))
+                    .bg(theme::tint(0xfbbf24, 0x22))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -7123,7 +7100,7 @@ impl AppState {
                             ),
                     )
                     .child(
-                        action_button("open-settings", "Open Settings", "⌘4", true)
+                        action_button("open-settings", "Open Settings", mod_shortcut("4"), true)
                             .on_click(cx.listener(|this, _, window, cx| this.set_section(Section::Settings, window, cx))),
                     ),
             )
@@ -7183,7 +7160,7 @@ impl AppState {
                     )
                     .child(
                         div()
-                            .text_size(px(9.))
+                            .text_size(px(11.))
                             .text_color(rgb(theme::MUTED_DIM))
                             .child("GEAR"),
                     ),
@@ -7222,7 +7199,7 @@ impl AppState {
                 .gap(px(4.))
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .font_family(theme::MONO)
                         .text_color(rgb(theme::MUTED_DIM))
                         .child(label),
@@ -7263,7 +7240,7 @@ impl AppState {
                     .items_center()
                     .px(px(10.))
                     .rounded_md()
-                    .bg(rgba(0x26f43f5e))
+                    .bg(theme::tint(0xf43f5e, 0x26))
                     .text_size(px(11.))
                     .font_family(theme::MONO)
                     .text_color(rgb(theme::RED))
@@ -7421,7 +7398,7 @@ impl AppState {
                             .px(px(12.))
                             .py(px(8.))
                             .rounded_md()
-                            .bg(if color == theme::RED { rgba(0x26f43f5e) } else { rgba(0x2634d399) })
+                            .bg(if color == theme::RED { theme::tint(0xf43f5e, 0x26) } else { theme::tint(0x34d399, 0x26) })
                             .text_size(px(13.))
                             .text_color(rgb(color))
                             .child(text)
@@ -7465,7 +7442,10 @@ impl AppState {
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
-                    .child("C connect · L capture or cancel · ⌘1 Library · Enter opens a lap when a row is selected"),
+                    .child(format!(
+                        "C connect · L capture or cancel · {} Library · Enter opens a lap when a row is selected",
+                        mod_shortcut("1")
+                    )),
             )
     }
 
@@ -7551,7 +7531,13 @@ impl AppState {
                     .gap(px(8.))
                     .child(details)
                     .child(
-                        action_button("settings-refresh-owner", "Refresh", "⇧F", false).on_click(
+                        action_button(
+                            "settings-refresh-owner",
+                            "Refresh",
+                            shift_shortcut("F"),
+                            false,
+                        )
+                        .on_click(
                             cx.listener(|this, _, _window, cx| this.refresh_owner_profile(cx)),
                         ),
                     ),
@@ -7573,16 +7559,21 @@ impl AppState {
                         .gap(px(8.))
                         .child(div().w(px(190.)).child(self.owner_field.clone()))
                         .child(
-                            action_button("save-owner-psn", "Save", "⇧P", true).on_click(
-                                cx.listener(|this, _, window, cx| this.save_owner_psn(window, cx)),
-                            ),
+                            action_button("save-owner-psn", "Save", shift_shortcut("P"), true)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_owner_psn(window, cx)
+                                })),
                         )
                         .child(
-                            action_button("clear-owner-profile", "Remove", "⇧O", false).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.clear_owner_profile(window, cx)
-                                }),
-                            ),
+                            action_button(
+                                "clear-owner-profile",
+                                "Remove",
+                                shift_shortcut("O"),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.clear_owner_profile(window, cx),
+                            )),
                         ),
                 ),
             )
@@ -7613,14 +7604,14 @@ impl AppState {
                                 .child(self.gridstats_field.clone()),
                         )
                         .child(
-                            action_button("save-gridstats-key", "Save", "⇧K", true).on_click(
+                            action_button("save-gridstats-key", "Save", shift_shortcut("K"), true).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.save_gridstats_key(window, cx)
                                 }),
                             ),
                         )
                         .child(
-                            action_button("clear-gridstats-key", "Clear", "⇧C", false).on_click(
+                            action_button("clear-gridstats-key", "Clear", shift_shortcut("C"), false).on_click(
                                 cx.listener(|this, _, window, cx| {
                                     this.clear_gridstats_key(window, cx)
                                 }),
@@ -7653,7 +7644,7 @@ impl AppState {
             div()
                 .pt(px(10.))
                 .pb(px(4.))
-                .text_size(px(10.))
+                .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(rgb(theme::MUTED_DIM))
                 .child("SAVED PROFILES"),
@@ -7731,10 +7722,9 @@ impl AppState {
                                             .text_size(px(13.))
                                             .child(profile.nickname.clone()),
                                     )
-                                    .children(
-                                        is_owner
-                                            .then(|| pill("Owner", theme::MINT, rgba(0x2634d399))),
-                                    ),
+                                    .children(is_owner.then(|| {
+                                        pill("Owner", theme::MINT, theme::tint(0x34d399, 0x26))
+                                    })),
                             )
                             .child(
                                 div()
@@ -7761,7 +7751,7 @@ impl AppState {
                         } else {
                             "Refresh profiles"
                         },
-                        "⇧U",
+                        shift_shortcut("U"),
                         false,
                     )
                     .on_click(cx.listener(|this, _, _window, cx| this.refresh_stale_profiles(cx))),
@@ -7814,7 +7804,7 @@ impl AppState {
                             } else {
                                 "Refresh events"
                             },
-                            "⇧R",
+                            shift_shortcut("R"),
                             false,
                         )
                         .on_click(cx.listener(|this, _, _window, cx| {
@@ -7842,6 +7832,8 @@ impl AppState {
             .flex()
             .flex_col()
             .flex_1()
+            .w_full()
+            .min_w(px(0.))
             .h_full()
             .min_h(px(0.))
             .overflow_y_scroll()
@@ -8163,7 +8155,7 @@ impl AppState {
                         .id("settings-privacy-copy-diagnostics")
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _window, cx| this.copy_diagnostics(cx)))
-                        .child(pill("Copy", theme::MINT, rgba(0x2634d399))),
+                        .child(pill("Copy", theme::MINT, theme::tint(0x34d399, 0x26))),
                     ),
             )
             .children(developer.then(|| {
@@ -8194,7 +8186,7 @@ impl AppState {
                             action_button(
                                 "toggle-analytics-internal",
                                 if analytics_internal { "On" } else { "Off" },
-                                "⇧J",
+                                shift_shortcut("J"),
                                 analytics_internal,
                             )
                             .on_click(cx.listener(|this, _, _window, cx| {
@@ -8277,7 +8269,7 @@ impl AppState {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_import_from_settings(window, cx)
                         }))
-                        .child(pill("Open", theme::MINT, rgba(0x2634d399))),
+                        .child(pill("Open", theme::MINT, theme::tint(0x34d399, 0x26))),
                     )
                     .child(
                         settings_row(
@@ -8289,7 +8281,7 @@ impl AppState {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_export_from_settings(window, cx)
                         }))
-                        .child(pill("Open", theme::MINT, rgba(0x2634d399))),
+                        .child(pill("Open", theme::MINT, theme::tint(0x34d399, 0x26))),
                     )
                     .child({
                         let mut row = settings_row("Check for updates", update_description)
@@ -8325,7 +8317,7 @@ impl AppState {
                         .id("settings-copy-diagnostics")
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _window, cx| this.copy_diagnostics(cx)))
-                        .child(pill("Copy", theme::MINT, rgba(0x2634d399))),
+                        .child(pill("Copy", theme::MINT, theme::tint(0x34d399, 0x26))),
                     ),
             )
             .child(
@@ -8376,7 +8368,10 @@ impl AppState {
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
-                    .child("Press ⌘K for every setting change and other named commands."),
+                    .child(format!(
+                        "Press {} for every setting change and other named commands.",
+                        mod_shortcut("K")
+                    )),
             )
     }
 }
@@ -8528,7 +8523,7 @@ fn pill(text: &str, fg: u32, bg: gpui::Rgba) -> Div {
         .rounded_md()
         .bg(bg)
         .text_color(rgb(fg))
-        .text_size(px(10.))
+        .text_size(px(11.))
         .font_family(theme::MONO)
         .font_weight(FontWeight::MEDIUM)
         .child(text.to_owned())
@@ -8537,11 +8532,12 @@ fn pill(text: &str, fg: u32, bg: gpui::Rgba) -> Div {
 fn action_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
-    hint: &'static str,
+    hint: impl Into<SharedString>,
     primary: bool,
 ) -> gpui::Stateful<Div> {
     let id = id.into();
     let label: SharedString = label.into();
+    let hint: SharedString = hint.into();
     let bg = if primary {
         rgb(theme::MINT)
     } else {
@@ -8558,7 +8554,7 @@ fn action_button(
         .items_center()
         .gap(px(8.))
         .h(px(36.))
-        .px(px(14.))
+        .px(px(12.))
         .rounded_md()
         .border_1()
         .border_color(if primary {
@@ -8576,18 +8572,18 @@ fn action_button(
     if !hint.is_empty() {
         button = button.child(
             div()
-                .px(px(5.))
+                .px(px(4.))
                 .py(px(1.))
                 .rounded_md()
                 .bg(if primary {
-                    rgba(0x2604130d)
+                    theme::tint(0x04130d, 0x26)
                 } else {
                     rgb(theme::BACKGROUND)
                 })
-                .text_size(px(10.))
+                .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(if primary {
-                    rgba(0xcc04130d)
+                    theme::tint(0x04130d, 0xcc)
                 } else {
                     rgb(theme::MUTED)
                 })
@@ -8609,14 +8605,14 @@ fn bar_row(label: &'static str, fraction: f32, color: u32, value: String) -> Div
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .font_family(theme::MONO)
                         .text_color(rgb(theme::MUTED_DIM))
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .font_family(theme::MONO)
                         .text_color(rgb(theme::MUTED))
                         .child(value),
@@ -8645,7 +8641,7 @@ fn meta_item(label: &'static str, value: String) -> Div {
         .gap(px(6.))
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(rgb(theme::MUTED_DIM))
                 .child(label),
@@ -8663,13 +8659,15 @@ fn settings_panel(title: &'static str) -> Div {
     panel()
         .flex()
         .flex_col()
+        .w_full()
+        .min_w(px(0.))
         .px(px(16.))
         .py(px(12.))
         .gap(px(2.))
         .child(
             div()
                 .pb(px(6.))
-                .text_size(px(10.))
+                .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(rgb(theme::MUTED_DIM))
                 .child(title),
@@ -8748,6 +8746,7 @@ fn settings_row(title: impl Into<SharedString>, description: impl Into<SharedStr
                 .flex_col()
                 .gap(px(3.))
                 .flex_1()
+                .min_w(px(0.))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -8784,7 +8783,7 @@ fn segment_button(
             rgb(theme::HAIRLINE)
         })
         .bg(if active {
-            rgba(0x2634d399)
+            theme::tint(0x34d399, 0x26)
         } else {
             rgb(theme::PANEL_RAISED)
         })
@@ -8894,6 +8893,7 @@ impl AppState {
             ));
         let mut controls = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(6.))
             .child(
@@ -8915,7 +8915,7 @@ impl AppState {
                 })),
             )
             .child(
-                action_button("compare-prev-brake", "Brake −", "⇧N", false)
+                action_button("compare-prev-brake", "Brake −", shift_shortcut("N"), false)
                     .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(-1, cx))),
             )
             .child(
@@ -8935,11 +8935,11 @@ impl AppState {
         }
         controls = controls
             .child(
-                action_button("compare-big-back", "−1s", "⇧←", false)
+                action_button("compare-big-back", "−1s", shift_shortcut("←"), false)
                     .on_click(cx.listener(|this, _, _window, cx| this.step_player(-1000, cx))),
             )
             .child(
-                action_button("compare-big-forward", "+1s", "⇧→", false)
+                action_button("compare-big-forward", "+1s", shift_shortcut("→"), false)
                     .on_click(cx.listener(|this, _, _window, cx| this.step_player(1000, cx))),
             )
             .child(
@@ -8993,12 +8993,14 @@ impl AppState {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
                     .child(controls)
                     .child(
                         div()
+                            .ml_auto()
                             .flex()
                             .flex_col()
                             .items_end()
@@ -9250,7 +9252,7 @@ impl AppState {
             .child(
                 div()
                     .ml_auto()
-                    .text_size(px(10.))
+                    .text_size(px(11.))
                     .font_family(theme::MONO)
                     .text_color(rgb(theme::MUTED_DIM))
                     .child("Esc"),
@@ -9274,27 +9276,29 @@ impl AppState {
                 pill(
                     tyre.label(),
                     theme::TYRE_COLORS[tyre as usize % theme::TYRE_COLORS.len()],
-                    rgba(0x1a1a2226),
+                    theme::tint(0x1a2226, 0x1a),
                 )
             }))
             .children(setup.map(|text| pill(&text, theme::MUTED, rgb(theme::PANEL_RAISED))))
             .children(
                 player
                     .has_replay
-                    .then(|| pill("Replay saved", theme::CYAN, rgba(0x2638bdf8))),
+                    .then(|| pill("Replay saved", theme::CYAN, theme::tint(0x38bdf8, 0x26))),
             )
             .children(
                 (record.origin == LapOrigin::Fetched)
                     .then(|| pill("Read-only", theme::MUTED_DIM, rgb(theme::PANEL_RAISED))),
             )
-            .children(published_pill.map(|label| pill(label, theme::CYAN, rgba(0x2638bdf8))))
+            .children(
+                published_pill.map(|label| pill(label, theme::CYAN, theme::tint(0x38bdf8, 0x26))),
+            )
             .children(
                 player
                     .replay
                     .as_ref()
                     .map(|replay| replay.is_looping())
                     .unwrap_or(player.looping)
-                    .then(|| pill("Loop", theme::AMBER, rgba(0x26fbbf24))),
+                    .then(|| pill("Loop", theme::AMBER, theme::tint(0xfbbf24, 0x26))),
             )
             .children(
                 ghost_summary
@@ -9429,6 +9433,7 @@ impl AppState {
 
         let mut controls = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(6.))
             .child(
@@ -9450,7 +9455,7 @@ impl AppState {
                 })),
             )
             .child(
-                action_button("prev-brake", "Brake −", "⇧N", false)
+                action_button("prev-brake", "Brake −", shift_shortcut("N"), false)
                     .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(-1, cx))),
             )
             .child(
@@ -9475,11 +9480,11 @@ impl AppState {
             .unwrap_or(player.looping);
         controls = controls
             .child(
-                action_button("big-step-back", "−1s", "⇧←", false)
+                action_button("big-step-back", "−1s", shift_shortcut("←"), false)
                     .on_click(cx.listener(|this, _, _window, cx| this.step_player(-1000, cx))),
             )
             .child(
-                action_button("big-step-forward", "+1s", "⇧→", false)
+                action_button("big-step-forward", "+1s", shift_shortcut("→"), false)
                     .on_click(cx.listener(|this, _, _window, cx| this.step_player(1000, cx))),
             )
             .child(
@@ -9509,34 +9514,40 @@ impl AppState {
                 )
                 .on_click(cx.listener(|this, _, _window, cx| this.cycle_ruler_zoom(cx))),
             );
-        let mut times = div().flex().flex_col().items_end().gap(px(2.)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .font_family(theme::MONO)
-                        .text_color(rgb(theme::MUTED_DIM))
-                        .child("LAP"),
-                )
-                .child(
-                    div()
-                        .font_family(theme::MONO)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(14.))
-                        .text_color(rgb(theme::MINT))
-                        .child(format_clock(lap_ms)),
-                )
-                .child(
-                    div()
-                        .font_family(theme::MONO)
-                        .text_size(px(11.))
-                        .text_color(rgb(theme::MUTED_DIM))
-                        .child(format!("/ {}", format_clock(record.lap_time_ms))),
-                ),
-        );
+        let mut times = div()
+            .ml_auto()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(theme::MONO)
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child("LAP"),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.))
+                            .text_color(rgb(theme::MINT))
+                            .child(format_clock(lap_ms)),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child(format!("/ {}", format_clock(record.lap_time_ms))),
+                    ),
+            );
         if let Some(replay) = player.replay.as_ref() {
             let clip_ms = player.clip_ms().clamp(0, i32::MAX as i64) as i32;
             let clip_end = replay.bounds().1.as_millis().min(i32::MAX as u128) as i32;
@@ -9547,7 +9558,7 @@ impl AppState {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .font_family(theme::MONO)
                             .text_color(rgb(theme::MUTED_DIM))
                             .child("CLIP"),
@@ -9576,6 +9587,7 @@ impl AppState {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
@@ -9741,7 +9753,7 @@ impl AppState {
                             )
                             .child(
                                 div()
-                                    .text_size(px(9.))
+                                    .text_size(px(11.))
                                     .text_color(rgb(theme::MUTED_DIM))
                                     .child("GEAR"),
                             ),
@@ -9788,7 +9800,7 @@ impl AppState {
                             .border_color(rgb(color))
                             .child(
                                 div()
-                                    .text_size(px(9.))
+                                    .text_size(px(11.))
                                     .font_family(theme::MONO)
                                     .text_color(rgb(theme::MUTED_DIM))
                                     .child(label),
@@ -9815,7 +9827,7 @@ impl AppState {
                     .border_color(rgb(theme::BORDER_SOFT))
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .font_family(theme::MONO)
                             .text_color(rgb(theme::MUTED_DIM))
                             .child("STEERING"),
@@ -9975,7 +9987,7 @@ impl AppState {
             )
     }
 
-    fn render_palette(&self, cx: &mut Context<Self>) -> Div {
+    fn render_palette(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let query = self.palette_field.read(cx).content().to_owned();
         let commands = filter_palette(&query);
         let selected = if commands.is_empty() {
@@ -10007,7 +10019,7 @@ impl AppState {
                         .h(px(32.))
                         .rounded_md()
                         .bg(if is_selected {
-                            rgba(0x2634d399)
+                            theme::tint(0x34d399, 0x26)
                         } else {
                             rgba(0x00000000)
                         })
@@ -10027,12 +10039,12 @@ impl AppState {
                         .child(command.label())
                         .child(if let Some(reason) = unavailable {
                             div()
-                                .text_size(px(10.))
+                                .text_size(px(11.))
                                 .text_color(rgb(theme::MUTED))
                                 .child(reason)
                         } else if is_selected {
                             div()
-                                .text_size(px(10.))
+                                .text_size(px(11.))
                                 .font_family(theme::MONO)
                                 .text_color(rgb(theme::MINT))
                                 .child("↵")
@@ -10052,12 +10064,9 @@ impl AppState {
             )
     }
 
-    fn render_help(&self) -> Div {
-        let modifier = if cfg!(target_os = "macos") {
-            "⌘"
-        } else {
-            "Ctrl+"
-        };
+    fn render_help(&self) -> gpui::Stateful<Div> {
+        let modifier = secondary_modifier();
+        let shift = shift_modifier();
         overlay_shell("help-overlay")
             .track_focus(&self.overlay_handle)
             .child(
@@ -10076,7 +10085,10 @@ impl AppState {
                 "Palette: Check for updates",
                 "Run a manual update check",
             ))
-            .child(shortcut_row("Tab / Shift-Tab", "Move focus"))
+            .child(shortcut_row(
+                format!("Tab / {shift}Tab"),
+                "Move focus",
+            ))
             .child(shortcut_row(
                 "↑ ↓  ·  Enter",
                 "Select and open a lap, or open Record from first run",
@@ -10095,11 +10107,11 @@ impl AppState {
                 "Play or pause, step one frame or 0.1 s",
             ))
             .child(shortcut_row(
-                "Shift ← →  ·  Home / End",
+                format!("{shift}← →  ·  Home / End"),
                 "Step 1 s, jump to start or end",
             ))
             .child(shortcut_row(
-                "V  ·  O  ·  N / Shift-N",
+                format!("V  ·  O  ·  N / {shift}N"),
                 "Playback speed, loop, next or previous brake point",
             ))
             .child(shortcut_row(
@@ -10111,52 +10123,55 @@ impl AppState {
                 "Compare laps, back to library, close",
             ))
             .child(shortcut_row(
-                format!("E  ·  {modifier}E  ·  {modifier}⇧X"),
+                format!("E  ·  {modifier}E  ·  {modifier}{shift}X"),
                 "Edit lap, export library archive, export CSV",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧T  ·  {modifier}⇧C  ·  {modifier}⇧B  ·  {modifier}⇧E"),
+                format!("{modifier}{shift}T  ·  {modifier}{shift}C  ·  {modifier}{shift}B  ·  {modifier}{shift}E"),
                 "In edit lap: tyre, TCS, brake balance, event kind",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧V  ·  {modifier}⇧D"),
+                format!("{modifier}{shift}V  ·  {modifier}{shift}D"),
                 "In edit lap: cycle event or driver suggestion",
             ))
-            .child(shortcut_row("U  ·  ⇧H", "Imperial units, telemetry HUD"))
             .child(shortcut_row(
-                "⇧E  ·  ⇧R",
+                format!("U  ·  {shift}H"),
+                "Imperial units, telemetry HUD",
+            ))
+            .child(shortcut_row(
+                format!("{shift}E  ·  {shift}R"),
                 "Toggle event tags, refresh events",
             ))
             .child(shortcut_row(
-                "⇧V  ·  ⇧W",
+                format!("{shift}V  ·  {shift}W"),
                 "Default playback speed, chart window",
             ))
             .child(shortcut_row(
-                "⇧A  ·  ⇧G",
+                format!("{shift}A  ·  {shift}G"),
                 "Open lap details after capture, library grouping",
             ))
             .child(shortcut_row(
-                "⇧P  ·  ⇧O  ·  ⇧F",
+                format!("{shift}P  ·  {shift}O  ·  {shift}F"),
                 "Save owner PSN, remove owner profile, refresh owner profile",
             ))
             .child(shortcut_row(
-                "⇧K  ·  ⇧C  ·  ⇧U",
+                format!("{shift}K  ·  {shift}C  ·  {shift}U"),
                 "Save GridStats key, clear GridStats key, refresh stale profiles",
             ))
             .child(shortcut_row(
-                "⇧S  ·  ⇧Z  ·  ⇧Y  ·  ⇧M",
+                format!("{shift}S  ·  {shift}Z  ·  {shift}Y  ·  {shift}M"),
                 "Select next or previous saved profile, refresh or remove selected",
             ))
             .child(shortcut_row(
-                "⇧J  ·  ⇧D",
+                format!("{shift}J  ·  {shift}D"),
                 "Analytics internal, copy diagnostics",
             ))
             .child(shortcut_row(
-                "⇧I  ·  ⇧X",
+                format!("{shift}I  ·  {shift}X"),
                 "Import or export library archive from settings",
             ))
             .child(shortcut_row(
-                "⇧L  ·  ⇧T",
+                format!("{shift}L  ·  {shift}T"),
                 "Open GT GridStats or Gran Turismo 7",
             ))
             .child(shortcut_row(
@@ -10164,35 +10179,35 @@ impl AppState {
                 "Community, browse or Yours",
             ))
             .child(shortcut_row(
-                format!("/  ·  {modifier}⇧F  ·  {modifier}⇧K"),
+                format!("/  ·  {modifier}{shift}F  ·  {modifier}{shift}K"),
                 "Community search, kind filter, sort",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧R  ·  {modifier}⇧M"),
+                format!("{modifier}{shift}R  ·  {modifier}{shift}M"),
                 "Retry Community browse, load more",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧I  ·  {modifier}⇧O"),
+                format!("{modifier}{shift}I  ·  {modifier}{shift}O"),
                 "Sign in to Community, sign out",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧P  ·  {modifier}⇧U  ·  {modifier}⇧L"),
+                format!("{modifier}{shift}P  ·  {modifier}{shift}U  ·  {modifier}{shift}L"),
                 "Publish, upload replay, unpublish",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧W  ·  {modifier}⇧J"),
+                format!("{modifier}{shift}W  ·  {modifier}{shift}J"),
                 "Download fetched replay, remove fetched lap",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧Y  ·  {modifier}⇧G  ·  {modifier}⇧N"),
+                format!("{modifier}{shift}Y  ·  {modifier}{shift}G  ·  {modifier}{shift}N"),
                 "Settings sync, usage analytics, sync settings now",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧H  ·  {modifier}⇧Z  ·  {modifier}⇧Q"),
+                format!("{modifier}{shift}H  ·  {modifier}{shift}Z  ·  {modifier}{shift}Q"),
                 "Auto-publish, cancel publish or replay job or download",
             ))
             .child(shortcut_row(
-                format!("{modifier}⇧2"),
+                format!("{modifier}{shift}2"),
                 "Send a new community sign in code",
             ))
             .child(
@@ -10204,7 +10219,7 @@ impl AppState {
             )
     }
 
-    fn render_auto_publish_prompt(&self, cx: &mut Context<Self>) -> Div {
+    fn render_auto_publish_prompt(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         overlay_shell("auto-publish-prompt-overlay")
             .track_focus(&self.overlay_handle)
             .child(
@@ -10254,9 +10269,9 @@ impl AppState {
             )
     }
 
-    fn render_update_prompt(&self, cx: &mut Context<Self>) -> Div {
+    fn render_update_prompt(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let Some(update) = self.update_coordinator.offer() else {
-            return div();
+            return overlay_shell("empty-overlay").hidden();
         };
         let status = self.update_coordinator.status().clone();
         let version = update.version.clone();
@@ -10350,9 +10365,9 @@ impl AppState {
         panel
     }
 
-    fn render_quit_warning(&self, cx: &mut Context<Self>) -> Div {
+    fn render_quit_warning(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let Some(kind) = self.quit_warning else {
-            return div();
+            return overlay_shell("empty-overlay").hidden();
         };
         overlay_shell("quit-warning-overlay")
             .track_focus(&self.overlay_handle)
@@ -10388,7 +10403,7 @@ impl AppState {
             )
     }
 
-    fn render_confirm_delete(&self, cx: &mut Context<Self>) -> Div {
+    fn render_confirm_delete(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let summary = self
             .pending_delete
             .as_ref()
@@ -10439,7 +10454,7 @@ impl AppState {
             )
     }
 
-    fn render_remove_profile(&self, cx: &mut Context<Self>) -> Div {
+    fn render_remove_profile(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let label = self
             .pending_remove_psn
             .as_deref()
@@ -10491,9 +10506,9 @@ impl AppState {
         cx.notify();
     }
 
-    fn render_edit_lap(&self, cx: &mut Context<Self>) -> Div {
+    fn render_edit_lap(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let Some(lap_id) = self.edit_lap_id.clone() else {
-            return div();
+            return overlay_shell("empty-overlay").hidden();
         };
         let Some(summary) = self
             .library
@@ -10579,7 +10594,7 @@ impl AppState {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .font_family(theme::MONO)
                             .text_color(rgb(theme::MUTED_DIM))
                             .child("TRACK"),
@@ -10593,7 +10608,7 @@ impl AppState {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .font_family(theme::MONO)
                             .text_color(rgb(theme::MUTED_DIM))
                             .child("DRIVER PSN"),
@@ -10618,7 +10633,7 @@ impl AppState {
                                 action_button(
                                     "edit-driver-suggestion",
                                     "Cycle driver suggestion",
-                                    "⌘⇧D",
+                                    mod_shift_shortcut("D"),
                                     false,
                                 )
                                 .on_click(cx.listener(
@@ -10636,7 +10651,7 @@ impl AppState {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .font_family(theme::MONO)
                             .text_color(rgb(theme::MUTED_DIM))
                             .child("EVENT"),
@@ -10661,7 +10676,7 @@ impl AppState {
                                 action_button(
                                     "edit-event-suggestion",
                                     "Cycle event suggestion",
-                                    "⌘⇧V",
+                                    mod_shift_shortcut("V"),
                                     false,
                                 )
                                 .on_click(cx.listener(
@@ -10678,18 +10693,28 @@ impl AppState {
                     .flex_wrap()
                     .gap(px(6.))
                     .child(
-                        action_button("edit-tyre", format!("Tyre: {tyre_label}"), "⌘⇧T", false)
-                            .on_click(cx.listener(|this, _, _window, cx| this.cycle_edit_tyre(cx))),
+                        action_button(
+                            "edit-tyre",
+                            format!("Tyre: {tyre_label}"),
+                            mod_shift_shortcut("T"),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| this.cycle_edit_tyre(cx))),
                     )
                     .child(
-                        action_button("edit-tcs", format!("TCS: {tcs_label}"), "⌘⇧C", false)
-                            .on_click(cx.listener(|this, _, _window, cx| this.cycle_edit_tcs(cx))),
+                        action_button(
+                            "edit-tcs",
+                            format!("TCS: {tcs_label}"),
+                            mod_shift_shortcut("C"),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _window, cx| this.cycle_edit_tcs(cx))),
                     )
                     .child(
                         action_button(
                             "edit-brake",
                             format!("Brake balance: {brake_label}"),
-                            "⌘⇧B",
+                            mod_shift_shortcut("B"),
                             false,
                         )
                         .on_click(cx.listener(|this, _, _window, cx| this.cycle_edit_brake(cx))),
@@ -10698,7 +10723,7 @@ impl AppState {
                         action_button(
                             "edit-event-kind",
                             format!("Event kind: {kind_label}"),
-                            "⌘⇧E",
+                            mod_shift_shortcut("E"),
                             false,
                         )
                         .on_click(
@@ -10722,7 +10747,7 @@ impl AppState {
                                 .gap(px(2.))
                                 .child(
                                     div()
-                                        .text_size(px(10.))
+                                        .text_size(px(11.))
                                         .font_family(theme::MONO)
                                         .text_color(rgb(theme::MUTED_DIM))
                                         .child("PUBLISHED"),
@@ -10834,7 +10859,7 @@ impl AppState {
                 .bg(rgb(theme::BACKGROUND))
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(11.))
                         .font_family(theme::MONO)
                         .text_color(rgb(theme::MUTED_DIM))
                         .child("DEVELOPER"),
@@ -10910,14 +10935,14 @@ impl AppState {
             )
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(11.))
                     .font_family(theme::MONO)
                     .text_color(rgb(theme::MUTED_DIM))
                     .child("Tab moves between fields · Enter saves without closing"),
             )
     }
 
-    fn render_export_archive(&self, cx: &mut Context<Self>) -> Div {
+    fn render_export_archive(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let laps: Vec<LapSummary> = self
             .library
             .iter()
@@ -10951,7 +10976,7 @@ impl AppState {
                     .rounded_md()
                     .border_1()
                     .border_color(if focused {
-                        rgba(0x6634d399)
+                        theme::tint(0x34d399, 0x66)
                     } else {
                         rgba(0x00000000)
                     })
@@ -11004,7 +11029,7 @@ impl AppState {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(px(11.))
                                     .text_color(rgb(theme::MUTED_DIM))
                                     .child(format!(
                                         "{} · {}",
@@ -11033,7 +11058,11 @@ impl AppState {
                         action_button(
                             "export-toggle-all",
                             if all_selected { "Clear" } else { "Select all" },
-                            if all_selected { "⌘⇧A" } else { "⌘A" },
+                            if all_selected {
+                                mod_shift_shortcut("A")
+                            } else {
+                                mod_shortcut("A")
+                            },
                             false,
                         )
                         .on_click(cx.listener(
@@ -11077,10 +11106,13 @@ impl AppState {
                     .pt(px(4.))
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .font_family(theme::MONO)
                             .text_color(rgb(theme::MUTED_DIM))
-                            .child("↑↓ move · Space toggles · ⌘S export"),
+                            .child(format!(
+                                "↑↓ move · Space toggles · {} export",
+                                mod_shortcut("S")
+                            )),
                     )
                     .child(
                         div()
@@ -11094,17 +11126,21 @@ impl AppState {
                                 ),
                             )
                             .child(
-                                action_button("export-run", "Export archive", "⌘S", true).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.start_export_archive(window, cx)
-                                    }),
-                                ),
+                                action_button(
+                                    "export-run",
+                                    "Export archive",
+                                    mod_shortcut("S"),
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.start_export_archive(window, cx),
+                                )),
                             ),
                     ),
             )
     }
 
-    fn render_import(&self, cx: &mut Context<Self>) -> Div {
+    fn render_import(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         overlay_shell("import-overlay")
             .child(div().font_weight(FontWeight::BOLD).text_size(px(18.)).child("Import library backup"))
             .child(
@@ -11212,6 +11248,8 @@ impl Render for AppState {
                 Section::Settings => div()
                     .flex()
                     .flex_1()
+                    .w_full()
+                    .min_w(px(0.))
                     .min_h(px(0.))
                     .child(self.render_settings(cx)),
             }
@@ -11359,53 +11397,82 @@ impl Render for AppState {
             );
 
         match self.overlay {
-            Some(Overlay::Palette) => root = root.child(self.render_palette(cx)),
-            Some(Overlay::Help) => root = root.child(self.render_help()),
-            Some(Overlay::ConfirmDelete) => root = root.child(self.render_confirm_delete(cx)),
-            Some(Overlay::ImportArchive) => root = root.child(self.render_import(cx)),
-            Some(Overlay::EditLap) => root = root.child(self.render_edit_lap(cx)),
-            Some(Overlay::ExportArchive) => root = root.child(self.render_export_archive(cx)),
-            Some(Overlay::RemoveProfile) => root = root.child(self.render_remove_profile(cx)),
-            Some(Overlay::QuitWarning) => root = root.child(self.render_quit_warning(cx)),
-            Some(Overlay::PublishLap) => root = root.child(self.render_publish_lap(cx)),
-            Some(Overlay::FetchLap) => root = root.child(self.render_fetch_lap(cx)),
-            Some(Overlay::ConfirmUnpublish) => root = root.child(self.render_confirm_unpublish(cx)),
+            Some(Overlay::Palette) => root = root.child(overlay_frame(self.render_palette(cx))),
+            Some(Overlay::Help) => root = root.child(overlay_frame(self.render_help())),
+            Some(Overlay::ConfirmDelete) => {
+                root = root.child(overlay_frame(self.render_confirm_delete(cx)))
+            }
+            Some(Overlay::ImportArchive) => {
+                root = root.child(overlay_frame(self.render_import(cx)))
+            }
+            Some(Overlay::EditLap) => root = root.child(overlay_frame(self.render_edit_lap(cx))),
+            Some(Overlay::ExportArchive) => {
+                root = root.child(overlay_frame(self.render_export_archive(cx)))
+            }
+            Some(Overlay::RemoveProfile) => {
+                root = root.child(overlay_frame(self.render_remove_profile(cx)))
+            }
+            Some(Overlay::QuitWarning) => {
+                root = root.child(overlay_frame(self.render_quit_warning(cx)))
+            }
+            Some(Overlay::PublishLap) => {
+                root = root.child(overlay_frame(self.render_publish_lap(cx)))
+            }
+            Some(Overlay::FetchLap) => root = root.child(overlay_frame(self.render_fetch_lap(cx))),
+            Some(Overlay::ConfirmUnpublish) => {
+                root = root.child(overlay_frame(self.render_confirm_unpublish(cx)))
+            }
             Some(Overlay::ConfirmRemoveFetched) => {
-                root = root.child(self.render_confirm_remove_fetched(cx))
+                root = root.child(overlay_frame(self.render_confirm_remove_fetched(cx)))
             }
             Some(Overlay::AutoPublishPrompt) => {
-                root = root.child(self.render_auto_publish_prompt(cx))
+                root = root.child(overlay_frame(self.render_auto_publish_prompt(cx)))
             }
-            Some(Overlay::UpdatePrompt) => root = root.child(self.render_update_prompt(cx)),
+            Some(Overlay::UpdatePrompt) => {
+                root = root.child(overlay_frame(self.render_update_prompt(cx)))
+            }
             None => {}
         }
 
         if let Some(notice) = &self.notice {
             let color = match notice.kind {
-                NoticeKind::Info => theme::MUTED,
+                NoticeKind::Info => theme::CYAN,
                 NoticeKind::Success => theme::MINT,
                 NoticeKind::Error => theme::RED,
             };
             root = root.child(
                 div()
                     .absolute()
-                    .bottom(px(18.))
-                    .left(px(0.))
-                    .right(px(0.))
-                    .flex()
-                    .justify_center()
+                    .bottom(px(24.))
+                    .right(px(24.))
+                    .max_w(px(440.))
+                    .occlude()
                     .child(
                         div()
-                            .px(px(16.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(14.))
                             .py(px(10.))
                             .rounded_lg()
                             .bg(rgb(theme::PANEL_RAISED))
                             .border_1()
-                            .border_color(rgb(color))
-                            .text_color(rgb(color))
-                            .text_size(px(13.))
-                            .occlude()
-                            .child(notice.text.clone()),
+                            .border_color(theme::tint(color, 0x66))
+                            .child(
+                                div()
+                                    .w(px(8.))
+                                    .h(px(8.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(rgb(color)),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(0.))
+                                    .text_size(px(13.))
+                                    .text_color(rgb(theme::TEXT))
+                                    .child(notice.text.clone()),
+                            ),
                     ),
             );
         }
@@ -11457,10 +11524,10 @@ fn chart_panel(
     let series = chart_window_series(&series, cursor_ms, duration_ms, window_seconds);
     let cursor = 0.5f32;
     let tint = match color {
-        theme::CYAN => rgba(0x2038bdf8),
-        theme::RED => rgba(0x20f43f5e),
-        theme::AMBER => rgba(0x20fbbf24),
-        _ => rgba(0x2034d399),
+        theme::CYAN => theme::tint(0x38bdf8, 0x20),
+        theme::RED => theme::tint(0xf43f5e, 0x20),
+        theme::AMBER => theme::tint(0xfbbf24, 0x20),
+        _ => theme::tint(0x34d399, 0x20),
     };
     div()
         .w_full()
@@ -11599,7 +11666,7 @@ fn compare_lap_pane(
             )
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(11.))
                     .text_color(rgb(theme::MUTED))
                     .child(error.clone()),
             )
@@ -11634,7 +11701,7 @@ fn compare_lap_pane(
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(pill(label, accent, rgba(0x1a1a2226)))
+                        .child(pill(label, accent, theme::tint(0x1a2226, 0x1a)))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -11710,7 +11777,7 @@ fn compare_metric(label: &'static str, value: String, color: u32) -> Div {
         .bg(rgb(theme::BACKGROUND))
         .child(
             div()
-                .text_size(px(8.))
+                .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(rgb(theme::MUTED_DIM))
                 .child(label),
@@ -11856,7 +11923,7 @@ fn player_video_panel(
                 .w(px(220.))
                 .p(px(8.))
                 .rounded_md()
-                .bg(rgba(0xd905080a))
+                .bg(theme::tint(0x05080a, 0xd9))
                 .border_1()
                 .border_color(rgb(theme::HAIRLINE))
                 .flex()
@@ -11896,7 +11963,7 @@ fn hud_pedal_preview(label: &'static str, series: Vec<(f32, f32)>, color: u32) -
         .gap(px(2.))
         .child(
             div()
-                .text_size(px(8.))
+                .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(rgb(theme::MUTED_DIM))
                 .child(label),
@@ -12093,7 +12160,7 @@ fn map_legend(label: &'static str, color: u32) -> Div {
         .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(color)))
         .child(
             div()
-                .text_size(px(9.))
+                .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(rgb(theme::MUTED))
                 .child(label),
@@ -12170,7 +12237,7 @@ fn track_map_view(
                             dashes.line_to(map_point(pair[1].0, pair[1].1));
                         }
                         if let Ok(path) = dashes.build() {
-                            window.paint_path(path, rgba(0x99a7b0ba));
+                            window.paint_path(path, theme::tint(0xa7b0ba, 0x99));
                         }
                     }
                     if series.len() >= 2 {
@@ -12295,35 +12362,39 @@ fn legend_dot(label: &'static str, color: u32) -> Div {
         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(color)))
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(rgb(theme::MUTED))
                 .child(label),
         )
 }
 
-fn overlay_shell(id: &'static str) -> Div {
+fn overlay_shell(id: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .w(px(580.))
+        .max_h(relative(0.9))
+        .overflow_y_scroll()
+        .p(px(20.))
+        .rounded_lg()
+        .bg(rgb(theme::PANEL))
+        .border_1()
+        .border_color(rgb(theme::HAIRLINE))
+}
+
+fn overlay_frame(panel: impl IntoElement) -> Div {
     div()
         .absolute()
         .inset_0()
         .flex()
         .justify_center()
         .items_center()
-        .bg(rgba(0xaa05080a))
+        .bg(theme::tint(0x05080a, 0xaa))
         .occlude()
-        .child(
-            div()
-                .id(id)
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .w(px(580.))
-                .p(px(20.))
-                .rounded_lg()
-                .bg(rgb(theme::PANEL))
-                .border_1()
-                .border_color(rgb(theme::HAIRLINE)),
-        )
+        .child(panel)
 }
 
 fn shortcut_row(keys: impl Into<SharedString>, description: &'static str) -> Div {

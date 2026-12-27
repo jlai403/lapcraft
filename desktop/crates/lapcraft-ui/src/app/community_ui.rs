@@ -23,8 +23,8 @@ use lapcraft_storage::{LapStore, LapSummary, LibraryGrouping, PublishedAction, P
 
 use super::{
     AppState, NoticeKind, Overlay, PaletteCommand, Section, action_button, format_bytes,
-    format_date, format_lap_time, overlay_shell, panel, pill, segment_button, settings_panel,
-    settings_row,
+    format_date, format_lap_time, mod_shortcut, overlay_shell, panel, pill, segment_button,
+    settings_panel, settings_row,
 };
 use crate::theme;
 
@@ -2778,7 +2778,7 @@ impl AppState {
                 .text_size(px(11.))
                 .font_family(theme::MONO)
                 .text_color(rgb(theme::MUTED_DIM))
-                .child("⌘2"),
+                .child(mod_shortcut("2")),
         );
         let status_view = div()
             .flex()
@@ -2833,7 +2833,7 @@ impl AppState {
                         .gap(px(4.))
                         .child(
                             div()
-                                .text_size(px(10.))
+                                .text_size(px(11.))
                                 .font_family(theme::MONO)
                                 .text_color(rgb(if email_focused {
                                     theme::MINT
@@ -2852,7 +2852,7 @@ impl AppState {
                         .gap(px(4.))
                         .child(
                             div()
-                                .text_size(px(10.))
+                                .text_size(px(11.))
                                 .font_family(theme::MONO)
                                 .text_color(rgb(if code_focused {
                                     theme::MINT
@@ -2957,7 +2957,10 @@ impl AppState {
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(theme::MUTED_DIM))
-                    .child("↑↓ select · Enter open or fetch · Enter in search to search · / search · Y browse or Yours · ⌘K commands"),
+                    .child(format!(
+                        "↑↓ select · Enter open or fetch · Enter in search to search · / search · Y browse or Yours · {} commands",
+                        mod_shortcut("K")
+                    )),
             )
     }
 
@@ -3208,7 +3211,11 @@ impl AppState {
                     );
                     let mut badges = div().flex().items_center().gap(px(6.));
                     if fastest {
-                        badges = badges.child(pill("Fastest", theme::AMBER, rgba(0x33fbbf24)));
+                        badges = badges.child(pill(
+                            "Fastest",
+                            theme::AMBER,
+                            theme::tint(0xfbbf24, 0x33),
+                        ));
                     }
                     if in_library {
                         badges = badges.child(pill(
@@ -3218,7 +3225,8 @@ impl AppState {
                         ));
                     }
                     if lap.has_clip && !in_library {
-                        badges = badges.child(pill("Replay", theme::CYAN, rgba(0x2638bdf8)));
+                        badges =
+                            badges.child(pill("Replay", theme::CYAN, theme::tint(0x38bdf8, 0x26)));
                     }
                     if let Some(event) = lap.event.as_ref() {
                         badges = badges.child(pill(
@@ -3237,7 +3245,7 @@ impl AppState {
                         .rounded_md()
                         .border_1()
                         .border_color(if is_selected {
-                            rgba(0x4034d399)
+                            theme::tint(0x34d399, 0x40)
                         } else {
                             rgba(0x00000000)
                         })
@@ -3609,9 +3617,9 @@ impl AppState {
                     .unwrap_or(row.captured_at.as_str()),
             );
             let mut badges = div().flex().items_center().gap(px(6.));
-            badges = badges.child(pill("Published", theme::CYAN, rgba(0x2638bdf8)));
+            badges = badges.child(pill("Published", theme::CYAN, theme::tint(0x38bdf8, 0x26)));
             if local.as_ref().is_some_and(|summary| summary.has_replay) {
-                badges = badges.child(pill("Replay", theme::MINT, rgba(0x2634d399)));
+                badges = badges.child(pill("Replay", theme::MINT, theme::tint(0x34d399, 0x26)));
             }
             if let Some(event) = row.event.as_ref() {
                 badges = badges.child(pill(&event.label, theme::MUTED, rgb(theme::PANEL_RAISED)));
@@ -3625,7 +3633,7 @@ impl AppState {
                 .rounded_md()
                 .border_1()
                 .border_color(if is_selected {
-                    rgba(0x4034d399)
+                    theme::tint(0x34d399, 0x40)
                 } else {
                     rgba(0x00000000)
                 })
@@ -3909,9 +3917,9 @@ pub(crate) fn publish_issues(record: &LapRecord) -> Vec<String> {
 }
 
 impl AppState {
-    pub(crate) fn render_publish_lap(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_publish_lap(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let Some(flow) = self.community.publish.as_ref() else {
-            return div();
+            return overlay_shell("empty-overlay").hidden();
         };
         let record = self.store.load(&flow.lap_id);
         let Some(record) = record else {
@@ -4137,9 +4145,9 @@ impl AppState {
         modal.child(buttons)
     }
 
-    pub(crate) fn render_fetch_lap(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_fetch_lap(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let Some(lap) = self.community.fetch.as_ref() else {
-            return div();
+            return overlay_shell("empty-overlay").hidden();
         };
         let mut modal = overlay_shell("fetch-overlay")
             .track_focus(&self.overlay_handle)
@@ -4225,7 +4233,7 @@ impl AppState {
         )
     }
 
-    pub(crate) fn render_confirm_unpublish(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_confirm_unpublish(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let detail = self
             .community
             .unpublish_lap
@@ -4301,7 +4309,10 @@ impl AppState {
         )
     }
 
-    pub(crate) fn render_confirm_remove_fetched(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_confirm_remove_fetched(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let detail = self
             .community
             .remove_fetched
