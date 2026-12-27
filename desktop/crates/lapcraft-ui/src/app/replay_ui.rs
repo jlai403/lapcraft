@@ -13,6 +13,8 @@ use lapcraft_formats::{
     resolution_caption,
 };
 
+use lapcraft_storage::PublishedAction;
+
 impl AppState {
     pub(super) fn poll_replay_jobs(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
@@ -1184,14 +1186,12 @@ impl AppState {
                 .iter()
                 .find(|summary| summary.lap_id == lap_id)
                 .is_some_and(|summary| summary.replay_pending);
-        let summary = self
+        let published_state = self
             .library
             .iter()
             .find(|summary| summary.lap_id == lap_id)
-            .cloned();
-        let published_here = summary
-            .as_ref()
-            .is_some_and(|summary| summary.published_here);
+            .map(|summary| summary.published_state)
+            .unwrap_or_default();
         let mut row = div().flex().items_center().gap(px(8.)).pt(px(2.));
         if pending {
             let resume_id = lap_id.clone();
@@ -1203,7 +1203,7 @@ impl AppState {
                 ),
             );
         }
-        if published_here && !player.has_replay {
+        if published_state.can(PublishedAction::FetchReplay) && !player.has_replay {
             let job = self.fetched_replay_job(&lap_id);
             if job.is_some_and(|job| job.running) {
                 row = row
@@ -1252,10 +1252,7 @@ impl AppState {
                 move |this, _, window, cx| this.pick_replay_source_for_lap(&pick_id, window, cx),
             )),
         );
-        if summary
-            .as_ref()
-            .is_some_and(|summary| summary.published.is_none())
-        {
+        if published_state.can(PublishedAction::Publish) {
             let publish_id = lap_id.clone();
             row = row.child(
                 action_button("publish-player", "Publish", "", false).on_click(cx.listener(
@@ -1263,17 +1260,17 @@ impl AppState {
                 )),
             );
         }
-        if published_here {
-            if player.has_replay {
-                let upload_id = lap_id.clone();
-                row = row.child(
-                    action_button("upload-player-replay", "Upload replay", "", false).on_click(
-                        cx.listener(move |this, _, _window, cx| {
-                            this.start_upload_replay(&upload_id, None, cx)
-                        }),
-                    ),
-                );
-            }
+        if published_state.can(PublishedAction::UploadReplay) && player.has_replay {
+            let upload_id = lap_id.clone();
+            row = row.child(
+                action_button("upload-player-replay", "Upload replay", "", false).on_click(
+                    cx.listener(move |this, _, _window, cx| {
+                        this.start_upload_replay(&upload_id, None, cx)
+                    }),
+                ),
+            );
+        }
+        if published_state.can(PublishedAction::Unpublish) {
             let unpublish_id = lap_id.clone();
             row = row.child(
                 action_button("unpublish-player", "Unpublish", "", false).on_click(cx.listener(

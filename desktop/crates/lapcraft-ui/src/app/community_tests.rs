@@ -15,7 +15,7 @@ use lapcraft_community::{
 };
 use lapcraft_domain::Sample;
 use lapcraft_formats::{EventKind, EventTag, LapOrigin, LapRecord, PublishedRef, encode_telemetry};
-use lapcraft_storage::LapStore;
+use lapcraft_storage::{LapStore, PublishedAction, PublishedStatus};
 
 use super::community_ui::CommunityTab;
 use super::*;
@@ -2455,7 +2455,7 @@ fn resend_code_shortcut_clears_code_and_requests_new_code() {
 }
 
 #[test]
-fn completed_unpublish_survives_cancel_after_request_started() {
+fn in_flight_unpublish_after_sign_out_keeps_local_ref() {
     let paths = temp_paths("community-unpublish-cancel");
     save_lap(
         &paths,
@@ -2504,22 +2504,17 @@ fn completed_unpublish_survives_cancel_after_request_started() {
         });
         *lock.lock().unwrap() = true;
         condvar.notify_all();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let updated = entity.read_with(cx, |app, _| {
-                app.store
-                    .load("lap-own")
-                    .is_some_and(|record| record.published.is_none())
-            });
-            if updated || Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        std::thread::sleep(Duration::from_millis(50));
+        drive(&entity, cx);
         entity.read_with(cx, |app, _| {
-            assert!(app.store.load("lap-own").unwrap().published.is_none());
+            let record = app.store.load("lap-own").unwrap();
+            assert_eq!(record.published.as_ref().unwrap().id, "lap-server-cancel");
             assert!(app.store.has_lap("lap-own"));
-            assert!(app.store.is_published_id_retired("lap-server-cancel"));
+            assert!(!app.store.is_published_id_retired("lap-server-cancel"));
+            assert_eq!(
+                app.library[0].published_state.status(),
+                PublishedStatus::PublishedSignedOut
+            );
             assert_eq!(app.notice_text(), Some("Signed out."));
         });
     });
@@ -2571,7 +2566,7 @@ fn cancel_download_shortcut_works_while_player_is_open() {
 }
 
 #[test]
-fn in_flight_publish_continues_after_sign_out_and_keeps_account() {
+fn in_flight_publish_after_sign_out_rejects_stale_completion() {
     let paths = temp_paths("community-publish-signout");
     save_lap(
         &paths,
@@ -2617,20 +2612,37 @@ fn in_flight_publish_continues_after_sign_out_and_keeps_account() {
         });
         *lock.lock().unwrap() = true;
         condvar.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let finished = entity.read_with(cx, |app, _| {
+                app.latest_job_for_lap("lap-pub", Some(PublishKind::Lap))
+                    .is_some_and(|job| job.status == PublishStatus::Failed)
+            });
+            if finished || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             let record = app.store.load("lap-pub").unwrap();
-            assert_eq!(record.published.as_ref().unwrap().id, "lap-server-1234");
-            assert_eq!(
-                record.published.as_ref().unwrap().account_id.as_deref(),
-                Some("account-1")
-            );
+            assert!(record.published.is_none());
             let job = app
                 .latest_job_for_lap("lap-pub", Some(PublishKind::Lap))
                 .unwrap();
-            assert_eq!(job.status, PublishStatus::Succeeded);
+            assert_eq!(job.status, PublishStatus::Failed);
+            assert_eq!(
+                job.message.as_deref(),
+                Some("Account changed. Publish again.")
+            );
             assert_eq!(job.account_id.as_deref(), Some("account-1"));
+            assert_eq!(app.notice_text(), Some("Account changed. Publish again."));
         });
+        assert!(
+            !api.calls()
+                .iter()
+                .any(|call| call.starts_with("begin_clip") || call.starts_with("complete_clip"))
+        );
     });
 }
 
@@ -5023,4 +5035,432 @@ fn fresh_window_restored_terminal_upload_jobs_do_not_notify_or_track_analytics()
             .count(),
         0
     );
+}
+
+#[test]
+fn published_state_visibility_matches_signed_in_other_and_signed_out() {
+    let paths = temp_paths("published-visibility");
+    save_lap(
+        &paths,
+        "lap-own",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(
+        &paths,
+        "lap-other",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(
+        &paths,
+        "lap-local",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .record_published(
+            "lap-own",
+            "account-1",
+            "server-own",
+            Some("2026-12-12T00:00:00Z"),
+        )
+        .unwrap();
+    store
+        .record_published(
+            "lap-other",
+            "other-account",
+            "server-other",
+            Some("2026-12-12T00:00:00Z"),
+        )
+        .unwrap();
+    store
+        .fetch_lap(
+            "lap-fetched",
+            &fetched_record("server-fetched"),
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+
+    let own = store.published_state("lap-own", Some("account-1")).unwrap();
+    assert_eq!(own.status(), PublishedStatus::PublishedHere);
+    assert_eq!(published_pill_label(own.status()), Some("Published"));
+    let other = store
+        .published_state("lap-other", Some("account-1"))
+        .unwrap();
+    assert_eq!(other.status(), PublishedStatus::PublishedElsewhere);
+    assert_eq!(
+        published_pill_label(other.status()),
+        Some("Published by another account")
+    );
+    let signed_out = store.published_state("lap-own", None).unwrap();
+    assert_eq!(signed_out.status(), PublishedStatus::PublishedSignedOut);
+    assert_eq!(published_pill_label(signed_out.status()), None);
+    let local = store
+        .published_state("lap-local", Some("account-1"))
+        .unwrap();
+    assert_eq!(local.status(), PublishedStatus::NotPublished);
+    assert_eq!(published_pill_label(local.status()), None);
+    let fetched = store
+        .published_state("lap-fetched", Some("account-1"))
+        .unwrap();
+    assert_eq!(fetched.status(), PublishedStatus::NotPublished);
+    assert_eq!(published_pill_label(fetched.status()), None);
+
+    let detail = "1:30.000 · Suzuka Circuit · Test Car";
+    assert!(
+        delete_confirmation_text_for_state(detail, own)
+            .contains("It stays in the community until you unpublish it.")
+    );
+    assert!(
+        delete_confirmation_text_for_state(detail, other)
+            .contains("It stays in the community under the account that published it.")
+    );
+    assert!(
+        delete_confirmation_text_for_state(detail, signed_out)
+            .contains("It stays in the community under the account that published it.")
+    );
+    assert!(
+        delete_confirmation_text_for_state(detail, fetched)
+            .contains("It stays in the community under the account that published it.")
+    );
+    let local_copy = delete_confirmation_text_for_state(detail, local);
+    assert!(!local_copy.contains("community"));
+}
+
+#[test]
+fn other_account_published_lap_shows_actions_only_for_owner() {
+    let paths = temp_paths("published-actions");
+    save_lap(
+        &paths,
+        "lap-own",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(
+        &paths,
+        "lap-other",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(
+        &paths,
+        "lap-open",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .record_published("lap-own", "account-1", "server-own", None)
+        .unwrap();
+    store
+        .record_published("lap-other", "other-account", "server-other", None)
+        .unwrap();
+    for lap in ["lap-own", "lap-other", "lap-open"] {
+        fs::write(
+            paths.data_dir.join(format!("laps/{lap}/replay.mp4")),
+            b"clip",
+        )
+        .unwrap();
+    }
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let other = app
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == "lap-other")
+                .unwrap();
+            let own = app
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == "lap-own")
+                .unwrap();
+            let open = app
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == "lap-open")
+                .unwrap();
+            assert_eq!(
+                edit_publish_controls(other.published_state),
+                Some(("Published by another account.", false))
+            );
+            assert_eq!(
+                edit_publish_controls(own.published_state),
+                Some(("Published.", false))
+            );
+            assert_eq!(
+                edit_publish_controls(open.published_state),
+                Some(("Only on this device.", true))
+            );
+            let other_record = app.store.load("lap-other").unwrap();
+            let issues = community_ui::publish_issues(&other_record);
+            assert!(
+                !issues
+                    .iter()
+                    .any(|issue| issue.contains("already published"))
+            );
+            let fetched_issues = community_ui::publish_issues(&fetched_record("lap-fetched"));
+            assert!(
+                !fetched_issues
+                    .iter()
+                    .any(|issue| issue.contains("read-only"))
+            );
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-other", window, cx);
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert_eq!(app.notice_text(), Some("Published by another account"));
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_unpublish_lap("lap-other".to_owned(), window, cx);
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert_eq!(
+                app.notice_text(),
+                Some("This lap is not published from this account")
+            );
+        });
+        entity.update(cx, |app, cx| app.start_upload_replay("lap-other", None, cx));
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.notice_text(),
+                Some("This lap is not published from this account")
+            );
+            assert!(!app.publish_runtime.has_active());
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-own", window, cx);
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, None);
+            assert_eq!(app.notice_text(), Some("This lap is already published"));
+        });
+        entity.update(cx, |app, cx| app.start_upload_replay("lap-own", None, cx));
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            let job = app
+                .latest_job_for_lap("lap-own", Some(PublishKind::Replay))
+                .unwrap();
+            assert_eq!(job.status, PublishStatus::Succeeded);
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_publish_lap("lap-open", window, cx);
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::PublishLap));
+        });
+        cx.update(|window, cx| {
+            entity.update(cx, |app, cx| {
+                app.request_unpublish_lap("lap-own".to_owned(), window, cx);
+            });
+        });
+        entity.read_with(cx, |app, _| {
+            assert_eq!(app.overlay, Some(Overlay::ConfirmUnpublish));
+        });
+        assert!(
+            !api.calls()
+                .iter()
+                .any(|call| call.starts_with("publish:") || call.starts_with("unpublish:"))
+        );
+        assert!(
+            api.calls()
+                .iter()
+                .any(|call| call == "begin_clip:server-own")
+        );
+    });
+}
+
+#[test]
+fn yours_lookup_and_download_use_module_queries() {
+    let paths = temp_paths("yours-module");
+    let data_dir = paths.data_dir.clone();
+    save_lap(
+        &paths,
+        "lap-own",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(
+        &paths,
+        "lap-other",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(
+        &paths,
+        "lap-plain",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    save_lap(
+        &paths,
+        "lap-stale",
+        "Suzuka Circuit",
+        "suzuka",
+        Some("owner_psn"),
+    );
+    let store = LapStore::new(&paths.data_dir);
+    store
+        .record_published("lap-own", "account-1", "server-own", None)
+        .unwrap();
+    store
+        .record_published("lap-other", "other-account", "server-other", None)
+        .unwrap();
+    store
+        .fetch_lap(
+            "lap-fetched",
+            &fetched_record("server-fetched"),
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+    let api = Arc::new(FakeApi::with_profile(
+        "driver@example.com",
+        Some("owner_psn"),
+    ));
+    api.set_download_bytes(fixture_clip());
+    let secrets = Arc::new(MemorySecretStore::new());
+    store_token(&secrets);
+    let analytics = Arc::new(RecordingAnalytics::default());
+    with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
+        drive(&entity, cx);
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.yours_local_for("server-own")
+                    .map(|summary| summary.lap_id.as_str()),
+                Some("lap-own")
+            );
+            assert!(app.yours_local_for("server-other").is_none());
+            assert!(app.yours_local_for("server-stale").is_none());
+        });
+        LapStore::new(&data_dir)
+            .record_published("lap-stale", "account-1", "server-stale", None)
+            .unwrap();
+        entity.read_with(cx, |app, _| {
+            let stale = app
+                .library
+                .iter()
+                .find(|summary| summary.lap_id == "lap-stale")
+                .unwrap();
+            assert_eq!(
+                stale.published_state.status(),
+                PublishedStatus::NotPublished
+            );
+            assert_eq!(
+                app.yours_local_for("server-stale")
+                    .map(|summary| summary.lap_id.as_str()),
+                Some("lap-stale")
+            );
+        });
+        entity.update(cx, |app, _| app.refresh_library());
+        entity.read_with(cx, |app, _| {
+            let own_state = app
+                .store
+                .published_state("lap-own", Some("account-1"))
+                .unwrap();
+            assert!(own_state.can(PublishedAction::FetchReplay));
+            let fetched_state = app
+                .store
+                .published_state("lap-fetched", Some("account-1"))
+                .unwrap();
+            assert!(fetched_state.can(PublishedAction::FetchReplay));
+            let other_state = app
+                .store
+                .published_state("lap-other", Some("account-1"))
+                .unwrap();
+            assert!(!other_state.can(PublishedAction::FetchReplay));
+            let plain_state = app
+                .store
+                .published_state("lap-plain", Some("account-1"))
+                .unwrap();
+            assert!(!plain_state.can(PublishedAction::FetchReplay));
+        });
+        entity.update(cx, |app, cx| app.start_download_replay("lap-plain", cx));
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.notice_text(),
+                Some(
+                    "Only fetched laps or laps published by this account download community replays"
+                )
+            );
+        });
+        entity.update(cx, |app, cx| app.start_download_replay("lap-other", cx));
+        entity.read_with(cx, |app, _| {
+            assert_eq!(
+                app.notice_text(),
+                Some(
+                    "Only fetched laps or laps published by this account download community replays"
+                )
+            );
+        });
+        assert!(api.download_calls().is_empty());
+        entity.update(cx, |app, cx| app.start_download_replay("lap-own", cx));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            drive(&entity, cx);
+            let done = entity.read_with(cx, |app, _| app.community.download_task.is_none());
+            if done || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        entity.read_with(cx, |app, _| {
+            assert!(
+                app.store
+                    .summary_with_account("lap-own", Some("account-1"))
+                    .unwrap()
+                    .has_replay
+            );
+        });
+        entity.update(cx, |app, cx| app.start_download_replay("lap-fetched", cx));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            drive(&entity, cx);
+            let done = entity.read_with(cx, |app, _| app.community.download_task.is_none());
+            if done || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        entity.read_with(cx, |app, _| {
+            assert!(
+                app.store
+                    .summary_with_account("lap-fetched", Some("account-1"))
+                    .unwrap()
+                    .has_replay
+            );
+        });
+        assert_eq!(
+            api.download_calls(),
+            vec!["server-own".to_owned(), "server-fetched".to_owned()]
+        );
+    });
 }

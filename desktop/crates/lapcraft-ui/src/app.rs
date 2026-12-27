@@ -51,8 +51,8 @@ use lapcraft_platform::{
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
     AppPaths, DriverProfileStore, EventCacheFile, EventCacheStore, ImportReport, LapStore,
-    LapSummary, LibraryGrouping, ProfileBook, Settings, default_paths, export_archive,
-    import_archive,
+    LapSummary, LibraryGrouping, ProfileBook, PublishedAction, PublishedDenial, PublishedState,
+    PublishedStatus, Settings, default_paths, export_archive, import_archive,
 };
 
 use crate::input::{
@@ -6891,14 +6891,8 @@ impl AppState {
                                 rgb(theme::PANEL_RAISED),
                             ));
                     }
-                    if summary.published_here {
-                        badges = badges.child(pill("Published", theme::CYAN, rgba(0x2638bdf8)));
-                    } else if summary.published_elsewhere {
-                        badges = badges.child(pill(
-                            "Published by another account",
-                            theme::CYAN,
-                            rgba(0x2638bdf8),
-                        ));
+                    if let Some(label) = published_pill_label(summary.published_state.status()) {
+                        badges = badges.child(pill(label, theme::CYAN, rgba(0x2638bdf8)));
                     }
                     if summary.has_replay {
                         badges = badges.child(pill("Replay", theme::CYAN, rgba(0x2638bdf8)));
@@ -8681,8 +8675,40 @@ fn settings_panel(title: &'static str) -> Div {
         )
 }
 
+fn published_pill_label(status: PublishedStatus) -> Option<&'static str> {
+    match status {
+        PublishedStatus::PublishedHere => Some("Published"),
+        PublishedStatus::PublishedElsewhere => Some("Published by another account"),
+        PublishedStatus::NotPublished | PublishedStatus::PublishedSignedOut => None,
+    }
+}
+
+fn edit_publish_controls(state: PublishedState) -> Option<(&'static str, bool)> {
+    let can_publish = state.can(PublishedAction::Publish);
+    match state.status() {
+        PublishedStatus::PublishedHere => Some(("Published.", false)),
+        PublishedStatus::PublishedElsewhere => Some(("Published by another account.", false)),
+        PublishedStatus::NotPublished
+            if can_publish
+                || state.denial(PublishedAction::Publish) == Some(PublishedDenial::SignedOut) =>
+        {
+            Some(("Only on this device.", can_publish))
+        }
+        PublishedStatus::NotPublished | PublishedStatus::PublishedSignedOut => None,
+    }
+}
+
 fn delete_confirmation_text(detail: &str, published: bool) -> String {
     delete_confirmation_text_for(detail, published, false, published)
+}
+
+fn delete_confirmation_text_for_state(detail: &str, state: PublishedState) -> String {
+    delete_confirmation_text_for(
+        detail,
+        state.is_published_here(),
+        state.is_published_elsewhere(),
+        state.has_published_ref(),
+    )
 }
 
 fn delete_confirmation_text_for(
@@ -9199,8 +9225,10 @@ impl AppState {
             .library
             .iter()
             .find(|summary| summary.lap_id == player.lap_id);
-        let published_here = summary.is_some_and(|summary| summary.published_here);
-        let published_elsewhere = summary.is_some_and(|summary| summary.published_elsewhere);
+        let published_state = summary
+            .map(|summary| summary.published_state)
+            .unwrap_or_default();
+        let published_pill = published_pill_label(published_state.status());
         let back_button = div()
             .id("back-to-library")
             .flex()
@@ -9258,17 +9286,7 @@ impl AppState {
                 (record.origin == LapOrigin::Fetched)
                     .then(|| pill("Read-only", theme::MUTED_DIM, rgb(theme::PANEL_RAISED))),
             )
-            .children((published_here || published_elsewhere).then(|| {
-                pill(
-                    if published_here {
-                        "Published"
-                    } else {
-                        "Published by another account"
-                    },
-                    theme::CYAN,
-                    rgba(0x2638bdf8),
-                )
-            }))
+            .children(published_pill.map(|label| pill(label, theme::CYAN, rgba(0x2638bdf8))))
             .children(
                 player
                     .replay
@@ -9565,7 +9583,8 @@ impl AppState {
             )
             .child(player_ruler(player));
 
-        let fetched_locked = ((record.origin == LapOrigin::Fetched || published_here)
+        let fetched_locked = ((record.origin == LapOrigin::Fetched
+            || published_state.is_published_here())
             && !player.has_replay)
             .then(|| self.fetch_replay_lock_text(&player.lap_id));
         let video = player_video_panel(player, &self.settings, fetched_locked);
@@ -10384,12 +10403,7 @@ impl AppState {
             })
             .unwrap_or_else(|| "this lap".to_owned());
         let message = match summary {
-            Some(summary) => delete_confirmation_text_for(
-                &detail,
-                summary.published_here,
-                summary.published_elsewhere,
-                summary.published.is_some(),
-            ),
+            Some(summary) => delete_confirmation_text_for_state(&detail, summary.published_state),
             None => delete_confirmation_text(&detail, false),
         };
         overlay_shell("confirm-overlay")
@@ -10692,16 +10706,8 @@ impl AppState {
                     ),
             )
             .child({
-                let can_publish =
-                    summary.origin != LapOrigin::Fetched && summary.published.is_none();
-                if summary.published_here || summary.published_elsewhere || can_publish {
-                    let status = if summary.published_here {
-                        "Published."
-                    } else if summary.published_elsewhere {
-                        "Published by another account."
-                    } else {
-                        "Only on this device."
-                    };
+                let published_state = summary.published_state;
+                if let Some((status, can_publish)) = edit_publish_controls(published_state) {
                     let publish_id = lap_id.clone();
                     div()
                         .flex()
@@ -10724,7 +10730,8 @@ impl AppState {
                                     div()
                                         .text_size(px(12.))
                                         .text_color(rgb(
-                                            if summary.published_here || summary.published_elsewhere
+                                            if published_state.is_published_here()
+                                                || published_state.is_published_elsewhere()
                                             {
                                                 theme::TEXT
                                             } else {

@@ -19,7 +19,7 @@ use lapcraft_community::{
     parse_community_link,
 };
 use lapcraft_formats::{EventKind, LapOrigin, LapRecord, validate_record};
-use lapcraft_storage::{LapStore, LapSummary, LibraryGrouping};
+use lapcraft_storage::{LapStore, LapSummary, LibraryGrouping, PublishedAction, PublishedDenial};
 
 use super::{
     AppState, NoticeKind, Overlay, PaletteCommand, Section, action_button, format_bytes,
@@ -1103,14 +1103,11 @@ impl AppState {
     }
 
     pub(crate) fn yours_local_for(&self, server_id: &str) -> Option<&LapSummary> {
-        self.library.iter().find(|summary| {
-            summary.origin == LapOrigin::Captured
-                && summary.published_here
-                && summary
-                    .published
-                    .as_ref()
-                    .is_some_and(|published| published.id == server_id)
-        })
+        let account_id = self.current_account_id()?;
+        let local_id = self.store.find_own_local(server_id, &account_id)?;
+        self.library
+            .iter()
+            .find(|summary| summary.lap_id == local_id)
     }
 
     pub(crate) fn primary_community_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1236,21 +1233,25 @@ impl AppState {
             cx.notify();
             return;
         };
-        if summary.origin == LapOrigin::Fetched {
-            self.set_notice(
-                "Fetched laps are read-only and cannot be published",
-                NoticeKind::Error,
-            );
-            cx.notify();
-            return;
-        }
-        if summary.published.is_some() {
-            let message = if summary.published_elsewhere {
-                "Published by another account"
-            } else {
-                "This lap is already published"
+        if let Some(denial) = summary.published_state.denial(PublishedAction::Publish) {
+            let (message, kind) = match denial {
+                PublishedDenial::SignedOut => {
+                    self.ensure_account_identity(cx);
+                    ("Checking your account. Try again.", NoticeKind::Info)
+                }
+                PublishedDenial::FetchedReadOnly => (
+                    "Fetched laps are read-only and cannot be published",
+                    NoticeKind::Error,
+                ),
+                PublishedDenial::PublishedByAnotherAccount => {
+                    ("Published by another account", NoticeKind::Info)
+                }
+                PublishedDenial::AlreadyPublished => {
+                    ("This lap is already published", NoticeKind::Info)
+                }
+                _ => ("This lap cannot be published", NoticeKind::Error),
             };
-            self.set_notice(message, NoticeKind::Info);
+            self.set_notice(message, kind);
             cx.notify();
             return;
         }
@@ -1348,6 +1349,32 @@ impl AppState {
             cx.notify();
             return;
         };
+        let Some(state) = self
+            .store
+            .published_state(&lap_id, self.current_account_id().as_deref())
+        else {
+            if let Some(flow) = self.community.publish.as_mut() {
+                flow.error = Some("This lap is no longer on the device.".to_owned());
+            }
+            cx.notify();
+            return;
+        };
+        if let Some(denial) = state.denial(PublishedAction::Publish) {
+            let message = match denial {
+                PublishedDenial::SignedOut => "Sign in to publish laps.",
+                PublishedDenial::FetchedReadOnly => {
+                    "Fetched laps are read-only and cannot be published."
+                }
+                PublishedDenial::AlreadyPublished => "This lap is already published.",
+                PublishedDenial::PublishedByAnotherAccount => "Published by another account.",
+                _ => "This lap cannot be published.",
+            };
+            if let Some(flow) = self.community.publish.as_mut() {
+                flow.error = Some(message.to_owned());
+            }
+            cx.notify();
+            return;
+        }
         let issues = publish_issues(&record);
         if !issues.is_empty() {
             if let Some(flow) = self.community.publish.as_mut() {
@@ -1444,24 +1471,25 @@ impl AppState {
             cx.notify();
             return;
         };
-        if summary.origin == LapOrigin::Fetched {
-            self.set_notice("Fetched laps are read-only", NoticeKind::Info);
-            cx.notify();
-            return;
-        }
-        if !summary.published_here {
-            self.set_notice(
-                "This lap is not published from this account",
-                NoticeKind::Error,
-            );
-            cx.notify();
-            return;
-        }
-        if summary.published.is_none() {
-            self.set_notice(
-                "Publish the lap before uploading its replay",
-                NoticeKind::Error,
-            );
+        if let Some(denial) = summary
+            .published_state
+            .denial(PublishedAction::UploadReplay)
+        {
+            let (message, kind) = match denial {
+                PublishedDenial::FetchedReadOnly => {
+                    ("Fetched laps are read-only", NoticeKind::Info)
+                }
+                PublishedDenial::NotPublished => (
+                    "Publish the lap before uploading its replay",
+                    NoticeKind::Error,
+                ),
+                PublishedDenial::SignedOut => ("Sign in to upload replays", NoticeKind::Error),
+                _ => (
+                    "This lap is not published from this account",
+                    NoticeKind::Error,
+                ),
+            };
+            self.set_notice(message, kind);
             cx.notify();
             return;
         }
@@ -1616,11 +1644,12 @@ impl AppState {
             cx.notify();
             return;
         };
-        if summary.origin == LapOrigin::Fetched || !summary.published_here {
-            self.set_notice(
-                "This lap is not published from this account",
-                NoticeKind::Error,
-            );
+        if let Some(denial) = summary.published_state.denial(PublishedAction::Unpublish) {
+            let message = match denial {
+                PublishedDenial::SignedOut => "Sign in to unpublish laps",
+                _ => "This lap is not published from this account",
+            };
+            self.set_notice(message, NoticeKind::Error);
             cx.notify();
             return;
         }
@@ -1809,21 +1838,34 @@ impl AppState {
             cx.notify();
             return;
         };
-        let fetched = record.origin == LapOrigin::Fetched;
-        let own_published = record.origin == LapOrigin::Captured
-            && record
-                .published
-                .as_ref()
-                .is_some_and(|published| published.is_active_for(Some(&account_id)));
-        if !fetched && !own_published {
-            self.set_notice(
-                "Only fetched laps or laps published by this account download community replays",
-                NoticeKind::Info,
-            );
+        let Some(state) = self.store.published_state(lap_id, Some(&account_id)) else {
+            self.set_notice("This lap is not on the device", NoticeKind::Error);
+            cx.notify();
+            return;
+        };
+        if let Some(denial) = state.denial(PublishedAction::FetchReplay) {
+            let (message, kind) = match denial {
+                PublishedDenial::SignedOut => {
+                    ("Sign in to download community replays", NoticeKind::Error)
+                }
+                PublishedDenial::NotPublished if record.origin == LapOrigin::Fetched => {
+                    ("This lap has no community id", NoticeKind::Error)
+                }
+                _ => (
+                    "Only fetched laps or laps published by this account download community replays",
+                    NoticeKind::Info,
+                ),
+            };
+            self.set_notice(message, kind);
             cx.notify();
             return;
         }
-        if record.published.is_none() {
+        let server_id = if record.origin == LapOrigin::Fetched {
+            self.store.stored_published_id(lap_id)
+        } else {
+            self.store.active_published_id(lap_id, &account_id)
+        };
+        if server_id.is_none() {
             self.set_notice("This lap has no community id", NoticeKind::Error);
             cx.notify();
             return;
@@ -3839,14 +3881,8 @@ impl AppState {
     }
 }
 
-fn publish_issues(record: &LapRecord) -> Vec<String> {
+pub(crate) fn publish_issues(record: &LapRecord) -> Vec<String> {
     let mut issues = Vec::new();
-    if record.origin == LapOrigin::Fetched {
-        issues.push("Fetched laps are read-only and cannot be published.".to_owned());
-    }
-    if record.published.is_some() {
-        issues.push("This lap is already published.".to_owned());
-    }
     if record.track_id.trim().is_empty() {
         issues.push("Add a track before publishing.".to_owned());
     }
@@ -4491,8 +4527,8 @@ impl AppState {
                     self.refresh_library();
                     let local_published_with_replay = self
                         .store
-                        .load(&job.lap_id)
-                        .is_some_and(|record| record.published.is_some())
+                        .published_state(&job.lap_id, self.current_account_id().as_deref())
+                        .is_some_and(|state| state.has_published_ref())
                         && self
                             .store
                             .lap_dir(&job.lap_id)
