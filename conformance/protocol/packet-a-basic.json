@@ -1,0 +1,26 @@
+{
+    "datagram_hex": "73821d6fe36e3227e5784ec7bb89abd42724ec9ff4c9136cd26f25b6d94eadab36ba73cd826f3263215f486f5732a6c64ca86fc94434d8deca800da2e4a4564d4433221179fcf7fe3fed4a29e67d9eeee971b2fd28b71796a6452186b7ef1e6a16dd0516529f28404e4ea414c557cbec4be06d02c0e051a2a714cc9fa48b2a16ccd7086ccb9eaf5852aad0c87ae84c1891618ab7a5ea66df46d16bafc94e197fadd7445cb648a0a15bf1b12684c977b034d3a719e30f3a3f798dfa13c36375726edb7061aa2fc9c222429559ffb8f9b6d666e86b483e3fec7e896cd817b932b0535c881e2d65c10d200cc72aafbdb3c60033448f6dcaed2494098d9fccdb3a6fd1a3189e46bfb98fec050c0745087e08d9b6ab7a78fc721529619839bdebc126832a1e0800a5f350",
+    "received_at_nanos": "123456789",
+    "expected": {
+        "speed_mps_bits": "422a0000",
+        "throttle": 0,
+        "brake": 0,
+        "gear": 0,
+        "rpm_bits": "00000000",
+        "position_x_bits": "00000000",
+        "position_y_bits": "00000000",
+        "position_z_bits": "00000000",
+        "lap_count": 2,
+        "best_lap_time_ms": 0,
+        "last_lap_time_ms": 90000,
+        "flags": 0,
+        "car_code": 0,
+        "fuel_bits": "00000000",
+        "tyre_temp_fl_bits": "00000000",
+        "tyre_temp_fr_bits": "00000000",
+        "tyre_temp_rl_bits": "00000000",
+        "tyre_temp_rr_bits": "00000000",
+        "packet_id": 7,
+        "steering_present": false
+    }
+}

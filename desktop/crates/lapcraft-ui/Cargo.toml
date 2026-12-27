@@ -1,0 +1,22 @@
+[package]
+name = "lapcraft-ui"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+lapcraft-app = { path = "../lapcraft-app" }
+lapcraft-domain = { path = "../lapcraft-domain" }
+lapcraft-formats = { path = "../lapcraft-formats" }
+lapcraft-media = { path = "../lapcraft-media" }
+image = { version = "0.25", default-features = false }
+lapcraft-storage = { path = "../lapcraft-storage" }
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+
+[[example]]
+name = "media_spike"
+test = true

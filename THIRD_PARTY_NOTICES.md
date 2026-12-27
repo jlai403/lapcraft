@@ -17,3 +17,12 @@ the Road Atlanta capture published by
 [zetetos/gt-telemetry](https://github.com/zetetos/gt-telemetry), used under the MIT licence.
 
 Source: <https://github.com/jbhoorasingh/gt7-datalogger/blob/main/backend/app/data/track-signatures.json>
+
+## Desktop FFmpeg
+
+LapCraft desktop uses FFmpeg 7.1.1 under the LGPL 2.1 or later for probe,
+decode, trim and encode. The pinned source is
+<https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz>. The macOS package build
+configuration is in `desktop/scripts/build-ffmpeg-macos.sh`. The FFmpeg licence
+text ships with the macOS app bundle and the workspace dependencies keep their
+own licence notices.

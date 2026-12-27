@@ -1,0 +1,96 @@
+name: Desktop package
+
+on:
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'docs/branding/launcher-icon-master.jpg'
+      - '.github/workflows/desktop-package.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'desktop/**'
+      - 'docs/branding/launcher-icon-master.jpg'
+      - '.github/workflows/desktop-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package-macos:
+    name: desktop-package-macos
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      FFMPEG_PREFIX: ${{ github.workspace }}/desktop/.ffmpeg-arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check Intel runner
+        run: test "$(uname -m)" = "x86_64"
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Configure libclang
+        run: |
+          lib=$(find "$(xcode-select -p)" /Library/Developer/CommandLineTools -name libclang.dylib 2>/dev/null | head -1)
+          test -n "$lib"
+          echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
+          sysroot=$(xcrun --sdk macosx --show-sdk-path)
+          echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_darwin=--target=arm64-apple-macos13.0 -isysroot $sysroot" >> "$GITHUB_ENV"
+      - name: Cache arm64 FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: desktop/.ffmpeg-arm64
+          key: ffmpeg-7.1.1-darwin-arm64-v1
+      - name: Build arm64 FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: ./desktop/scripts/build-ffmpeg-macos.sh arm64 "$FFMPEG_PREFIX" "$RUNNER_TEMP/ffmpeg-build"
+      - name: Build release app
+        working-directory: desktop
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}/desktop/.ffmpeg-arm64
+        run: cargo build --release --target aarch64-apple-darwin -p lapcraft
+      - name: Check app architecture
+        run: lipo -archs desktop/target/aarch64-apple-darwin/release/lapcraft | grep -qx arm64
+      - name: Package preview DMG
+        env:
+          FFMPEG_PREFIX: ${{ github.workspace }}/desktop/.ffmpeg-arm64
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/crates/lapcraft/Cargo.toml | head -1)
+          build=$(git rev-list --count HEAD)
+          ./desktop/scripts/package-macos.sh \
+            desktop/target/aarch64-apple-darwin/release/lapcraft \
+            "$version" \
+            "$build" \
+            desktop/dist \
+            docs/branding/launcher-icon-master.jpg
+      - name: Upload preview DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: LapCraft-Preview-unsigned-dmg
+          path: desktop/dist/LapCraft-Preview-unsigned.dmg
+          if-no-files-found: error
+          retention-days: 14
+      - name: Write download instructions
+        run: |
+          {
+            echo "### LapCraft Preview DMG"
+            echo
+            echo "Download the artifact named LapCraft-Preview-unsigned-dmg from this run."
+            echo
+            echo "Extract the zip, open the DMG, and drag LapCraft Preview to Applications."
+            echo "This build is ad-hoc signed and not notarized. On first launch, allow it in System Settings > Privacy & Security, then open it again."
+          } >> "$GITHUB_STEP_SUMMARY"

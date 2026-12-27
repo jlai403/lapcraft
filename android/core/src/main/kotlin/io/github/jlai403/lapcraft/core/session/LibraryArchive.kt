@@ -52,12 +52,13 @@ object LibraryArchive {
         profiles: List<DriverProfile>,
         out: OutputStream,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
+        now: Instant = Instant.now(),
     ): ExportReport {
         LayoutMigration.migrate(rootDir, { null })
         val entries = laps.mapNotNull { resolve(rootDir, it) }
         val profilesJson = if (profiles.isEmpty()) null else json.encodeToString(profiles)
         val total = entries.sumOf { it.bytes } + (profilesJson?.length?.toLong() ?: 0)
-        val manifest = LibraryManifest(FORMAT, Instant.now().toString(), entries.size, total)
+        val manifest = LibraryManifest(FORMAT, now.toString(), entries.size, total)
 
         ZipOutputStream(BufferedOutputStream(out, BUFFER)).use { zip ->
             zip.writeText(MANIFEST, json.encodeToString(manifest))
@@ -74,7 +75,7 @@ object LibraryArchive {
                 onProgress(written, total)
                 for (file in entry.files) {
                     zip.levelFor(file.relative)
-                    zip.putNextEntry(ZipEntry("$prefix/${file.relative}"))
+                    zip.putNextEntry(ZipEntry("$prefix/${file.relative}").apply { time = 0L })
                     file.file.inputStream().use { it.copyTo(zip, BUFFER) }
                     zip.closeEntry()
                     written += file.file.length()
@@ -262,7 +263,7 @@ object LibraryArchive {
 
     private fun ZipOutputStream.writeText(name: String, text: String) {
         levelFor(name)
-        putNextEntry(ZipEntry(name))
+        putNextEntry(ZipEntry(name).apply { time = 0L })
         write(text.toByteArray(Charsets.UTF_8))
         closeEntry()
     }

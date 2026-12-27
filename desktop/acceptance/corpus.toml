@@ -1,0 +1,23 @@
+source = "https://github.com/jlai403/lapcraft/issues/120"
+archive_sha256 = "1fd97f096eb08a4b1211a25449b29d42e464e83e2dae998a1b7877b8a21ec834"
+unpacked_under = "desktop/.test-corpus/seed-laps-1080p"
+
+[[clips]]
+lap_id = "seed-suzuka-01"
+path = "desktop/.test-corpus/seed-laps-1080p/library/seed-suzuka-01/replay.mp4"
+width = 1920
+height = 1080
+frame_rate = "60000/1001"
+codec = "hevc"
+duration_ms = 95967
+sha256 = "4c0a1b4fdf0dcbc1ad38605ec44bbae730090ffff1c051e9cc51ca3de92f6b67"
+
+[[clips]]
+lap_id = "seed-suzuka-02"
+path = "desktop/.test-corpus/seed-laps-1080p/library/seed-suzuka-02/replay.mp4"
+width = 1280
+height = 720
+frame_rate = "60/1"
+codec = "hevc"
+duration_ms = 96950
+sha256 = "204c7ce6f0c8d347dfaa53be3a203c03dba8966e8006b4684e45bebd0ef31bca"
