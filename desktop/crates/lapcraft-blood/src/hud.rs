@@ -395,8 +395,7 @@ pub fn format_timer(ms: i32) -> String {
     if written < 0 || written as usize > buffer.len() {
         panic!("blood hud format timer failed with {written}");
     }
-    let text = String::from_utf8_lossy(&buffer[..written as usize]).into_owned();
-    text
+    String::from_utf8_lossy(&buffer[..written as usize]).into_owned()
 }
 
 pub fn implied_start_ms(clip_ms: i64, timer_ms: i32, lap_time_ms: i32, span_ms: i32) -> i64 {
@@ -478,6 +477,7 @@ pub fn fit(reads: &[HudRead], lap_time_ms: i32, span_ms: i32, frame_ms: f64) -> 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn vote(
     reads: &[HudRead],
     lap_time_ms: i32,

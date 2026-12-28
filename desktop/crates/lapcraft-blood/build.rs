@@ -1,14 +1,14 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn build_staticlib(
-    blood: &PathBuf,
-    blood_root: &PathBuf,
+    blood: &Path,
+    blood_root: &Path,
     package: &str,
     entry: &str,
     target: &str,
-    archive: &PathBuf,
+    archive: &Path,
     rt_prefix: &str,
 ) {
     let status = Command::new(blood)
@@ -42,7 +42,10 @@ fn main() {
         env::var("CARGO_CFG_TARGET_ARCH").as_deref(),
     ) {
         (Ok(os), Ok(arch)) if os == "linux" && arch == "x86_64" => "linux-x64",
-        (os, arch) => panic!("lapcraft-blood does not support this target: {os:?} {arch:?}"),
+        _ => {
+            println!("cargo:rerun-if-changed=build.rs");
+            return;
+        }
     };
     let blood = env::var("BLOOD_BIN")
         .ok()

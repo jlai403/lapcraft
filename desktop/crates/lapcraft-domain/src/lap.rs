@@ -107,6 +107,13 @@ impl LapDetector {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+impl Default for LapDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[derive(Default)]
 pub struct LapDetector {

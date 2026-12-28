@@ -7,7 +7,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 export BLOOD_TOOLCHAIN_AUTO=1
 
 if ! command -v blood >/dev/null 2>&1; then
-    curl -fsSL https://blood-lang.org/install.sh | sh
+    curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.25
 fi
 
 python3 - "$REPO/conformance" <<'PY'
