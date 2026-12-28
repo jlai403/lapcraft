@@ -1,0 +1,64 @@
+namespace lapcraft.telemetry
+
+fn d_le32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+}
+
+fn f32_at(bytes: [u8], at: u64) -> f32 {
+    std.f32.from_bits(d_le32(bytes, at))
+}
+
+fn i16_at(bytes: [u8], at: u64) -> i16 {
+    (bytes[at].to_u16() | (bytes[at + 1].to_u16() << 8)).to_i16()
+}
+
+pub fn parse_packet(decrypted: [u8], received_at_nanos: i64) -> Sample {
+    let steering: Option<f32> = if decrypted.len() >= 0x12C {
+        let radians = f32_at(decrypted, 0x128)
+        if std.f32.is_finite(radians) {
+            .Some(std.f32.clamp(radians / std.f32.PI, -1.0, 1.0))
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    Sample {
+        time_nanos: received_at_nanos,
+        speed_mps: f32_at(decrypted, 0x4C),
+        throttle: decrypted[0x91].to_i32(),
+        brake: decrypted[0x92].to_i32(),
+        gear: decrypted[0x90].to_i32() & 15,
+        rpm: f32_at(decrypted, 0x3C),
+        position_x: f32_at(decrypted, 0x04),
+        position_y: f32_at(decrypted, 0x08),
+        position_z: f32_at(decrypted, 0x0C),
+        lap_count: i16_at(decrypted, 0x74).to_i32(),
+        best_lap_time_ms: d_le32(decrypted, 0x78).to_i32(),
+        last_lap_time_ms: d_le32(decrypted, 0x7C).to_i32(),
+        flags: i16_at(decrypted, 0x8E).to_u16().to_i32(),
+        car_code: d_le32(decrypted, 0x124).to_i32(),
+        fuel: f32_at(decrypted, 0x44),
+        tyre_temp_fl: f32_at(decrypted, 0x60),
+        tyre_temp_fr: f32_at(decrypted, 0x64),
+        tyre_temp_rl: f32_at(decrypted, 0x68),
+        tyre_temp_rr: f32_at(decrypted, 0x6C),
+        packet_id: d_le32(decrypted, 0x70).to_i32(),
+        steering,
+        current_lap_time_ms: 0,
+    }
+}
+
+pub fn decode(datagram: [u8], received_at_nanos: i64) -> DecodeResult {
+    let n = datagram.len()
+    if !(n == 296 || n == 316 || n == 344 || n == 368) {
+        let reason = "unsupported-size:"
+        reason.push_u64(n)
+        return .Invalid(reason)
+    }
+    let decrypted = decrypt(datagram)
+    let .Some(plain) = decrypted else {
+        return .Invalid("decrypt-or-magic")
+    }
+    .Success(parse_packet(plain, received_at_nanos))
+}
