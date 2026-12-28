@@ -403,3 +403,54 @@ pub fn lc_tel_current_lap_start(handle: u64) -> i64 {
         .None => 0,
     }
 }
+
+@export("lc_tel_salsa_xor")
+pub fn lc_tel_salsa_xor(key: [u8], nonce: [u8], input: [u8], mut out: [u8]) -> i64 {
+    if key.len() != 32 || nonce.len() != 8 || out.len() < input.len() {
+        return -1
+    }
+    let result = apply_xor(key, nonce, input)
+    for i in 0..result.len() {
+        out[i] = result[i]
+    }
+    result.len().to_i64()
+}
+
+@export("lc_tel_decrypt")
+pub fn lc_tel_decrypt(datagram: [u8], mut out: [u8]) -> i64 {
+    match decrypt(datagram) {
+        .Some(plain) => {
+            if out.len() < plain.len() {
+                return -1
+            }
+            for i in 0..plain.len() {
+                out[i] = plain[i]
+            }
+            plain.len().to_i64()
+        },
+        .None => 0,
+    }
+}
+
+@export("lc_tel_decode_sample")
+pub fn lc_tel_decode_sample(datagram: [u8], received_at_nanos: i64, mut out: SampleOut, mut reason: [u8]) -> i32 {
+    match decode(datagram, received_at_nanos) {
+        .Success(sample) => {
+            out = to_sample_out(sample)
+            1
+        },
+        .Invalid(message) => {
+            let _ = write_reason(mut reason, message)
+            2
+        },
+    }
+}
+
+@export("lc_tel_parse")
+pub fn lc_tel_parse(decrypted: [u8], received_at_nanos: i64, mut out: SampleOut) -> i32 {
+    if decrypted.len() < 296 {
+        return 2
+    }
+    out = to_sample_out(parse_packet(decrypted, received_at_nanos))
+    1
+}

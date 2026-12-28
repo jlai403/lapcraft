@@ -1,5 +1,6 @@
 use crate::model::Sample;
 use crate::packet::PacketAParser;
+#[cfg(windows)]
 use crate::salsa20::apply_xor;
 
 pub const KEY: &[u8; 32] = b"Simulator Interface Packet GT7 v";
@@ -55,6 +56,12 @@ impl Gt7Protocol {
     pub const PORT_SEND: u16 = PORT_SEND;
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn decrypt(datagram: &[u8]) -> Option<Vec<u8>> {
+    lapcraft_blood::decrypt(datagram)
+}
+
+#[cfg(windows)]
 pub fn decrypt(datagram: &[u8]) -> Option<Vec<u8>> {
     if datagram.len() < 68 {
         return None;
@@ -74,6 +81,7 @@ pub fn decrypt(datagram: &[u8]) -> Option<Vec<u8>> {
         .find_map(|format| decrypt_with(datagram, format.xor()))
 }
 
+#[cfg(windows)]
 fn decrypt_with(datagram: &[u8], xor: u32) -> Option<Vec<u8>> {
     let iv1 = u32::from_le_bytes(datagram[0x40..0x44].try_into().ok()?);
     let iv2 = iv1 ^ xor;

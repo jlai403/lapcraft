@@ -1,14 +1,49 @@
-use std::f32::consts::PI;
-
 use crate::model::Sample;
 
+#[cfg(windows)]
 const STEERING_OFFSET: usize = 0x128;
+#[cfg(windows)]
 const STEERING_END: usize = STEERING_OFFSET + 4;
 
 pub struct PacketAParser;
 
 impl PacketAParser {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn parse(decrypted: &[u8], received_at_nanos: i64) -> Sample {
+        let out = lapcraft_blood::parse(decrypted, received_at_nanos).expect("packet too short");
+        Sample {
+            time_nanos: out.time_nanos,
+            speed_mps: out.speed_mps,
+            throttle: out.throttle,
+            brake: out.brake,
+            gear: out.gear,
+            rpm: out.rpm,
+            position_x: out.position_x,
+            position_y: out.position_y,
+            position_z: out.position_z,
+            lap_count: out.lap_count,
+            best_lap_time_ms: out.best_lap_time_ms,
+            last_lap_time_ms: out.last_lap_time_ms,
+            flags: out.flags,
+            car_code: out.car_code,
+            fuel: out.fuel,
+            tyre_temp_fl: out.tyre_temp_fl,
+            tyre_temp_fr: out.tyre_temp_fr,
+            tyre_temp_rl: out.tyre_temp_rl,
+            tyre_temp_rr: out.tyre_temp_rr,
+            packet_id: out.packet_id,
+            steering: if out.has_steering != 0 {
+                Some(out.steering)
+            } else {
+                None
+            },
+            current_lap_time_ms: out.current_lap_time_ms,
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn parse(decrypted: &[u8], received_at_nanos: i64) -> Sample {
+        use std::f32::consts::PI;
         let float = |offset: usize| {
             f32::from_le_bytes(
                 decrypted[offset..offset + 4]
@@ -47,19 +82,17 @@ impl PacketAParser {
             tyre_temp_rl: float(0x68),
             tyre_temp_rr: float(0x6C),
             packet_id: i32_at(0x70),
-            steering: steering(decrypted, float),
+            steering: if decrypted.len() >= STEERING_END {
+                let radians = float(STEERING_OFFSET);
+                if radians.is_finite() {
+                    Some((radians / PI).clamp(-1.0, 1.0))
+                } else {
+                    None
+                }
+            } else {
+                None
+            },
             current_lap_time_ms: 0,
         }
     }
-}
-
-fn steering(decrypted: &[u8], float: impl Fn(usize) -> f32) -> Option<f32> {
-    if decrypted.len() < STEERING_END {
-        return None;
-    }
-    let radians = float(STEERING_OFFSET);
-    if !radians.is_finite() {
-        return None;
-    }
-    Some((radians / PI).clamp(-1.0, 1.0))
 }
