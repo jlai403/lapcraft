@@ -1,0 +1,101 @@
+namespace lapcraft.telemetry
+
+pub const KEY: [u8; 32] = b"Simulator Interface Packet GT7 v"
+pub const MAGIC: u32 = 0x47375330
+pub const PACKET_A_SIZE: u64 = 296
+pub const PORT_RECEIVE: u16 = 33740
+pub const PORT_SEND: u16 = 33739
+pub const PACKET_SIZES: [u64; 4] = [296, 316, 344, 368]
+
+@derive(Copy, Eq)
+pub enum PacketFormat {
+    A
+    B
+    Tilde
+    C
+}
+
+pub fn PacketFormat.size(f: PacketFormat) -> u64 {
+    match f {
+        .A => 296,
+        .B => 316,
+        .Tilde => 344,
+        .C => 368,
+    }
+}
+
+pub fn PacketFormat.xor(f: PacketFormat) -> u32 {
+    match f {
+        .A => 0xdeadbeaf,
+        .B => 0xdeadbeef,
+        .Tilde => 0x55fabb4f,
+        .C => 0xdeadbeef,
+    }
+}
+
+pub fn format_for_size(size: u64) -> Option<PacketFormat> {
+    for f in [PacketFormat.A, PacketFormat.B, PacketFormat.Tilde, PacketFormat.C] {
+        if f.size() == size {
+            return .Some(f)
+        }
+    }
+    .None
+}
+
+fn p_le32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+}
+
+fn decrypt_with(datagram: [u8], xor: u32) -> Option<Vec<u8>> {
+    if datagram.len() < 68 {
+        return .None
+    }
+    let iv1 = p_le32(datagram, 0x40)
+    let iv2 = iv1 ^ xor
+    let nonce: Vec<u8> = []
+    for _ in 0..8 {
+        nonce.push(0)
+    }
+    p_put_u32(mut nonce, 0, iv2)
+    p_put_u32(mut nonce, 4, iv1)
+    let decrypted = apply_xor(KEY, nonce, datagram)
+    if p_le32(decrypted, 0) == MAGIC {
+        .Some(decrypted)
+    } else {
+        .None
+    }
+}
+
+fn p_put_u32(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 255).to_u8()
+    out[at + 1] = ((v >> 8) & 255).to_u8()
+    out[at + 2] = ((v >> 16) & 255).to_u8()
+    out[at + 3] = ((v >> 24) & 255).to_u8()
+}
+
+pub fn decrypt(datagram: [u8]) -> Option<Vec<u8>> {
+    if datagram.len() < 68 {
+        return .None
+    }
+    let preferred = format_for_size(datagram.len())
+    match preferred {
+        .Some(f) => {
+            let first = decrypt_with(datagram, f.xor())
+            if first.is_some() {
+                return first
+            }
+        },
+        .None => {},
+    }
+    for f in [PacketFormat.A, PacketFormat.B, PacketFormat.Tilde, PacketFormat.C] {
+        match preferred {
+            .Some(p) => if p == f { continue } else { let _ = p },
+            .None => {},
+        }
+        let attempt = decrypt_with(datagram, f.xor())
+        if attempt.is_some() {
+            return attempt
+        }
+    }
+    .None
+}

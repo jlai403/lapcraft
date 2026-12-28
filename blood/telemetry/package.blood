@@ -1,0 +1,6 @@
+Package {
+    name: "lapcraft-telemetry"
+    caps: []
+    test_caps: [.Fs]
+    ffi: Ffi { symbols: ["lc_tel_abi_version", "lc_tel_new", "lc_tel_free", "lc_tel_request_capture", "lc_tel_cancel_capture", "lc_tel_disconnect", "lc_tel_datagram", "lc_tel_detector_on_sample", "lc_tel_buffer_add", "lc_tel_buffer_clear", "lc_tel_buffer_trim_before", "lc_tel_buffer_covers", "lc_tel_buffer_samples_for", "lc_tel_handle_boundary", "lc_tel_copy_samples", "lc_tel_last_failure", "lc_tel_pps", "lc_tel_accepted", "lc_tel_decode_errors", "lc_tel_state", "lc_tel_current_lap", "lc_tel_current_lap_start", "lc_tel_salsa_xor", "lc_tel_decrypt", "lc_tel_decode_sample", "lc_tel_parse"] }
+}

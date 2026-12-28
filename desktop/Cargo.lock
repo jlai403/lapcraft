@@ -3159,6 +3159,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lapcraft-blood"
+version = "0.1.0"
+
+[[package]]
 name = "lapcraft-conformance"
 version = "0.1.0"
 dependencies = [
@@ -3172,6 +3176,7 @@ name = "lapcraft-domain"
 version = "0.1.0"
 dependencies = [
  "image",
+ "lapcraft-blood",
  "lapcraft-conformance",
  "serde",
  "serde_json",

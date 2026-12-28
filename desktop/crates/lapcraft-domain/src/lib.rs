@@ -7,6 +7,7 @@ pub mod network;
 pub mod packet;
 pub mod protocol;
 pub mod salsa20;
+pub mod session;
 pub mod track;
 
 pub use capture::{CaptureState, LapCaptureCoordinator, LapSampleBuffer, LapSink};
@@ -17,3 +18,4 @@ pub use packet::PacketAParser;
 pub use protocol::{
     DecodeFailureLog, DecodeResult, Gt7Decoder, Gt7PacketFormat, Gt7Protocol, TelemetryDecoder,
 };
+pub use session::{CaptureDecision, DecodeOutcome, TelemetrySession};

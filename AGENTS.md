@@ -21,6 +21,13 @@ Focused unit tests:
 cd android && ANDROID_HOME=/opt/android-sdk ./gradlew :app:testDebugUnitTest --tests '*LapPlayerScreenTest'
 ```
 
+Shared Blood core (pure packages consumed by platform adapters):
+
+```sh
+cd blood && BLOOD_TOOLCHAIN_AUTO=1 ~/.blood/bin/blood check && BLOOD_TOOLCHAIN_AUTO=1 ~/.blood/bin/blood lint && BLOOD_TOOLCHAIN_AUTO=1 ~/.blood/bin/blood test
+./blood/jni/build.sh host /tmp/lapcraft-blood-host
+```
+
 Site (Astro + Svelte marketing Worker):
 
 ```sh
@@ -66,6 +73,7 @@ Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> -
 ## Modules
 
 - `:core` holds pure Kotlin domain logic: samples, sessions, playback clock, clip trim math, track identification, and the HUD timer reader. No Android UI.
+- `blood/` is the shared Blood workspace with `hud` and `telemetry` packages, pinned to Blood 0.0.25. Desktop Linux x86-64 and Android arm64 delegate telemetry protocol, crypto, packet parsing, lap detection, capture state, stats, and HUD reading and sync to it through thin ABI adapters. The UDP collector remains platform-owned for now. Android packages `arm64-v8a` only.
 - `:app` holds Compose UI, the capture service, replay import and playback, settings, and the updater.
 - `:community` holds the community client as pure JVM: API, DTO mapping, account profile and settings calls, publish and fetch use cases, link parsing. No Android, no Compose.
 - `api/` is the Cloudflare Worker serving the API and the built `web/` assets; its layers, schema and deployment are in `docs/specs/2026-12-11-community-architecture.md`.

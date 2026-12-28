@@ -4,6 +4,7 @@ members = [
   "crates/lapcraft",
   "crates/lapcraft-app",
   "crates/lapcraft-conformance",
+  "crates/lapcraft-blood",
   "crates/lapcraft-domain",
   "crates/lapcraft-formats",
   "crates/lapcraft-media",

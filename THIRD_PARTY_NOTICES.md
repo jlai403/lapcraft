@@ -26,3 +26,10 @@ decode, trim and encode. The pinned source is
 configuration is in `desktop/scripts/build-ffmpeg-macos.sh`. The FFmpeg licence
 text ships with the macOS app bundle and the workspace dependencies keep their
 own licence notices.
+
+## Blood
+
+LapCraft links the Blood compiler runtime and standard library from
+<https://github.com/anomalyco/blood>, pinned at 0.0.25. Blood is licensed under
+the MIT licence. The `blood/` workspace packages and their tests are part of
+this repository under GPL-3.0-only.

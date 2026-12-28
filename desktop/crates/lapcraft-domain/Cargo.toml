@@ -7,6 +7,9 @@ license.workspace = true
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+lapcraft-blood = { path = "../lapcraft-blood" }
+
 [dev-dependencies]
 lapcraft-conformance = { path = "../lapcraft-conformance" }
 serde_json = "1"

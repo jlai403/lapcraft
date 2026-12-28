@@ -16,8 +16,11 @@ class Gt7Decoder : TelemetryDecoder {
         if (datagram.size !in Gt7Protocol.PACKET_SIZES) {
             return DecodeResult.Invalid("unsupported-size:${datagram.size}")
         }
-        val decrypted = Gt7Crypto.decrypt(datagram)
-            ?: return DecodeResult.Invalid("decrypt-or-magic")
-        return DecodeResult.Success(PacketAParser.parse(decrypted, receivedAtNanos))
+        val out = ByteArray(96)
+        return if (BloodTelemetry.nativeDecode(datagram, receivedAtNanos, out) == 1) {
+            DecodeResult.Success(BloodTelemetry.unpackSample(out))
+        } else {
+            DecodeResult.Invalid("decrypt-or-magic")
+        }
     }
 }
