@@ -1,14 +1,13 @@
 ---
 import Base from '../layouts/Base.astro'
 import Connector from '../components/Connector.astro'
-import { formatDate, isLatestForProduct, latestFor, latestRelease, releases, releaseAnchor, releaseLabel } from '../lib/releases'
+import { latestRelease, releases } from '../lib/releases'
+import { renderReleaseList } from '../lib/release-markup'
 import { article, breadcrumbs, toJsonLd } from '../lib/seo'
 
 const title = 'Release notes · LapCraft'
 const description = 'What changed in each stable LapCraft build for Android and desktop, newest first, with the full Android feature list at the bottom.'
 const published = releases.at(-1)?.date ?? latestRelease.date
-const latestAndroid = latestFor('android')
-const latestDesktop = latestFor('desktop')
 ---
 
 <Base
@@ -17,9 +16,9 @@ const latestDesktop = latestFor('desktop')
   path="/releases/"
   type="article"
   rss="/releases.xml"
-  imageAlt={`LapCraft release notes. The latest builds are Android ${latestAndroid.version} and desktop ${latestDesktop.version}.`}
+  imageAlt="LapCraft release notes for Android and desktop."
 >
-  <script is:inline type="application/ld+json" set:html={toJsonLd(article({
+  <script is:inline id="release-article-jsonld" type="application/ld+json" set:html={toJsonLd(article({
     headline: 'LapCraft release notes',
     description,
     datePublished: published,
@@ -44,28 +43,7 @@ const latestDesktop = latestFor('desktop')
 
   <section>
     <div class="wrap">
-      <ol class="notes">
-        {releases.map((release) => (
-          <li class="release" id={releaseAnchor(release)} data-product={release.product} data-version={release.version}>
-            <div class="release-meta">
-              <a class="version" href={`#${releaseAnchor(release)}`}>{release.version}</a>
-              <span class={`product ${release.product}`}>{releaseLabel(release)}</span>
-              <time datetime={release.date}>{formatDate(release.date)}</time>
-              {isLatestForProduct(release) && <span class="latest">Latest</span>}
-            </div>
-            <div class="release-body">
-              <h2 class="release-title">{release.title}</h2>
-              <ul class="release-items">
-                {release.items.map((item) => (
-                  <li>
-                    {item.split('`').map((part, index) => (index % 2 === 1 ? <code>{part}</code> : part))}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </li>
-        ))}
-      </ol>
+      <ol class="notes" id="release-list" set:html={renderReleaseList(releases)}></ol>
       <p class="previews">
         Preview builds land on every merge to main and are not listed here.
         They are on <a href="https://github.com/jlai403/lapcraft/releases">GitHub</a>.

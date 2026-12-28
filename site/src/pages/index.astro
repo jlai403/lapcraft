@@ -2,7 +2,6 @@
 import Base from '../layouts/Base.astro'
 import Connector from '../components/Connector.astro'
 import { Image } from 'astro:assets'
-import { latestRelease } from '../lib/releases'
 import { downloadFor } from '../lib/downloads'
 import { softwareApplication, toJsonLd } from '../lib/seo'
 import ScrollVideo from '../islands/ScrollVideo.svelte'
@@ -53,10 +52,7 @@ const desktopTabs = [
 const description = 'LapCraft records Gran Turismo 7 telemetry at 60 Hz, syncs it to your PS5 replay, and keeps the charts on the same frame. Free and open source on Android, macOS and Linux.'
 ---
 <Base title={title} description={description}>
-  <script is:inline type="application/ld+json" set:html={toJsonLd(softwareApplication({
-    description,
-    version: latestRelease.version,
-  }))} />
+  <script is:inline type="application/ld+json" set:html={toJsonLd(softwareApplication({ description }))} />
 
   <section class="hero">
     <div class="wrap">
