@@ -11,7 +11,6 @@ fn main() {
         env::var("CARGO_CFG_TARGET_ARCH").as_deref(),
     ) {
         (Ok(os), Ok(arch)) if os == "linux" && arch == "x86_64" => "linux-x64",
-        (Ok(os), Ok(arch)) if os == "macos" && arch == "aarch64" => "macos-arm64",
         (os, arch) => panic!("lapcraft-blood does not support this target: {os:?} {arch:?}"),
     };
     let blood = env::var("BLOOD_BIN")

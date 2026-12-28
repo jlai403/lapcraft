@@ -1,14 +1,23 @@
 use crate::model::Sample;
 
-#[cfg(windows)]
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 const STEERING_OFFSET: usize = 0x128;
-#[cfg(windows)]
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 const STEERING_END: usize = STEERING_OFFSET + 4;
 
 pub struct PacketAParser;
 
 impl PacketAParser {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub fn parse(decrypted: &[u8], received_at_nanos: i64) -> Sample {
         let out = lapcraft_blood::parse(decrypted, received_at_nanos).expect("packet too short");
         Sample {
@@ -41,7 +50,10 @@ impl PacketAParser {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
     pub fn parse(decrypted: &[u8], received_at_nanos: i64) -> Sample {
         use std::f32::consts::PI;
         let float = |offset: usize| {
