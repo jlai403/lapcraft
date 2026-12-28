@@ -23,6 +23,7 @@ print(f"conformance manifest verified: {len(manifest['fixtures'])} fixtures")
 PY
 
 cd "$DIR"
+blood pkg fetch
 blood pkg lock --offline
 blood check
 blood lint

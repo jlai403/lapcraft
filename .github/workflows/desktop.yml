@@ -45,6 +45,9 @@ jobs:
           key: blood-0.0.25-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
       - name: Install Blood
         run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.25
+      - name: Fetch Blood packages
+        working-directory: blood
+        run: $HOME/.blood/bin/blood pkg fetch
       - name: Install Linux dependencies
         run: >-
           sudo apt-get update &&
@@ -86,6 +89,10 @@ jobs:
       - name: Install Blood
         if: runner.os == 'Linux'
         run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.25
+      - name: Fetch Blood packages
+        if: runner.os == 'Linux'
+        working-directory: blood
+        run: $HOME/.blood/bin/blood pkg fetch
       - name: Check macOS runner
         if: runner.os == 'macOS'
         run: test "$(uname -m)" = "x86_64"
