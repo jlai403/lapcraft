@@ -6,6 +6,7 @@ on:
     tags: ["v*"]
     paths:
       - 'android/**'
+      - 'blood/**'
       - '.github/workflows/android.yml'
   # Required checks must report on every PR; do not add a path filter.
   pull_request:
@@ -28,6 +29,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - name: Cache Blood
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-0.0.25-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
+      - name: Install Blood
+        run: curl -fsSL https://blood-lang.org/install.sh | sh
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Check shell scripts
@@ -50,6 +60,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+      - name: Cache Blood
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-0.0.25-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
+      - name: Install Blood
+        run: curl -fsSL https://blood-lang.org/install.sh | sh
         with:
           fetch-depth: 0
 
@@ -69,7 +88,7 @@ jobs:
           key: android-sdk-${{ runner.os }}-36
 
       - name: Install SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;28.2.13676358"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -95,6 +114,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+      - name: Cache Blood
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-0.0.25-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
+      - name: Install Blood
+        run: curl -fsSL https://blood-lang.org/install.sh | sh
         with:
           fetch-depth: 0
 
@@ -114,7 +142,7 @@ jobs:
           key: android-sdk-${{ runner.os }}-36
 
       - name: Install SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;28.2.13676358"
 
       - uses: gradle/actions/setup-gradle@v6
 
@@ -154,6 +182,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+      - name: Cache Blood
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-0.0.25-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
+      - name: Install Blood
+        run: curl -fsSL https://blood-lang.org/install.sh | sh
         with:
           fetch-depth: 0
 
@@ -173,7 +210,7 @@ jobs:
           key: android-sdk-${{ runner.os }}-36
 
       - name: Install SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;28.2.13676358"
 
       - uses: gradle/actions/setup-gradle@v6
 

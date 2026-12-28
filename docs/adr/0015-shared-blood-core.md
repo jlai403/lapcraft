@@ -9,6 +9,13 @@ between Android and desktop. It starts with the HUD timer reader and the pure
 telemetry pipeline. The Rust desktop shell and the Kotlin Android shell remain,
 along with each platform's UDP socket loop, lifecycle code, UI and media stack.
 
+**Implementation note (2026-12-28):** Phase 1a landed in this repo. The Blood
+packages, their tests and the telemetry protocol/crypto/parser ABI are shared.
+Desktop Linux x86-64 and Android `arm64-v8a` delegate protocol, crypto and
+packet parsing to Blood. HUD, lap detection and capture state remain
+platform-owned pending Phase 1b. macOS and Windows desktop keep the native Rust
+implementations until the Blood build is available on those packaging paths.
+
 Blood is pinned per workspace. The initial pin is `0.0.25`, the version used by
 the HUD spike.
 
@@ -28,9 +35,9 @@ toolchain, so the pin and an upgrade gate are required.
 - Although direct `pkg/jni` use is blocked by the checker today, each platform
   keeps a thin C boundary. Blood C exports return a nonzero success status, and
   every wrapper treats an unexpected zero or a missing handle as a trap.
-- Desktop Linux and macOS link a static library through a Rust wrapper crate.
-  Windows stays on its existing Rust implementation until Blood supports a
-  staticlib or a cdylib packaging path for it.
+- Desktop Linux x86-64 links a static library through a Rust wrapper crate.
+  macOS and Windows stay on their existing Rust implementation until the Blood
+  build and packaging path supports them.
 - The UDP collector loop stays in Kotlin and Rust during Phase 1. Moving it to
   Blood is a separate spike with an on-device Android gate covering
   `SO_REUSEADDR`, stop and restart, and poll latency.
