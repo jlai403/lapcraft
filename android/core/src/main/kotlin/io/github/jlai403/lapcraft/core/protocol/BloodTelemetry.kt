@@ -1,12 +1,13 @@
 package io.github.jlai403.lapcraft.core.protocol
 
 import io.github.jlai403.lapcraft.core.model.Sample
+import io.github.jlai403.lapcraft.core.native.NativeBridge
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 internal object BloodTelemetry {
     init {
-        System.loadLibrary("lapcraft_blood_jni")
+        NativeBridge.load()
         check(nativeAbiVersion() == 1L) { "blood telemetry ABI mismatch" }
     }
 

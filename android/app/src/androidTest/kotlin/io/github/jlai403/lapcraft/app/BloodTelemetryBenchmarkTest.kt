@@ -4,6 +4,9 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.jlai403.lapcraft.core.capture.CaptureState
+import io.github.jlai403.lapcraft.core.clip.HudRead
+import io.github.jlai403.lapcraft.core.clip.HudSync
+import io.github.jlai403.lapcraft.core.hud.HudGlyphReader
 import io.github.jlai403.lapcraft.core.capture.LapSink
 import io.github.jlai403.lapcraft.core.lap.CurrentLap
 import io.github.jlai403.lapcraft.core.lap.LapBoundary
@@ -76,6 +79,24 @@ class BloodTelemetryBenchmarkTest {
         session.cancelCapture()
         assertEquals(CaptureState.Idle, session.capture.value)
         session.close()
+    }
+
+    @Test
+    fun hudHelpersWorkThroughPackagedLibraries() {
+        assertEquals(
+            19_889L,
+            HudSync.impliedStartMs(HudRead(clipMs = 30_000, timerMs = 10_000), 90_000, 91_000),
+        )
+        assertEquals("1:35.842", HudGlyphReader.formatTimer(95_842))
+        assertEquals(
+            listOf(10_000L, 34_000L, 52_000L, 88_000L),
+            HudSync.keyframeProbes(
+                listOf(10_100L, 33_400L, 52_900L, 88_800L),
+                (0..60).map { it * 2_000L },
+                10_000L,
+                110_000L,
+            ),
+        )
     }
 
     @Test
