@@ -1,15 +1,9 @@
-#[cfg(any(
-    all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub fn apply_xor(key: &[u8; 32], nonce: &[u8; 8], input: &[u8]) -> Vec<u8> {
     lapcraft_blood::apply_xor(key, nonce, input)
 }
 
-#[cfg(not(any(
-    all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-)))]
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 mod native {
     const SIGMA: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
 
@@ -86,8 +80,5 @@ mod native {
     }
 }
 
-#[cfg(not(any(
-    all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "macos", target_arch = "aarch64")
-)))]
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub use native::apply_xor;
