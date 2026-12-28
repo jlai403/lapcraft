@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro'
-import { releases } from '../lib/releases'
+import { releases, releaseAnchor, releaseLabel } from '../lib/releases'
 
 const SITE = 'https://lapcraft.jlai.ca'
 
@@ -14,14 +14,14 @@ function escapeXml(value: string): string {
 export const GET: APIRoute = () => {
   const items = releases
     .map((release) => {
-      const url = `${SITE}/releases/#v${release.version.replace(/\./g, '-')}`
+      const url = `${SITE}/releases/#${releaseAnchor(release)}`
       const lines = release.items
         .map((item) => `<li>${escapeXml(item.replace(/`/g, ''))}</li>`)
         .join('')
       const description = `<p>${escapeXml(release.title)}</p><ul>${lines}</ul>`
       return [
         '    <item>',
-        `      <title>LapCraft ${release.version}</title>`,
+        `      <title>LapCraft ${releaseLabel(release)} ${release.version}</title>`,
         `      <link>${url}</link>`,
         `      <guid isPermaLink="true">${url}</guid>`,
         `      <pubDate>${new Date(release.date).toUTCString()}</pubDate>`,

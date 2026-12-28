@@ -86,11 +86,13 @@ const ogImage = new URL('/og.png', Astro.site).href
       import { initShowcase } from '../lib/showcase'
       import { initCompare } from '../lib/compare'
       import { initDemo } from '../lib/demo'
+      import { initDesktop } from '../lib/desktop'
       initReveal()
       startScrollDevices()
       initShowcase()
       initCompare()
       initDemo()
+      initDesktop()
       document.documentElement.classList.add('lc-ready')
     </script>
   </body>
