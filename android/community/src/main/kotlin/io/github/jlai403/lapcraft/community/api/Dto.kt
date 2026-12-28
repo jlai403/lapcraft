@@ -58,6 +58,7 @@ internal data class LapBody(
     val brakeBalance: Int?,
     val event: EventBody?,
     val telemetry: TelemetryBody?,
+    val hasClip: Boolean,
     val publishedAt: String?,
 )
 

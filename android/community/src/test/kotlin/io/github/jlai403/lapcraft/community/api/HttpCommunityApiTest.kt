@@ -104,6 +104,28 @@ class HttpCommunityApiTest {
     }
 
     @Test
+    fun `publishStatus reads clip availability`() = runBlocking {
+        val api = HttpCommunityApi(
+            start(
+                """{"id":"lap-1","state":"published","check":{"status":"ok"},"lapTimeMs":95842,""" +
+                    """"spanMs":95842,"sampleRateHz":60,"trackId":"suzuka","trackLabel":"Suzuka Circuit",""" +
+                    """"carCode":3529,"carName":"Dallara SF23","driverPsnId":"Skino","capturedAt":"2026-12-11T20:00:00.000Z",""" +
+                    """"tyre":null,"tcs":null,"brakeBalance":null,"event":null,"telemetry":null,""" +
+                    """"hasClip":true,"publishedAt":"2026-12-11T20:00:10.000Z"}""",
+            ),
+        ) { "token" }
+
+        val result = api.publishStatus("lap-1")
+
+        assertEquals(
+            CommunityOutcome.Ok(RemoteLap("lap-1", "published", "2026-12-11T20:00:10.000Z", hasClip = true)),
+            result,
+        )
+        assertEquals("GET", method)
+        assertEquals("/v1/laps/lap-1", path)
+    }
+
+    @Test
     fun `downloadClip writes the body to the target`() = runBlocking {
         val api = HttpCommunityApi(start("clip-bytes")) { "token" }
         val target = File(root.toFile(), "replay.mp4")

@@ -20,6 +20,7 @@ export type LapDto = {
   brakeBalance: number | null
   event: Lap['event']
   telemetry: { sha256: string; bytes: number } | null
+  hasClip: boolean
   publishedAt: string | null
 }
 
@@ -46,6 +47,7 @@ export function lapDto(lap: Lap): LapDto {
     brakeBalance: lap.brakeBalance,
     event: lap.event,
     telemetry: lap.telemetry === null ? null : { sha256: lap.telemetry.sha256, bytes: lap.telemetry.bytes },
+    hasClip: lap.clip !== null,
     publishedAt: lap.publishedAt,
   }
 }

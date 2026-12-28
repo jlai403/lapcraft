@@ -24,6 +24,17 @@ import io.github.jlai403.lapcraft.core.session.PublishedRef
 import io.github.jlai403.lapcraft.app.account.AccountTokenStore
 import io.github.jlai403.lapcraft.app.profile.DriverProfileStore
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
+import io.github.jlai403.lapcraft.community.api.AccountProfile
+import io.github.jlai403.lapcraft.community.api.BoardPage
+import io.github.jlai403.lapcraft.community.api.BoardSort
+import io.github.jlai403.lapcraft.community.api.ClipPart
+import io.github.jlai403.lapcraft.community.api.ClipTicket
+import io.github.jlai403.lapcraft.community.api.CommunityApi
+import io.github.jlai403.lapcraft.community.api.CommunityOutcome
+import io.github.jlai403.lapcraft.community.api.FetchedLap
+import io.github.jlai403.lapcraft.community.api.PublishedLap
+import io.github.jlai403.lapcraft.community.api.RemoteLap
+import io.github.jlai403.lapcraft.core.session.LapRecord
 import io.github.jlai403.lapcraft.core.tire.TyreCompound
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -100,6 +111,7 @@ class LapPlayerScreenTest {
                     lapId = LapId("session-1"),
                     onBack = {},
                     onImportSync = {},
+                    api = replayApi(hasClip = true),
                 )
             }
         }
@@ -107,6 +119,105 @@ class LapPlayerScreenTest {
         compose.waitUntil(TIMEOUT) {
             compose.onAllNodesWithText("Download replay").fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun `an own published lap with no server replay offers attach replay`() {
+        val tokens = AccountTokenStore(context)
+        tokens.save("token")
+        tokens.saveAccountId("acct-a")
+        SessionFixtures.install(
+            context,
+            SessionFixtures.session(lapTimesMs = listOf(90_000), withReplay = false),
+        )
+        LapStore(context.filesDir).markPublished(
+            LapId("session-1"),
+            PublishedRef("lap-1", "2026-12-12T00:00:00Z", "acct-a"),
+        )
+
+        compose.setContent {
+            LapCraftTheme {
+                LapPlayerScreen(
+                    lapId = LapId("session-1"),
+                    onBack = {},
+                    onImportSync = {},
+                    api = replayApi(hasClip = false),
+                )
+            }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("No replay attached").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Add replay").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("Download replay").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `a fetched lap with no server replay offers no download or attach`() {
+        installFetchedLap()
+
+        compose.setContent {
+            LapCraftTheme {
+                LapPlayerScreen(
+                    lapId = LapId("session-1"),
+                    onBack = {},
+                    onImportSync = {},
+                    api = replayApi(hasClip = false),
+                )
+            }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("No replay on the server").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("This lap was published without one.").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("Download replay").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Add replay").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `a fetched lap with a server replay offers download`() {
+        installFetchedLap()
+
+        compose.setContent {
+            LapCraftTheme {
+                LapPlayerScreen(
+                    lapId = LapId("session-1"),
+                    onBack = {},
+                    onImportSync = {},
+                    api = replayApi(hasClip = true),
+                )
+            }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Download replay").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(0, compose.onAllNodesWithText("Add replay").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `a failed replay check does not offer download`() {
+        installFetchedLap()
+
+        compose.setContent {
+            LapCraftTheme {
+                LapPlayerScreen(
+                    lapId = LapId("session-1"),
+                    onBack = {},
+                    onImportSync = {},
+                    api = ReplayApi(CommunityOutcome.Failed("No connection.")),
+                )
+            }
+        }
+
+        compose.waitUntil(TIMEOUT) {
+            compose.onAllNodesWithText("Could not check the replay").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("No connection.").assertExists()
+        compose.onNodeWithText("Retry").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("Download replay").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -611,7 +722,75 @@ class LapPlayerScreenTest {
         assertEquals(0, compose.onAllNodesWithText("TCS off").fetchSemanticsNodes().size)
     }
 
+    private fun installFetchedLap() {
+        SessionFixtures.install(
+            context,
+            SessionFixtures.session(lapTimesMs = listOf(90_000), withReplay = false),
+        )
+        val store = LapStore(context.filesDir)
+        val id = LapId("session-1")
+        val record = requireNotNull(store.load(id))
+        val telemetry = requireNotNull(store.readTelemetryBytes(id))
+        store.delete(id)
+        store.writeFetched(id, record, telemetry)
+    }
+
+    private fun replayApi(hasClip: Boolean): CommunityApi = ReplayApi(
+        CommunityOutcome.Ok(RemoteLap("lap-1", "published", "2026-12-12T00:00:00Z", hasClip)),
+    )
+
     private companion object {
         const val TIMEOUT = 10_000L
     }
+}
+
+private class ReplayApi(
+    private val status: CommunityOutcome<RemoteLap>,
+) : CommunityApi {
+    override suspend fun publishStatus(serverId: String): CommunityOutcome<RemoteLap> = status
+
+    override suspend fun requestCode(email: String): CommunityOutcome<Unit> = error("not used")
+    override suspend fun signIn(email: String, code: String): CommunityOutcome<String> = error("not used")
+    override suspend fun me(): CommunityOutcome<AccountProfile> = error("not used")
+    override suspend fun setPsn(psn: String?): CommunityOutcome<AccountProfile> = error("not used")
+    override suspend fun settings(): CommunityOutcome<Map<String, String>> = error("not used")
+    override suspend fun putSettings(values: Map<String, String>): CommunityOutcome<Map<String, String>> = error("not used")
+
+    override suspend fun browse(
+        q: String,
+        kind: EventKind?,
+        trackId: String?,
+        carName: String?,
+        sort: BoardSort,
+        cursor: String?,
+    ): CommunityOutcome<BoardPage> = error("not used")
+
+    override suspend fun ownLaps(cursor: String?): CommunityOutcome<BoardPage> = error("not used")
+    override suspend fun createDraft(record: LapRecord, serverId: String): CommunityOutcome<Unit> = error("not used")
+    override suspend fun uploadTelemetry(
+        record: LapRecord,
+        serverId: String,
+        bytes: ByteArray,
+    ): CommunityOutcome<Unit> = error("not used")
+
+    override suspend fun publish(serverId: String): CommunityOutcome<PublishedLap> = error("not used")
+    override suspend fun beginClip(serverId: String, bytes: Long): CommunityOutcome<ClipTicket> = error("not used")
+
+    override suspend fun putClipPart(
+        serverId: String,
+        uploadId: String,
+        partNumber: Int,
+        bytes: ByteArray,
+    ): CommunityOutcome<ClipPart> = error("not used")
+
+    override suspend fun completeClip(
+        serverId: String,
+        uploadId: String,
+        parts: List<ClipPart>,
+        bytes: Long,
+    ): CommunityOutcome<Long> = error("not used")
+
+    override suspend fun downloadClip(serverId: String, target: java.io.File): CommunityOutcome<Long> = error("not used")
+    override suspend fun fetch(serverId: String): CommunityOutcome<FetchedLap> = error("not used")
+    override suspend fun unpublish(serverId: String): CommunityOutcome<Unit> = error("not used")
 }
