@@ -16,10 +16,23 @@ kotlin {
     }
 }
 
+val bloodHostDir = layout.buildDirectory.dir("blood-host")
+
+val buildBloodHost by tasks.registering(Exec::class) {
+    val out = bloodHostDir.get().asFile
+    outputs.dir(out)
+    commandLine(
+        "bash",
+        rootProject.file("../blood/jni/build.sh").absolutePath,
+        "host",
+        out.absolutePath,
+    )
+}
+
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    testImplementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
@@ -27,6 +40,8 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    dependsOn(buildBloodHost)
+    jvmArgs("-Djava.library.path=${bloodHostDir.get().asFile.absolutePath}")
 }
 
 sourceSets {

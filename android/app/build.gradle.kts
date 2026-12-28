@@ -57,6 +57,15 @@ android {
         buildConfigField("String", "POSTHOG_KEY", "\"${providers.environmentVariable("PUBLIC_POSTHOG_KEY").orNull.orEmpty()}\"")
         buildConfigField("String", "POSTHOG_HOST", "\"${providers.environmentVariable("PUBLIC_POSTHOG_HOST").orNull ?: "https://us.i.posthog.com"}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(layout.buildDirectory.dir("generated/jniLibs"))
+        }
     }
 
     signingConfigs {
@@ -121,6 +130,25 @@ android {
     }
 }
 
+val bloodAndroidDir = layout.buildDirectory.dir("generated/jniLibs/arm64-v8a")
+
+val buildBloodAndroid by tasks.registering(Exec::class) {
+    val out = bloodAndroidDir.get().asFile
+    outputs.dir(out)
+    commandLine(
+        "bash",
+        rootProject.file("../blood/jni/build.sh").absolutePath,
+        "android",
+        out.absolutePath,
+    )
+}
+
+tasks.configureEach {
+    if (name == "preBuild" || (name.startsWith("merge") && name.endsWith("JniLibFolders"))) {
+        dependsOn(buildBloodAndroid)
+    }
+}
+
 // Robolectric's MavenArtifactFetcher bypasses Gradle's cache, retries and mirrors at test runtime, so resolve android-all as a real dependency and point it at the copy.
 val robolectricJars by configurations.creating {
     isCanBeResolved = true
@@ -133,7 +161,8 @@ val copyRobolectricJars by tasks.registering(Copy::class) {
 }
 
 tasks.withType<Test>().configureEach {
-    dependsOn(copyRobolectricJars)
+    dependsOn(copyRobolectricJars, ":core:buildBloodHost")
+    jvmArgs("-Djava.library.path=${rootProject.file("core/build/blood-host").absolutePath}")
     systemProperty(
         "robolectric.dependency.dir",
         layout.buildDirectory.dir("robolectric-jars").get().asFile.absolutePath,
