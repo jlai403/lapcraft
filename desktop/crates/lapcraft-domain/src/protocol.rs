@@ -1,4 +1,5 @@
 use crate::model::Sample;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 use crate::packet::PacketAParser;
 #[cfg(not(any(
     all(target_os = "linux", target_arch = "x86_64"),
@@ -126,10 +127,20 @@ impl TelemetryDecoder for Gt7Decoder {
         if !PACKET_SIZES.contains(&datagram.len()) {
             return DecodeResult::Invalid(format!("unsupported-size:{}", datagram.len()));
         }
-        let Some(decrypted) = decrypt(datagram) else {
-            return DecodeResult::Invalid("decrypt-or-magic".to_owned());
-        };
-        DecodeResult::Success(PacketAParser::parse(&decrypted, received_at_nanos))
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            match lapcraft_blood::decode(datagram, received_at_nanos) {
+                Ok(sample) => DecodeResult::Success(crate::model::sample_from_out(sample)),
+                Err(reason) => DecodeResult::Invalid(reason),
+            }
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let Some(decrypted) = decrypt(datagram) else {
+                return DecodeResult::Invalid("decrypt-or-magic".to_owned());
+            };
+            DecodeResult::Success(PacketAParser::parse(&decrypted, received_at_nanos))
+        }
     }
 }
 

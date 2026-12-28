@@ -20,34 +20,7 @@ impl PacketAParser {
     ))]
     pub fn parse(decrypted: &[u8], received_at_nanos: i64) -> Sample {
         let out = lapcraft_blood::parse(decrypted, received_at_nanos).expect("packet too short");
-        Sample {
-            time_nanos: out.time_nanos,
-            speed_mps: out.speed_mps,
-            throttle: out.throttle,
-            brake: out.brake,
-            gear: out.gear,
-            rpm: out.rpm,
-            position_x: out.position_x,
-            position_y: out.position_y,
-            position_z: out.position_z,
-            lap_count: out.lap_count,
-            best_lap_time_ms: out.best_lap_time_ms,
-            last_lap_time_ms: out.last_lap_time_ms,
-            flags: out.flags,
-            car_code: out.car_code,
-            fuel: out.fuel,
-            tyre_temp_fl: out.tyre_temp_fl,
-            tyre_temp_fr: out.tyre_temp_fr,
-            tyre_temp_rl: out.tyre_temp_rl,
-            tyre_temp_rr: out.tyre_temp_rr,
-            packet_id: out.packet_id,
-            steering: if out.has_steering != 0 {
-                Some(out.steering)
-            } else {
-                None
-            },
-            current_lap_time_ms: out.current_lap_time_ms,
-        }
+        crate::model::sample_from_out(out)
     }
 
     #[cfg(not(any(
