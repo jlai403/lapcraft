@@ -51,8 +51,12 @@ test('download section offers each platform', async ({ page }) => {
   await expect(page.locator('#download .window')).toHaveCount(0)
   await expect(page.locator('#download .download-option')).toHaveCount(3)
   await expect(page.locator('#download .download-option[data-primary]')).toHaveCount(1)
-  for (const asset of ['LapCraft.apk', 'LapCraft.dmg', 'LapCraft-x86_64.AppImage']) {
-    await expect(page.locator(`#download a[href*="releases/latest/download/${asset}"]`)).toBeVisible()
+  for (const href of [
+    'releases/latest/download/LapCraft.apk',
+    'releases/download/desktop-stable/LapCraft.dmg',
+    'releases/download/desktop-stable/LapCraft-x86_64.AppImage',
+  ]) {
+    await expect(page.locator(`#download a[href*="${href}"]`)).toBeVisible()
   }
   await expect(page.locator('#download a[href="/releases/"]')).toBeVisible()
 })
