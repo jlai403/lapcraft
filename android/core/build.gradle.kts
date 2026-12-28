@@ -20,6 +20,7 @@ val bloodHostDir = layout.buildDirectory.dir("blood-host")
 
 val buildBloodHost by tasks.registering(Exec::class) {
     val out = bloodHostDir.get().asFile
+    inputs.dir(rootProject.file("../blood"))
     outputs.dir(out)
     commandLine(
         "bash",

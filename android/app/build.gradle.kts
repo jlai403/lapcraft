@@ -66,6 +66,9 @@ android {
         getByName("main") {
             jniLibs.srcDir(layout.buildDirectory.dir("generated/jniLibs"))
         }
+        getByName("androidTest") {
+            assets.srcDir(rootProject.file("../conformance/protocol"))
+        }
     }
 
     signingConfigs {
@@ -134,6 +137,7 @@ val bloodAndroidDir = layout.buildDirectory.dir("generated/jniLibs/arm64-v8a")
 
 val buildBloodAndroid by tasks.registering(Exec::class) {
     val out = bloodAndroidDir.get().asFile
+    inputs.dir(rootProject.file("../blood"))
     outputs.dir(out)
     commandLine(
         "bash",
@@ -211,4 +215,5 @@ dependencies {
     androidTestImplementation("androidx.test:rules:1.6.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    androidTestImplementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 }
