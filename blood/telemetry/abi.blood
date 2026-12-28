@@ -113,6 +113,33 @@ priv fn from_boundary_out(b: LapBoundaryOut) -> LapBoundary {
     }
 }
 
+priv fn from_sample_out(o: SampleOut) -> Sample {
+    Sample {
+        time_nanos: o.time_nanos,
+        speed_mps: o.speed_mps,
+        throttle: o.throttle,
+        brake: o.brake,
+        gear: o.gear,
+        rpm: o.rpm,
+        position_x: o.position_x,
+        position_y: o.position_y,
+        position_z: o.position_z,
+        lap_count: o.lap_count,
+        best_lap_time_ms: o.best_lap_time_ms,
+        last_lap_time_ms: o.last_lap_time_ms,
+        flags: o.flags,
+        car_code: o.car_code,
+        fuel: o.fuel,
+        tyre_temp_fl: o.tyre_temp_fl,
+        tyre_temp_fr: o.tyre_temp_fr,
+        tyre_temp_rl: o.tyre_temp_rl,
+        tyre_temp_rr: o.tyre_temp_rr,
+        packet_id: o.packet_id,
+        steering: if o.has_steering != 0 { .Some(o.steering) } else { .None },
+        current_lap_time_ms: o.current_lap_time_ms,
+    }
+}
+
 priv fn empty_sample_out() -> SampleOut {
     SampleOut {
         time_nanos: 0, speed_mps: 0.0, throttle: 0, brake: 0, gear: 0, rpm: 0.0,
@@ -209,18 +236,19 @@ priv fn feed_datagram(handle: u64, bytes: [u8], received_at_nanos: i64, mut out:
         match decode(bytes, received_at_nanos) {
             .Success(sample) => {
                 s.stats.on_packet(received_at_nanos)
+                s.coordinator.on_sample(sample)
                 let boundary = s.detector.on_sample(sample)
                 DatagramResult { status: 1, sample: .Some(sample), boundary, reason: "" }
             },
             .Invalid(reason) => {
                 s.stats.on_decode_error()
-                if s.failure_log.record(bytes.len(), reason) {
-                    s.last_failure = reason.clone()
-                }
                 let text = ""
                 text.push_u64(bytes.len())
                 text.push_byte(' ')
                 text.push(reason)
+                if s.failure_log.record(bytes.len(), reason) {
+                    s.last_failure = text.clone()
+                }
                 DatagramResult { status: 2, sample: .None, boundary: .None, reason: text }
             },
         }
@@ -256,6 +284,91 @@ pub fn lc_tel_datagram(handle: u64, bytes: [u8], received_at_nanos: i64, mut out
         return 3
     }
     feed_datagram(handle, bytes, received_at_nanos, mut out)
+}
+
+@export("lc_tel_detector_on_sample")
+pub fn lc_tel_detector_on_sample(handle: u64, sample: SampleOut, mut out: DatagramOut) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    let s = from_sample_out(sample)
+    let result = std.hot.try_with_box_mut<TelemetrySession, Option<LapBoundary>>(handle, { mut st =>
+        st.detector.on_sample(s)
+    })
+    let .Some(boundary) = result else { return 3 }
+    out.sample = sample
+    match boundary {
+        .Some(b) => {
+            out.has_boundary = 1
+            out.boundary = to_boundary_out(b)
+        },
+        .None => {
+            out.has_boundary = 0
+            out.boundary = empty_boundary_out()
+        },
+    }
+    1
+}
+
+@export("lc_tel_buffer_add")
+pub fn lc_tel_buffer_add(handle: u64, sample: SampleOut) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    let s = from_sample_out(sample)
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut st => st.coordinator.on_sample(s); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+@export("lc_tel_buffer_clear")
+pub fn lc_tel_buffer_clear(handle: u64) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut st => st.coordinator.buffer_clear(); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+@export("lc_tel_buffer_trim_before")
+pub fn lc_tel_buffer_trim_before(handle: u64, nanos: i64) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut st => st.coordinator.buffer_trim_before(nanos); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+@export("lc_tel_buffer_covers")
+pub fn lc_tel_buffer_covers(handle: u64, boundary: LapBoundaryOut) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let b = from_boundary_out(boundary)
+    match std.hot.try_with_box<TelemetrySession, bool>(handle, { st => st.coordinator.buffer_covers(b) }) {
+        .Some(v) => if v { 1 } else { 0 },
+        .None => -1,
+    }
+}
+
+@export("lc_tel_buffer_samples_for")
+pub fn lc_tel_buffer_samples_for(handle: u64, boundary: LapBoundaryOut, pre_roll_nanos: i64, mut out: [SampleOut]) -> i64 {
+    if handle == 0 {
+        return -1
+    }
+    let b = from_boundary_out(boundary)
+    let result = std.hot.try_with_box<TelemetrySession, Vec<Sample>>(handle, { st => st.coordinator.buffer_samples_for(b, pre_roll_nanos) })
+    let .Some(samples) = result else { return -1 }
+    let n = std.num.min(samples.len(), out.len())
+    for i in 0..n {
+        out[i] = to_sample_out(samples[i])
+    }
+    samples.len().to_i64()
 }
 
 priv struct CaptureResult {

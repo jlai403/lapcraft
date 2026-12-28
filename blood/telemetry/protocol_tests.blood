@@ -225,6 +225,36 @@ test "fixture decodes to expected fields" {
     }
 }
 
+test "session datagrams feed detector and capture buffer" {
+    let h = lc_tel_new()
+    let out = DatagramOut {
+        sample: SampleOut {
+            time_nanos: 0, speed_mps: 0.0, throttle: 0, brake: 0, gear: 0, rpm: 0.0,
+            position_x: 0.0, position_y: 0.0, position_z: 0.0, lap_count: 0,
+            best_lap_time_ms: 0, last_lap_time_ms: 0, flags: 0, car_code: 0,
+            fuel: 0.0, tyre_temp_fl: 0.0, tyre_temp_fr: 0.0, tyre_temp_rl: 0.0, tyre_temp_rr: 0.0,
+            packet_id: 0, has_steering: 0, steering: 0.0, current_lap_time_ms: 0,
+        },
+        has_boundary: 0,
+        boundary: LapBoundaryOut { lap_number: 0, start_nanos: 0, end_nanos: 0, lap_time_ms: 0, source: 0 },
+        reason: [0u8; 64],
+    }
+    let first = t_make_packet(.A, 1, MAGIC, 1.0, 0, 1)
+    assert lc_tel_datagram(h, first, 0, mut out) == 1
+    assert lc_tel_datagram(h, t_make_packet(.A, 2, MAGIC, 1.0, 90_000, 2), 90_000_000_000, mut out) == 1
+    assert out.has_boundary == 1
+    assert lc_tel_current_lap(h) == 1
+    assert lc_tel_current_lap_start(h) == 90_000_000_000
+    assert lc_tel_request_capture(h, 90_000_000_000) == 1
+    assert lc_tel_datagram(h, t_make_packet(.A, 3, MAGIC, 1.0, 90_000, 3), 180_000_000_000, mut out) == 1
+    assert out.has_boundary == 1
+    assert out.boundary.lap_number == 2
+    let cap = CaptureOut { lap_time_ms: 0, sample_count: 0, reason: [0u8; 64] }
+    assert lc_tel_handle_boundary(h, out.boundary, mut cap) == 2
+    assert cap.sample_count == 2
+    assert lc_tel_free(h) == 1
+}
+
 test "decoder rejects unsupported sizes" {
     let result = decode([0u8; 123], 1000)
     let .Invalid(reason) = result else { assert false; return }

@@ -102,6 +102,22 @@ pub fn CaptureCoordinator.on_sample(mut c: CaptureCoordinator, sample: Sample) {
     c.buffer.add(sample)
 }
 
+pub fn CaptureCoordinator.buffer_covers(c: CaptureCoordinator, boundary: LapBoundary) -> bool {
+    c.buffer.covers(boundary)
+}
+
+pub fn CaptureCoordinator.buffer_samples_for(c: CaptureCoordinator, boundary: LapBoundary, pre_roll_nanos: i64) -> Vec<Sample> {
+    c.buffer.samples_for(boundary, pre_roll_nanos)
+}
+
+pub fn CaptureCoordinator.buffer_trim_before(mut c: CaptureCoordinator, nanos: i64) {
+    c.buffer.trim_before(nanos)
+}
+
+pub fn CaptureCoordinator.buffer_clear(mut c: CaptureCoordinator) {
+    c.buffer.clear()
+}
+
 pub fn CaptureCoordinator.on_boundary(mut c: CaptureCoordinator, boundary: LapBoundary) -> CaptureDecision {
     let capturing = match c.state { .Capturing => true, _ => false }
     if !capturing {

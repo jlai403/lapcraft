@@ -162,6 +162,88 @@ priv fn empty_datagram_out() -> DatagramOut {
     }
 }
 
+priv fn sample_out(at_nanos: i64, lap_count: i32, last_lap_ms: i32, packet_id: i32) -> SampleOut {
+    SampleOut {
+        time_nanos: at_nanos,
+        speed_mps: 0.0,
+        throttle: 0,
+        brake: 0,
+        gear: 1,
+        rpm: 0.0,
+        position_x: 0.0,
+        position_y: 0.0,
+        position_z: 0.0,
+        lap_count,
+        best_lap_time_ms: 0,
+        last_lap_time_ms: last_lap_ms,
+        flags: 1,
+        car_code: 3474,
+        fuel: 0.0,
+        tyre_temp_fl: 0.0,
+        tyre_temp_fr: 0.0,
+        tyre_temp_rl: 0.0,
+        tyre_temp_rr: 0.0,
+        packet_id,
+        has_steering: 1,
+        steering: 0.0,
+        current_lap_time_ms: 0,
+    }
+}
+
+priv fn empty_boundary() -> LapBoundaryOut {
+    LapBoundaryOut { lap_number: 1, start_nanos: 1_000_000_000, end_nanos: 2_000_000_000, lap_time_ms: 1_000, source: 0 }
+}
+
+test "telemetry abi detector and buffer guards" {
+    let h = lc_tel_new()
+    let out = empty_datagram_out()
+    assert lc_tel_detector_on_sample(0, sample_out(0, 1, 0, 1), mut out) == 3
+    assert lc_tel_detector_on_sample(h, sample_out(0, 1, 0, 1), mut out) == 1
+    assert out.has_boundary == 0
+    assert lc_tel_detector_on_sample(h, sample_out(90_000_000_000, 2, 90_000, 2), mut out) == 1
+    assert out.has_boundary == 1
+    assert out.boundary.lap_number == 1
+    assert out.boundary.lap_time_ms == 90_000
+    assert lc_tel_buffer_add(h, sample_out(0, 1, 0, 1)) == 1
+    assert lc_tel_buffer_add(h, sample_out(1_000_000_000, 1, 0, 2)) == 1
+    assert lc_tel_buffer_covers(h, empty_boundary()) == 1
+    let target = empty_boundary()
+    let n: Vec<SampleOut> = []
+    assert lc_tel_buffer_samples_for(h, target, 2_000_000_000, mut n) == 2
+    let count_fake: Vec<SampleOut> = []
+    count_fake.push(sample_out(0, 0, 0, 0))
+    assert lc_tel_buffer_samples_for(h, target, 2_000_000_000, mut count_fake) == 2
+    assert count_fake.len() == 1
+    assert lc_tel_buffer_covers(0, target) == -1
+    assert lc_tel_buffer_samples_for(0, target, 0, mut n) == -1
+    assert lc_tel_buffer_trim_before(h, 1_000_000_000) == 1
+    assert lc_tel_buffer_covers(h, empty_boundary()) == 0
+    assert lc_tel_buffer_clear(h) == 1
+    assert lc_tel_free(h) == 1
+}
+
+test "telemetry abi session captures buffered samples" {
+    let h = lc_tel_new()
+    assert lc_tel_buffer_add(h, sample_out(0, 1, 0, 1)) == 1
+    assert lc_tel_buffer_add(h, sample_out(1_000_000_000, 1, 0, 2)) == 1
+    assert lc_tel_buffer_add(h, sample_out(2_000_000_000, 1, 0, 3)) == 1
+    let target = empty_boundary()
+    assert lc_tel_request_capture(h, target.start_nanos) == 1
+    let cap = CaptureOut { lap_time_ms: 0, sample_count: 0, reason: [0u8; 64] }
+    assert lc_tel_handle_boundary(h, target, mut cap) == 2
+    assert cap.lap_time_ms == 1_000
+    assert cap.sample_count == 3
+    let samples: Vec<SampleOut> = []
+    samples.push(sample_out(0, 0, 0, 0))
+    samples.push(sample_out(0, 0, 0, 0))
+    samples.push(sample_out(0, 0, 0, 0))
+    assert lc_tel_copy_samples(h, mut samples) == 3
+    assert samples[0].time_nanos == 0
+    assert samples[2].time_nanos == 2_000_000_000
+    assert lc_tel_state(h) == 3
+    assert lc_tel_free(h) == 1
+}
+
 test "telemetry abi lifecycle and guard rails" {
     assert lc_tel_abi_version() == 1
     assert lc_tel_free(0) == 1
@@ -184,8 +266,8 @@ test "telemetry abi lifecycle and guard rails" {
     let samples: Vec<SampleOut> = []
     assert lc_tel_copy_samples(h, mut samples) == 0
     let buf = [0u8; 64]
-    assert lc_tel_last_failure(h, mut buf) == 18
-    assert buf[0] == 'u'
+    assert lc_tel_last_failure(h, mut buf) == 20
+    assert buf[0] == '4'
     assert lc_tel_free(h) == 1
     assert lc_tel_free(h) == 2
 }
