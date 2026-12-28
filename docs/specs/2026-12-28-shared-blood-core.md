@@ -1,14 +1,16 @@
 # Shared Blood core product and technical spec
 
-**Status:** v0.1, binding for Phase 1; Phase 1a implemented, Phase 1b deferred
+**Status:** v0.1, binding for Phase 1; telemetry core implemented, HUD delegation pending
 
-**Implementation status:** Phase 1a packages `blood/hud` and `blood/telemetry`
-and their tests are implemented. The telemetry protocol, Salsa20, packet parser
-and decoder are delegated on desktop Linux x86-64 and Android arm64 through thin
-adapters. Android packages `arm64-v8a` only. HUD reader/sync, lap detection,
-capture state and statistics delegation remain Phase 1b because their rich
-platform APIs need a wider ABI. macOS, Windows and other desktop ABIs keep the
-Rust implementations for now.
+**Implementation status:** The `blood/hud` and `blood/telemetry` packages and
+their tests are implemented. Desktop Linux x86-64 and Android arm64 delegate
+Salsa20, protocol decode, lap detection, sample buffering, capture coordination,
+the failure log and telemetry stats to Blood through thin adapters. Android uses
+one Blood session per telemetry source and packages `arm64-v8a` only. HUD
+reader/sync remains platform-owned because its prepare, calibrate, glyph and
+sync APIs still need a wider ABI. macOS, Windows and other desktop ABIs keep the
+native Rust telemetry implementations for now, and the UDP collector loop,
+heartbeat, lifecycle and notifications remain platform-owned.
 **Date:** 2026-12-28
 **Scope:** shared Blood packages and their desktop and Android adapters
 **Companions:** `docs/adr/0015-shared-blood-core.md`,

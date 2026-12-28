@@ -1,6 +1,6 @@
 # 15: Shared Blood core
 
-**Status:** Accepted for Phase 1, not implemented
+**Status:** Accepted for Phase 1; telemetry implemented, HUD pending
 
 ## Decision
 
@@ -9,12 +9,15 @@ between Android and desktop. It starts with the HUD timer reader and the pure
 telemetry pipeline. The Rust desktop shell and the Kotlin Android shell remain,
 along with each platform's UDP socket loop, lifecycle code, UI and media stack.
 
-**Implementation note (2026-12-28):** Phase 1a landed in this repo. The Blood
-packages, their tests and the telemetry protocol/crypto/parser ABI are shared.
-Desktop Linux x86-64 and Android `arm64-v8a` delegate protocol, crypto and
-packet parsing to Blood. HUD, lap detection and capture state remain
-platform-owned pending Phase 1b. macOS and Windows desktop keep the native Rust
-implementations until the Blood build is available on those packaging paths.
+**Implementation note (2026-12-28):** The Blood packages, their tests and the
+telemetry session ABI are shared. Desktop Linux x86-64 and Android `arm64-v8a`
+delegate protocol, crypto, packet parsing, lap detection, sample buffering,
+capture coordination, failure logging and telemetry stats to Blood. Android
+packages `arm64-v8a` only and checks the ABI version at load. HUD reader/sync
+remains platform-owned pending a wider ABI. The UDP collector loop, heartbeat,
+lifecycle and notifications also remain platform-owned. macOS and Windows
+desktop keep the native Rust telemetry implementations until the Blood build is
+available on those packaging paths.
 
 Blood is pinned per workspace. The initial pin is `0.0.25`, the version used by
 the HUD spike.
