@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 5 ]; then
-  echo "usage: $0 <binary> <version> <build> <output-dir> <icon>" >&2
+if [ "$#" -lt 5 ] || [ "$#" -gt 6 ]; then
+  echo "usage: $0 <binary> <version> <build> <output-dir> <icon> [preview|stable]" >&2
   exit 2
 fi
 
@@ -11,6 +11,31 @@ version=$2
 build=$3
 output_dir=$4
 icon_src=$5
+channel=${6:-preview}
+
+case "$channel" in
+  preview | stable) ;;
+  *)
+    echo "invalid channel: $channel" >&2
+    exit 2
+    ;;
+esac
+
+if [ "$channel" = "stable" ]; then
+  app_name="LapCraft"
+  bundle_id="io.github.jlai403.lapcraft"
+  display_name="LapCraft"
+  dmg_name="LapCraft.dmg"
+  volume_name="LapCraft"
+else
+  app_name="LapCraft Preview"
+  bundle_id="io.github.jlai403.lapcraft.preview"
+  display_name="LapCraft Preview"
+  dmg_name="LapCraft-Preview-unsigned.dmg"
+  volume_name="LapCraft Preview"
+fi
+
+sign_identity=${MACOS_SIGNING_IDENTITY:--}
 
 case "$version" in
   "" | *[!0-9A-Za-z.+_-]*)
@@ -38,7 +63,6 @@ output_dir=$(cd "$output_dir" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/lapcraft-package.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-app_name="LapCraft Preview"
 app="$output_dir/$app_name.app"
 contents="$app/Contents"
 resources="$contents/Resources"
@@ -76,17 +100,17 @@ cat > "$contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>LapCraft Preview</string>
+  <string>${display_name}</string>
   <key>CFBundleExecutable</key>
   <string>lapcraft</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.jlai403.lapcraft.preview</string>
+  <string>${bundle_id}</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>LapCraft Preview</string>
+  <string>${display_name}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -130,7 +154,7 @@ if [ -n "${FFMPEG_PREFIX:-}" ]; then
     done
   done
   for dylib in "$frameworks"/*.dylib; do
-    codesign --force --sign - "$dylib"
+    codesign --force --sign "$sign_identity" "$dylib"
   done
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$macos_dir/lapcraft" 2>/dev/null || true
   otool -L "$macos_dir/lapcraft" | tail -n +2 | awk '{print $1}' | while read -r dep; do
@@ -151,14 +175,26 @@ if [ -n "${FFMPEG_PREFIX:-}" ] && [ -d "$FFMPEG_PREFIX/share/licenses" ]; then
   cp "$FFMPEG_PREFIX/share/licenses/"* "$resources/licenses/"
 fi
 
-codesign --force --deep --sign - "$app"
+codesign --force --deep --sign "$sign_identity" "$app"
 codesign --verify --deep --strict "$app"
 
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 
-cat > "$stage/FIRST-RUN.txt" <<'EOF'
+if [ "$channel" = "stable" ]; then
+  cat > "$stage/FIRST-RUN.txt" <<EOF
+LapCraft is not notarized.
+
+1. Open the DMG and drag LapCraft to Applications.
+2. Open LapCraft once. macOS blocks the first launch.
+3. Open System Settings, go to Privacy & Security, and choose Open Anyway for LapCraft.
+4. Open LapCraft again.
+
+Data lives in ~/Library/Application Support/$bundle_id.
+EOF
+else
+  cat > "$stage/FIRST-RUN.txt" <<EOF
 LapCraft Preview is unsigned and not notarized.
 
 1. Open the DMG and drag LapCraft Preview to Applications.
@@ -176,11 +212,12 @@ Not in this build
 - Replay clip playback, comparison and open-with.
 - Community, accounts, settings sync and automatic updates.
 
-Data lives in ~/Library/Application Support/io.github.jlai403.lapcraft.preview.
+Data lives in ~/Library/Application Support/$bundle_id.
 EOF
+fi
 
-dmg="$output_dir/LapCraft-Preview-unsigned.dmg"
+dmg="$output_dir/$dmg_name"
 rm -f "$dmg"
-hdiutil create -quiet -volname "LapCraft Preview" -srcfolder "$stage" -ov -format UDZO "$dmg"
+hdiutil create -quiet -volname "$volume_name" -srcfolder "$stage" -ov -format UDZO "$dmg"
 hdiutil verify -quiet "$dmg"
 echo "$dmg"

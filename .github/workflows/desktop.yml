@@ -189,7 +189,8 @@ jobs:
             "$version" \
             "$build" \
             desktop/dist \
-            docs/branding/launcher-icon-master.jpg
+            docs/branding/launcher-icon-master.jpg \
+            preview
       - name: Upload preview DMG
         uses: actions/upload-artifact@v7
         with:
