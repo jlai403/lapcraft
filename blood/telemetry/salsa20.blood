@@ -1,0 +1,69 @@
+namespace lapcraft.telemetry
+
+const SIGMA0: u32 = 0x6170_7865
+const SIGMA1: u32 = 0x3320_646e
+const SIGMA2: u32 = 0x7962_2d32
+const SIGMA3: u32 = 0x6b20_6574
+
+fn le32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+}
+
+fn put_le32(mut out: [u8], at: u64, v: u32) {
+    out[at] = (v & 255).to_u8()
+    out[at + 1] = ((v >> 8) & 255).to_u8()
+    out[at + 2] = ((v >> 16) & 255).to_u8()
+    out[at + 3] = ((v >> 24) & 255).to_u8()
+}
+
+fn quarter_round(mut s: [u32], a: u64, b: u64, c: u64, d: u64) {
+    s[b] ^= s[a].wrapping_add(s[d]).rotate_left(7)
+    s[c] ^= s[b].wrapping_add(s[a]).rotate_left(9)
+    s[d] ^= s[c].wrapping_add(s[b]).rotate_left(13)
+    s[a] ^= s[d].wrapping_add(s[c]).rotate_left(18)
+}
+
+fn block_bytes(state: [u32; 16], mut out: [u8], at: u64) {
+    let w = state
+    for _ in 0..10 {
+        quarter_round(mut w, 0, 4, 8, 12)
+        quarter_round(mut w, 5, 9, 13, 1)
+        quarter_round(mut w, 10, 14, 2, 6)
+        quarter_round(mut w, 15, 3, 7, 11)
+        quarter_round(mut w, 0, 1, 2, 3)
+        quarter_round(mut w, 5, 6, 7, 4)
+        quarter_round(mut w, 10, 11, 8, 9)
+        quarter_round(mut w, 15, 12, 13, 14)
+    }
+    for i in 0..16 {
+        put_le32(mut out, at + i * 4, w[i].wrapping_add(state[i]))
+    }
+}
+
+pub fn apply_xor(key: [u8], nonce: [u8], input: [u8]) -> Vec<u8> {
+    let output: Vec<u8> = Vec.with_capacity(input.len())
+    if input.len() == 0 {
+        return output
+    }
+    let k: Vec<u32> = []
+    for i in 0..8 {
+        k.push(le32(key, i * 4))
+    }
+    let n0 = le32(nonce, 0)
+    let n1 = le32(nonce, 4)
+    let state = [SIGMA0, k[0], k[1], k[2], k[3], SIGMA1, n0, n1, 0u32, 0u32, SIGMA2, k[4], k[5], k[6], k[7], SIGMA3]
+    let block: [u8; 64] = [0u8; 64]
+    let index: u64 = 0
+    while index * 64 < input.len() {
+        state[8] = index.to_u32()
+        state[9] = 0
+        block_bytes(state, mut block, 0)
+        let start = index * 64
+        let end = std.num.min(start + 64, input.len())
+        for pos in start..end {
+            output.push(block[pos - start] ^ input[pos])
+        }
+        index += 1
+    }
+    output
+}

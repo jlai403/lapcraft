@@ -1,0 +1,22 @@
+namespace lapcraft.telemetry
+
+pub struct DecodeFailureLog {
+    entries: Vec<str>
+    limit: u64
+}
+
+pub fn DecodeFailureLog.new(limit: u64 = 5) -> DecodeFailureLog {
+    DecodeFailureLog { entries: [], limit }
+}
+
+pub fn DecodeFailureLog.record(mut log: DecodeFailureLog, size: u64, reason: str) -> bool {
+    let line = ""
+    line.push_u64(size)
+    line.push_byte(' ')
+    line.push(reason)
+    if log.entries.contains(line) || log.entries.len() >= log.limit {
+        return false
+    }
+    log.entries.push(line)
+    true
+}

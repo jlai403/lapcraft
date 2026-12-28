@@ -1,14 +1,11 @@
 package io.github.jlai403.lapcraft.app.service
 
-import io.github.jlai403.lapcraft.core.lap.LapBoundary
 import io.github.jlai403.lapcraft.core.lap.CurrentLap
-import io.github.jlai403.lapcraft.core.lap.LapDetector
 import io.github.jlai403.lapcraft.core.model.Sample
-import io.github.jlai403.lapcraft.app.Diagnostics
-import io.github.jlai403.lapcraft.core.protocol.DecodeResult
-import io.github.jlai403.lapcraft.core.protocol.DecodeFailureLog
-import io.github.jlai403.lapcraft.core.protocol.Gt7Decoder
 import io.github.jlai403.lapcraft.core.protocol.Gt7Protocol
+import io.github.jlai403.lapcraft.core.telemetry.TelemetryFeedResult
+import io.github.jlai403.lapcraft.core.telemetry.TelemetrySession
+import io.github.jlai403.lapcraft.app.Diagnostics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,11 +22,8 @@ import java.net.SocketTimeoutException
 
 class UdpTelemetrySource(
     private val host: String,
-    private val decoder: Gt7Decoder,
-    private val lapDetector: LapDetector,
-    private val stats: TelemetryStats,
-    private val onSample: (Sample) -> Unit,
-    private val onLap: (LapBoundary) -> Unit,
+    private val session: TelemetrySession,
+    private val onLap: (io.github.jlai403.lapcraft.core.lap.LapBoundary) -> Unit,
     private val onState: (TelemetryUiState) -> Unit,
     private val onError: (String) -> Unit = {},
 ) {
@@ -43,7 +37,6 @@ class UdpTelemetrySource(
     private var rawPackets = 0L
     private var foreignPackets = 0L
     private var lastForeignSource = ""
-    private val decodeFailures = DecodeFailureLog()
     private var lastDecodeFailure = ""
 
     fun start(): String? {
@@ -87,22 +80,21 @@ class UdpTelemetrySource(
                         publish(now)
                         continue
                     }
-                    when (val result = decoder.decode(packet.data.copyOf(packet.length), now)) {
-                        is DecodeResult.Success -> {
-                            stats.onPacket(now)
+                    when (val result = session.feed(packet.data.copyOf(packet.length), now)) {
+                        is TelemetryFeedResult.Success -> {
                             lastPacketNanos = now
                             lastSample = result.sample
-                            runCatching { onSample(result.sample) }
-                            runCatching { lapDetector.onSample(result.sample)?.let(onLap) }
+                            result.boundary?.let {
+                                session.onBoundary(it)
+                                onLap(it)
+                            }
                             publish(now)
                         }
-                        is DecodeResult.Invalid -> {
-                            stats.onDecodeError()
-                            if (decodeFailures.record(packet.length, result.reason)) {
-                                lastDecodeFailure = "${packet.length} ${result.reason}"
-                                Diagnostics.log(
-                                    "decode failed size=${packet.length} reason=${result.reason}",
-                                )
+                        is TelemetryFeedResult.Invalid -> {
+                            val failure = session.lastFailure()
+                            if (failure != null && failure != lastDecodeFailure) {
+                                lastDecodeFailure = failure
+                                Diagnostics.log("decode failed $failure")
                             }
                             publish(now)
                         }
@@ -136,15 +128,15 @@ class UdpTelemetrySource(
         onState(
             TelemetryUiState(
                 connected = connected,
-                packetsPerSecond = stats.packetsPerSecond(nowNanos),
-                decodeErrors = stats.decodeErrors(),
-                acceptedPackets = stats.acceptedPackets(),
+                packetsPerSecond = session.packetsPerSecond(nowNanos),
+                decodeErrors = session.decodeErrors,
+                acceptedPackets = session.acceptedPackets,
                 rawPackets = rawPackets,
                 foreignPackets = foreignPackets,
                 lastForeignSource = lastForeignSource,
                 lastDecodeFailure = lastDecodeFailure,
                 lastPacketAgeMs = lastPacket?.let { (nowNanos - it) / 1_000_000 } ?: -1,
-                lapStartObserved = lapDetector.currentLap is CurrentLap.FromLine,
+                lapStartObserved = session.currentLap is CurrentLap.FromLine,
                 lapCount = sample?.lapCount ?: 0,
                 speedMps = sample?.speedMps ?: 0f,
                 gear = sample?.gear ?: 0,

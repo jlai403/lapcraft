@@ -1,0 +1,569 @@
+namespace lapcraft.telemetry
+
+@repr(C)
+@derive(Copy)
+pub struct SampleOut {
+    pub time_nanos: i64
+    pub speed_mps: f32
+    pub throttle: i32
+    pub brake: i32
+    pub gear: i32
+    pub rpm: f32
+    pub position_x: f32
+    pub position_y: f32
+    pub position_z: f32
+    pub lap_count: i32
+    pub best_lap_time_ms: i32
+    pub last_lap_time_ms: i32
+    pub flags: i32
+    pub car_code: i32
+    pub fuel: f32
+    pub tyre_temp_fl: f32
+    pub tyre_temp_fr: f32
+    pub tyre_temp_rl: f32
+    pub tyre_temp_rr: f32
+    pub packet_id: i32
+    pub has_steering: i32
+    pub steering: f32
+    pub current_lap_time_ms: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct LapBoundaryOut {
+    pub lap_number: i32
+    pub start_nanos: i64
+    pub end_nanos: i64
+    pub lap_time_ms: i32
+    pub source: i32
+}
+
+@repr(C)
+@derive(Copy)
+pub struct DatagramOut {
+    pub sample: SampleOut
+    pub has_boundary: i32
+    pub boundary: LapBoundaryOut
+    pub reason: [u8; 64]
+}
+
+@repr(C)
+@derive(Copy)
+pub struct CaptureOut {
+    pub lap_time_ms: i32
+    pub sample_count: u64
+    pub reason: [u8; 64]
+}
+
+priv struct TelemetrySession {
+    detector: LapDetector
+    coordinator: CaptureCoordinator
+    stats: TelemetryStats
+    failure_log: DecodeFailureLog
+    last_failure: str
+    pending_samples: Vec<Sample>
+}
+
+priv fn to_sample_out(s: Sample) -> SampleOut {
+    SampleOut {
+        time_nanos: s.time_nanos,
+        speed_mps: s.speed_mps,
+        throttle: s.throttle,
+        brake: s.brake,
+        gear: s.gear,
+        rpm: s.rpm,
+        position_x: s.position_x,
+        position_y: s.position_y,
+        position_z: s.position_z,
+        lap_count: s.lap_count,
+        best_lap_time_ms: s.best_lap_time_ms,
+        last_lap_time_ms: s.last_lap_time_ms,
+        flags: s.flags,
+        car_code: s.car_code,
+        fuel: s.fuel,
+        tyre_temp_fl: s.tyre_temp_fl,
+        tyre_temp_fr: s.tyre_temp_fr,
+        tyre_temp_rl: s.tyre_temp_rl,
+        tyre_temp_rr: s.tyre_temp_rr,
+        packet_id: s.packet_id,
+        has_steering: match s.steering { .Some(_) => 1, .None => 0 },
+        steering: match s.steering { .Some(v) => v, .None => 0.0 },
+        current_lap_time_ms: s.current_lap_time_ms,
+    }
+}
+
+priv fn to_boundary_out(b: LapBoundary) -> LapBoundaryOut {
+    LapBoundaryOut {
+        lap_number: b.lap_number,
+        start_nanos: b.start_nanos,
+        end_nanos: b.end_nanos,
+        lap_time_ms: b.lap_time_ms,
+        source: match b.lap_time_source { .Reported => 0, .Measured => 1 },
+    }
+}
+
+priv fn from_boundary_out(b: LapBoundaryOut) -> LapBoundary {
+    let source: LapTimeSource = if b.source == 1 { LapTimeSource.Measured } else { LapTimeSource.Reported }
+    LapBoundary {
+        lap_number: b.lap_number,
+        start_nanos: b.start_nanos,
+        end_nanos: b.end_nanos,
+        lap_time_ms: b.lap_time_ms,
+        lap_time_source: source,
+    }
+}
+
+priv fn from_sample_out(o: SampleOut) -> Sample {
+    Sample {
+        time_nanos: o.time_nanos,
+        speed_mps: o.speed_mps,
+        throttle: o.throttle,
+        brake: o.brake,
+        gear: o.gear,
+        rpm: o.rpm,
+        position_x: o.position_x,
+        position_y: o.position_y,
+        position_z: o.position_z,
+        lap_count: o.lap_count,
+        best_lap_time_ms: o.best_lap_time_ms,
+        last_lap_time_ms: o.last_lap_time_ms,
+        flags: o.flags,
+        car_code: o.car_code,
+        fuel: o.fuel,
+        tyre_temp_fl: o.tyre_temp_fl,
+        tyre_temp_fr: o.tyre_temp_fr,
+        tyre_temp_rl: o.tyre_temp_rl,
+        tyre_temp_rr: o.tyre_temp_rr,
+        packet_id: o.packet_id,
+        steering: if o.has_steering != 0 { .Some(o.steering) } else { .None },
+        current_lap_time_ms: o.current_lap_time_ms,
+    }
+}
+
+priv fn empty_sample_out() -> SampleOut {
+    SampleOut {
+        time_nanos: 0, speed_mps: 0.0, throttle: 0, brake: 0, gear: 0, rpm: 0.0,
+        position_x: 0.0, position_y: 0.0, position_z: 0.0, lap_count: 0,
+        best_lap_time_ms: 0, last_lap_time_ms: 0, flags: 0, car_code: 0,
+        fuel: 0.0, tyre_temp_fl: 0.0, tyre_temp_fr: 0.0, tyre_temp_rl: 0.0, tyre_temp_rr: 0.0,
+        packet_id: 0, has_steering: 0, steering: 0.0, current_lap_time_ms: 0,
+    }
+}
+
+priv fn empty_boundary_out() -> LapBoundaryOut {
+    LapBoundaryOut { lap_number: 0, start_nanos: 0, end_nanos: 0, lap_time_ms: 0, source: 0 }
+}
+
+priv fn write_reason(mut out: [u8], text: str) -> u64 {
+    let n = std.num.min(text.len(), out.len())
+    for i in 0..n {
+        out[i] = text.byte(i)
+    }
+    n
+}
+
+priv fn new_session() -> u64 {
+    let session = TelemetrySession {
+        detector: LapDetector.new(),
+        coordinator: CaptureCoordinator.new(),
+        stats: TelemetryStats.new(1_000_000_000),
+        failure_log: DecodeFailureLog.new(5),
+        last_failure: "",
+        pending_samples: [],
+    }
+    match std.hot.try_box_new<TelemetrySession>(move session) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+@export("lc_tel_abi_version")
+pub fn lc_tel_abi_version() -> u64 { 1 }
+
+@export("lc_tel_new")
+pub fn lc_tel_new() -> u64 { new_session() }
+
+@export("lc_tel_free")
+pub fn lc_tel_free(handle: u64) -> i32 {
+    if handle == 0 {
+        return 1
+    }
+    if std.hot.try_box_drop<TelemetrySession>(handle) { 1 } else { 2 }
+}
+
+@export("lc_tel_request_capture")
+pub fn lc_tel_request_capture(handle: u64, expected_start_nanos: i64) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut s => s.coordinator.request_capture(expected_start_nanos); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+@export("lc_tel_cancel_capture")
+pub fn lc_tel_cancel_capture(handle: u64) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut s => s.coordinator.cancel_capture(); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+@export("lc_tel_disconnect")
+pub fn lc_tel_disconnect(handle: u64) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut s => s.coordinator.disconnect(); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+priv struct DatagramResult {
+    status: i32
+    sample: Option<Sample>
+    boundary: Option<LapBoundary>
+    reason: str
+}
+
+priv fn feed_datagram(handle: u64, bytes: [u8], received_at_nanos: i64, mut out: DatagramOut) -> i32 {
+    let result = std.hot.try_with_box_mut<TelemetrySession, DatagramResult>(handle, { mut s =>
+        match decode(bytes, received_at_nanos) {
+            .Success(sample) => {
+                s.stats.on_packet(received_at_nanos)
+                s.coordinator.on_sample(sample)
+                let boundary = s.detector.on_sample(sample)
+                DatagramResult { status: 1, sample: .Some(sample), boundary, reason: "" }
+            },
+            .Invalid(reason) => {
+                s.stats.on_decode_error()
+                let text = ""
+                text.push_u64(bytes.len())
+                text.push_byte(' ')
+                text.push(reason)
+                if s.failure_log.record(bytes.len(), reason) {
+                    s.last_failure = text.clone()
+                }
+                DatagramResult { status: 2, sample: .None, boundary: .None, reason: text }
+            },
+        }
+    })
+    let .Some(result) = result else { return 3 }
+    match result.sample {
+        .Some(sample) => {
+            out.sample = to_sample_out(sample)
+            match result.boundary {
+                .Some(b) => {
+                    out.has_boundary = 1
+                    out.boundary = to_boundary_out(b)
+                },
+                .None => {
+                    out.has_boundary = 0
+                    out.boundary = empty_boundary_out()
+                },
+            }
+        },
+        .None => {
+            out.sample = empty_sample_out()
+            out.has_boundary = 0
+            out.boundary = empty_boundary_out()
+            let _ = write_reason(mut out.reason, result.reason)
+        },
+    }
+    result.status
+}
+
+@export("lc_tel_datagram")
+pub fn lc_tel_datagram(handle: u64, bytes: [u8], received_at_nanos: i64, mut out: DatagramOut) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    feed_datagram(handle, bytes, received_at_nanos, mut out)
+}
+
+@export("lc_tel_detector_on_sample")
+pub fn lc_tel_detector_on_sample(handle: u64, sample: SampleOut, mut out: DatagramOut) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    let s = from_sample_out(sample)
+    let result = std.hot.try_with_box_mut<TelemetrySession, Option<LapBoundary>>(handle, { mut st =>
+        st.detector.on_sample(s)
+    })
+    let .Some(boundary) = result else { return 3 }
+    out.sample = sample
+    match boundary {
+        .Some(b) => {
+            out.has_boundary = 1
+            out.boundary = to_boundary_out(b)
+        },
+        .None => {
+            out.has_boundary = 0
+            out.boundary = empty_boundary_out()
+        },
+    }
+    1
+}
+
+@export("lc_tel_buffer_add")
+pub fn lc_tel_buffer_add(handle: u64, sample: SampleOut) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    let s = from_sample_out(sample)
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut st => st.coordinator.on_sample(s); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+@export("lc_tel_buffer_clear")
+pub fn lc_tel_buffer_clear(handle: u64) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut st => st.coordinator.buffer_clear(); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+@export("lc_tel_buffer_trim_before")
+pub fn lc_tel_buffer_trim_before(handle: u64, nanos: i64) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match std.hot.try_with_box_mut<TelemetrySession, i32>(handle, { mut st => st.coordinator.buffer_trim_before(nanos); 1 }) {
+        .Some(v) => v,
+        .None => 3,
+    }
+}
+
+@export("lc_tel_buffer_covers")
+pub fn lc_tel_buffer_covers(handle: u64, boundary: LapBoundaryOut) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let b = from_boundary_out(boundary)
+    match std.hot.try_with_box<TelemetrySession, bool>(handle, { st => st.coordinator.buffer_covers(b) }) {
+        .Some(v) => if v { 1 } else { 0 },
+        .None => -1,
+    }
+}
+
+@export("lc_tel_buffer_samples_for")
+pub fn lc_tel_buffer_samples_for(handle: u64, boundary: LapBoundaryOut, pre_roll_nanos: i64, mut out: [SampleOut]) -> i64 {
+    if handle == 0 {
+        return -1
+    }
+    let b = from_boundary_out(boundary)
+    let result = std.hot.try_with_box<TelemetrySession, Vec<Sample>>(handle, { st => st.coordinator.buffer_samples_for(b, pre_roll_nanos) })
+    let .Some(samples) = result else { return -1 }
+    let n = std.num.min(samples.len(), out.len())
+    for i in 0..n {
+        out[i] = to_sample_out(samples[i])
+    }
+    samples.len().to_i64()
+}
+
+priv struct CaptureResult {
+    status: i32
+    lap_time_ms: i32
+    sample_count: u64
+    reason: str
+}
+
+@export("lc_tel_handle_boundary")
+pub fn lc_tel_handle_boundary(handle: u64, boundary: LapBoundaryOut, mut out: CaptureOut) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    let result = std.hot.try_with_box_mut<TelemetrySession, CaptureResult>(handle, { mut s =>
+        s.pending_samples.clear()
+        let b = from_boundary_out(boundary)
+        match s.coordinator.on_boundary(b) {
+            .Keep => CaptureResult { status: 1, lap_time_ms: 0, sample_count: 0, reason: "" },
+            .Save { boundary: saved, samples } => {
+                let count = samples.len()
+                s.pending_samples = samples
+                CaptureResult { status: 2, lap_time_ms: saved.lap_time_ms, sample_count: count, reason: "" }
+            },
+            .Rejected(reason) => CaptureResult { status: 4, lap_time_ms: 0, sample_count: 0, reason: reason.clone() },
+        }
+    })
+    let .Some(result) = result else { return 3 }
+    out.lap_time_ms = result.lap_time_ms
+    out.sample_count = result.sample_count
+    if result.status == 4 {
+        let _ = write_reason(mut out.reason, result.reason)
+    }
+    result.status
+}
+
+@export("lc_tel_copy_samples")
+pub fn lc_tel_copy_samples(handle: u64, mut out: [SampleOut]) -> i64 {
+    if handle == 0 {
+        return -1
+    }
+    let result = std.hot.try_with_box<TelemetrySession, Vec<Sample>>(handle, { s => s.pending_samples.clone() })
+    let .Some(samples) = result else { return -1 }
+    let n = std.num.min(samples.len(), out.len())
+    for i in 0..n {
+        out[i] = to_sample_out(samples[i])
+    }
+    n.to_i64()
+}
+
+@export("lc_tel_last_failure")
+pub fn lc_tel_last_failure(handle: u64, mut out: [u8]) -> i64 {
+    if handle == 0 {
+        return -1
+    }
+    let result = std.hot.try_with_box<TelemetrySession, str>(handle, { s => s.last_failure.clone() })
+    let .Some(text) = result else { return -1 }
+    if text.len() == 0 {
+        return 0
+    }
+    write_reason(mut out, text).to_i64()
+}
+
+@export("lc_tel_pps")
+pub fn lc_tel_pps(handle: u64, now_nanos: i64) -> u64 {
+    if handle == 0 {
+        return 0
+    }
+    match std.hot.try_with_box_mut<TelemetrySession, u64>(handle, { mut s => s.stats.packets_per_second(now_nanos) }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_tel_accepted")
+pub fn lc_tel_accepted(handle: u64) -> u64 {
+    if handle == 0 {
+        return 0
+    }
+    match std.hot.try_with_box<TelemetrySession, u64>(handle, { s => s.stats.accepted_packets() }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_tel_decode_errors")
+pub fn lc_tel_decode_errors(handle: u64) -> u64 {
+    if handle == 0 {
+        return 0
+    }
+    match std.hot.try_with_box<TelemetrySession, u64>(handle, { s => s.stats.decode_errors() }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_tel_state")
+pub fn lc_tel_state(handle: u64) -> i32 {
+    if handle == 0 {
+        return 0
+    }
+    match std.hot.try_with_box<TelemetrySession, i32>(handle, { s =>
+        match s.coordinator.state() {
+            .Idle => 1,
+            .Capturing => 2,
+            .Saved { .. } => 3,
+            .Rejected { .. } => 4,
+        }
+    }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_tel_current_lap")
+pub fn lc_tel_current_lap(handle: u64) -> i32 {
+    if handle == 0 {
+        return 0
+    }
+    match std.hot.try_with_box<TelemetrySession, i32>(handle, { s =>
+        match s.detector.current_lap() {
+            .None => 0,
+            .FromLine { .. } => 1,
+            .MidLap { .. } => 2,
+        }
+    }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_tel_current_lap_start")
+pub fn lc_tel_current_lap_start(handle: u64) -> i64 {
+    if handle == 0 {
+        return 0
+    }
+    match std.hot.try_with_box<TelemetrySession, i64>(handle, { s =>
+        match s.detector.current_lap() {
+            .None => 0,
+            .FromLine { start_nanos } => start_nanos,
+            .MidLap { start_nanos } => start_nanos,
+        }
+    }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_tel_salsa_xor")
+pub fn lc_tel_salsa_xor(key: [u8], nonce: [u8], input: [u8], mut out: [u8]) -> i64 {
+    if key.len() != 32 || nonce.len() != 8 || out.len() < input.len() {
+        return -1
+    }
+    let result = apply_xor(key, nonce, input)
+    for i in 0..result.len() {
+        out[i] = result[i]
+    }
+    result.len().to_i64()
+}
+
+@export("lc_tel_decrypt")
+pub fn lc_tel_decrypt(datagram: [u8], mut out: [u8]) -> i64 {
+    match decrypt(datagram) {
+        .Some(plain) => {
+            if out.len() < plain.len() {
+                return -1
+            }
+            for i in 0..plain.len() {
+                out[i] = plain[i]
+            }
+            plain.len().to_i64()
+        },
+        .None => 0,
+    }
+}
+
+@export("lc_tel_decode_sample")
+pub fn lc_tel_decode_sample(datagram: [u8], received_at_nanos: i64, mut out: SampleOut, mut reason: [u8]) -> i32 {
+    match decode(datagram, received_at_nanos) {
+        .Success(sample) => {
+            out = to_sample_out(sample)
+            1
+        },
+        .Invalid(message) => {
+            let _ = write_reason(mut reason, message)
+            2
+        },
+    }
+}
+
+@export("lc_tel_parse")
+pub fn lc_tel_parse(decrypted: [u8], received_at_nanos: i64, mut out: SampleOut) -> i32 {
+    if decrypted.len() < 296 {
+        return 2
+    }
+    out = to_sample_out(parse_packet(decrypted, received_at_nanos))
+    1
+}

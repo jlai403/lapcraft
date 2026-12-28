@@ -1,0 +1,101 @@
+namespace lapcraft.telemetry
+
+@derive(Copy, Eq)
+pub enum LapTimeSource {
+    Reported
+    Measured
+}
+
+@derive(Copy, std.Eq)
+pub struct LapBoundary {
+    pub lap_number: i32
+    pub start_nanos: i64
+    pub end_nanos: i64
+    pub lap_time_ms: i32
+    pub lap_time_source: LapTimeSource
+}
+
+pub fn LapBoundary.new(lap_number: i32, start_nanos: i64, end_nanos: i64, lap_time_ms: i32) -> LapBoundary {
+    LapBoundary { lap_number, start_nanos, end_nanos, lap_time_ms, lap_time_source: .Reported }
+}
+
+pub fn LapBoundary.with_source(b: LapBoundary, source: LapTimeSource) -> LapBoundary {
+    LapBoundary { lap_time_source: source, ..b }
+}
+
+@derive(Copy, Eq)
+pub enum CurrentLap {
+    None
+    FromLine { start_nanos: i64 }
+    MidLap { start_nanos: i64 }
+}
+
+pub struct LapDetector {
+    previous_lap_count: Option<i32>
+    last_packet_id: Option<i32>
+    last_time_nanos: Option<i64>
+    current_lap: CurrentLap
+}
+
+pub fn LapDetector.new() -> LapDetector {
+    LapDetector {
+        previous_lap_count: .None,
+        last_packet_id: .None,
+        last_time_nanos: .None,
+        current_lap: .None,
+    }
+}
+
+pub fn LapDetector.current_lap(d: LapDetector) -> CurrentLap {
+    d.current_lap
+}
+
+pub fn LapDetector.on_sample(mut d: LapDetector, sample: Sample) -> Option<LapBoundary> {
+    if d.last_packet_id is .Some(id) && id == sample.packet_id {
+        return .None
+    }
+    if d.last_time_nanos is .Some(last) && sample.time_nanos <= last {
+        return .None
+    }
+    let previous = match d.previous_lap_count {
+        .Some(v) => v,
+        .None => {
+            d.previous_lap_count = .Some(sample.lap_count)
+            d.current_lap = .MidLap { start_nanos: sample.time_nanos }
+            d.last_packet_id = .Some(sample.packet_id)
+            d.last_time_nanos = .Some(sample.time_nanos)
+            return .None
+        },
+    }
+    if sample.lap_count < previous {
+        d.previous_lap_count = .Some(sample.lap_count)
+        d.current_lap = .MidLap { start_nanos: sample.time_nanos }
+        d.last_packet_id = .Some(sample.packet_id)
+        d.last_time_nanos = .Some(sample.time_nanos)
+        return .None
+    }
+    let boundary: Option<LapBoundary> = .None
+    if sample.lap_count > previous {
+        let lap_number = sample.lap_count - 1
+        if lap_number > 0 {
+            let start_nanos = match d.current_lap {
+                .MidLap { start_nanos } => start_nanos,
+                .FromLine { start_nanos } => start_nanos,
+                .None => sample.time_nanos,
+            }
+            let measured_ms = ((sample.time_nanos - start_nanos) / 1_000_000).to_i32()
+            let reported = sample.last_lap_time_ms
+            let lap_time_ms = if reported > 0 { reported } else { measured_ms }
+            let source = if reported > 0 { LapTimeSource.Reported } else { LapTimeSource.Measured }
+            let complete = reported <= 0 || std.i32.abs(measured_ms - reported) <= 2_000
+            if complete && lap_time_ms >= 10_000 && lap_time_ms <= 1_800_000 {
+                boundary = .Some(LapBoundary.new(lap_number, start_nanos, sample.time_nanos, lap_time_ms).with_source(source))
+            }
+        }
+        d.current_lap = .FromLine { start_nanos: sample.time_nanos }
+    }
+    d.previous_lap_count = .Some(sample.lap_count)
+    d.last_packet_id = .Some(sample.packet_id)
+    d.last_time_nanos = .Some(sample.time_nanos)
+    boundary
+}

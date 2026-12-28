@@ -1,0 +1,1078 @@
+namespace lapcraft.hud
+
+pub const UPSCALE: i32 = 4
+pub const BLUR_RADIUS: i32 = 12
+pub const MASK_THRESHOLD: i32 = 30
+pub const DIFF_SCALE: f32 = 80.0
+pub const TIMER_CELLS: u64 = 8
+pub const CELL_W: i32 = 40
+pub const CELL_H: i32 = 48
+priv const BAND_X0: f32 = 0.36
+priv const BAND_X1: f32 = 0.64
+priv const BAND_Y0: f32 = 0.16
+priv const BAND_Y1: f32 = 0.32
+pub const SLOT_MARGIN: i32 = 3
+pub const ALT_GAP_MS: i32 = 20
+
+@repr(C)
+@derive(Copy)
+pub struct HudBox {
+    pub x0: i32
+    pub y0: i32
+    pub x1: i32
+    pub y1: i32
+}
+
+pub struct Calibration {
+    pub bounds: HudBox
+    pub slots: Vec<HudBox>
+}
+
+@derive(Copy)
+pub struct Placement {
+    pub min_x: i32
+    pub min_y: i32
+    pub max_x: i32
+    pub max_y: i32
+    pub nw: i32
+    pub nh: i32
+    pub ox: i32
+    pub oy: i32
+}
+
+pub struct Prepared {
+    pub bounds: HudBox
+    pub cell_imgs: Vec<Vec<f32>>
+    pub cell_aspects: Vec<f32>
+    pub holes: Vec<i32>
+    pub cell_count: u64
+    pub cells: Vec<HudBox>
+    pub band_width: i32
+    pub band_height: i32
+    pub band_ink: i32
+    pub placements: Vec<Placement>
+}
+
+@derive(Copy)
+pub struct Read {
+    pub timer_ms: i32
+    pub score: f32
+    pub margin: f32
+}
+
+priv struct Band {
+    width: i32
+    height: i32
+    mask: Vec<u8>
+    diff: Vec<f32>
+}
+
+priv struct Norm {
+    img: Vec<f32>
+    placement: Placement
+}
+
+priv struct Filter {
+    start: i32
+    weights: Vec<f32>
+}
+
+@derive(Copy)
+priv struct Run {
+    a: i32
+    b: i32
+    area: i32
+}
+
+pub fn gray_from_rgba(rgba: [u8], width: i32, height: i32) -> Vec<i32> {
+    let w = if width > 0 { width } else { 0 }
+    let h = if height > 0 { height } else { 0 }
+    let count = w.to_i64() * h.to_i64()
+    let gray: Vec<i32> = Vec.with_capacity(count.to_u64())
+    for index in 0..count.to_u64() {
+        let base = index * 4
+        if base + 2 >= rgba.len() {
+            break
+        }
+        let r = rgba[base].to_i32()
+        let g = rgba[base + 1].to_i32()
+        let b = rgba[base + 2].to_i32()
+        gray.push((r * 299 + g * 587 + b * 114) / 1_000)
+    }
+    gray
+}
+
+pub fn prepare(gray: [i32], width: i32, height: i32) -> Option<Prepared> {
+    let band = build_band(gray, width, height)
+    let .Some(band) = band else { return .None }
+    let b = find_timer_box(band.mask, band.width, band.height)
+    let .Some(bounds) = b else { return .None }
+    prepare_band(band, bounds, .None)
+}
+
+pub fn prepare_with(gray: [i32], width: i32, height: i32, bounds: HudBox, move slots: Vec<HudBox>) -> Option<Prepared> {
+    let band = build_band(gray, width, height)
+    let .Some(band) = band else { return .None }
+    prepare_band(band, bounds, .Some(slots))
+}
+
+pub fn prepare_bounds(gray: [i32], width: i32, height: i32, bounds: HudBox) -> Option<Prepared> {
+    let band = build_band(gray, width, height)
+    let .Some(band) = band else { return .None }
+    prepare_band(band, bounds, .None)
+}
+
+priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>) -> Option<Prepared> {
+    let uw = band.width
+    let uh = band.height
+    let cells = match slots {
+        .Some(s) => s,
+        .None => segment_cells(band.mask, uw, bounds),
+    }
+    if cells.len() == 0 {
+        return .None
+    }
+    let ref_h = std.num.max(1, bounds.y1 - bounds.y0 + 1)
+    let norms: Vec<Norm> = []
+    for cell in cells {
+        norms.push(normalize_cell(band.diff, band.mask, uw, cell, ref_h, CELL_W, CELL_H))
+    }
+    let imgs: Vec<Vec<f32>> = []
+    let aspects: Vec<f32> = []
+    for i in 0..cells.len() {
+        imgs.push(norms[i].img.clone())
+        aspects.push(cell_aspect(band.mask, uw, cells[i]))
+    }
+    let idxs = match slots {
+        .Some(_) => {
+            let all: Vec<u64> = []
+            for i in 0..cells.len() {
+                all.push(i)
+            }
+            all
+        },
+        .None => {
+            let selected = select_timer_cells(imgs, aspects)
+            match selected {
+                .Some(v) => v,
+                .None => return .None,
+            }
+        },
+    }
+    let timer_imgs: Vec<Vec<f32>> = []
+    let timer_aspects: Vec<f32> = []
+    let holes: Vec<i32> = []
+    let timer_cells: Vec<HudBox> = []
+    let placements: Vec<Placement> = []
+    for index in idxs {
+        timer_imgs.push(imgs[index].clone())
+        timer_aspects.push(aspects[index])
+        holes.push(hole_count(timer_imgs[timer_imgs.len() - 1], CELL_W, CELL_H, 0.3))
+        timer_cells.push(cells[index])
+        placements.push(norms[index].placement)
+    }
+    let ink: i32 = 0
+    for v in band.mask {
+        if v != 0 {
+            ink += 1
+        }
+    }
+    .Some(Prepared {
+        bounds,
+        cell_imgs: timer_imgs,
+        cell_aspects: timer_aspects,
+        holes,
+        cell_count: cells.len(),
+        cells: timer_cells,
+        band_width: uw,
+        band_height: uh,
+        band_ink: ink,
+        placements,
+    })
+}
+
+pub fn frame_rect(bounds: HudBox, width: i32, height: i32) -> HudBox {
+    if width <= 0 || height <= 0 {
+        return bounds
+    }
+    let band_x = (width.to_f32() * BAND_X0).to_i32()
+    let band_y = (height.to_f32() * BAND_Y0).to_i32()
+    let band_x1 = (width.to_f32() * BAND_X1).to_i32()
+    let band_y1 = (height.to_f32() * BAND_Y1).to_i32()
+    let x0 = std.num.clamp(round_f32_to_i32(band_x.to_f32() + bounds.x0.to_f32() / UPSCALE.to_f32()), band_x, band_x1 - 1)
+    let y0 = std.num.clamp(round_f32_to_i32(band_y.to_f32() + bounds.y0.to_f32() / UPSCALE.to_f32()), band_y, band_y1 - 1)
+    let x1 = std.num.clamp(round_f32_to_i32(band_x.to_f32() + bounds.x1.to_f32() / UPSCALE.to_f32()), x0, band_x1 - 1)
+    let y1 = std.num.clamp(round_f32_to_i32(band_y.to_f32() + bounds.y1.to_f32() / UPSCALE.to_f32()), y0, band_y1 - 1)
+    HudBox { x0, y0, x1, y1 }
+}
+
+pub fn calibrate(gray: [i32], width: i32, height: i32) -> Option<Calibration> {
+    let band = build_band(gray, width, height)
+    let .Some(band) = band else { return .None }
+    let uw = band.width
+    let uh = band.height
+    let b = find_timer_box(band.mask, uw, uh)
+    let .Some(bounds) = b else { return .None }
+    let cells = segment_cells(band.mask, uw, bounds)
+    if cells.len() != TIMER_CELLS {
+        return .None
+    }
+    let ref_h = std.num.max(1, bounds.y1 - bounds.y0 + 1)
+    let imgs: Vec<Vec<f32>> = []
+    let aspects: Vec<f32> = []
+    for cell in cells {
+        let norm = normalize_cell(band.diff, band.mask, uw, cell, ref_h, CELL_W, CELL_H)
+        imgs.push(norm.img)
+        aspects.push(cell_aspect(band.mask, uw, cell))
+    }
+    if aspects[1] >= 0.5 || aspects[4] >= 1.1 {
+        return .None
+    }
+    if !is_colon_like(imgs[1], aspects[1], CELL_W, CELL_H) || !is_dot_like(imgs[4], aspects[4], CELL_W, CELL_H) {
+        return .None
+    }
+    let slots: Vec<HudBox> = []
+    for cell in cells {
+        slots.push(HudBox {
+            x0: std.num.max(0, cell.x0 - SLOT_MARGIN),
+            y0: cell.y0,
+            x1: std.num.min(uw - 1, cell.x1 + SLOT_MARGIN),
+            y1: cell.y1,
+        })
+    }
+    .Some(Calibration { bounds, slots })
+}
+
+pub fn read(
+    prep: Prepared,
+    glyphs: Glyphs,
+    lap_time_ms: i32,
+    span_ms: i32,
+    clip_ms: i64,
+    start_max_ms: i64,
+    slack_ms: i64,
+) -> Option<Read> {
+    if lap_time_ms <= 0 || span_ms <= 0 || prep.cell_imgs.len() != TIMER_CELLS {
+        return .None
+    }
+    if glyphs.cell_width() != CELL_W || glyphs.cell_height() != CELL_H {
+        return .None
+    }
+    let ratio = lap_time_ms.to_f64() / span_ms.to_f64()
+    let lo_raw = ((clip_ms - start_max_ms).to_f64() * ratio - slack_ms.to_f64()).to_i64()
+    let lo = std.num.max(0, lo_raw).to_i32()
+    let hi_a = (clip_ms.to_f64() * ratio + slack_ms.to_f64()).to_i64()
+    let hi = std.num.min(hi_a, lap_time_ms.to_i64()).to_i32()
+    if hi < lo {
+        return .None
+    }
+    let table = score_table(prep, glyphs)
+    scan(table, glyphs, lo, hi)
+}
+
+pub fn read_near(prep: Prepared, glyphs: Glyphs, center_ms: i32, slack_ms: i32) -> Option<Read> {
+    if prep.cell_imgs.len() != TIMER_CELLS {
+        return .None
+    }
+    if glyphs.cell_width() != CELL_W || glyphs.cell_height() != CELL_H {
+        return .None
+    }
+    let table = score_table(prep, glyphs)
+    let lo = std.num.max(0, center_ms - slack_ms)
+    let hi = center_ms + slack_ms
+    scan(table, glyphs, lo, hi)
+}
+
+pub fn hole_count(img: [f32], w_in: i32, h_in: i32, thresh: f32) -> i32 {
+    let w = w_in.to_u64()
+    let h = h_in.to_u64()
+    let count = w * h
+    let ink: Vec<u8> = Vec.with_capacity(count)
+    for i in 0..count {
+        if i < img.len() && img[i] > thresh {
+            ink.push(1)
+        } else {
+            ink.push(0)
+        }
+    }
+    let seen: Vec<u8> = Vec.with_capacity(count)
+    for _ in 0..count {
+        seen.push(0)
+    }
+    let stack: Vec<u64> = []
+    push_open(ink, mut seen, mut stack, 0)
+    for x in 0..w {
+        push_open(ink, mut seen, mut stack, x)
+        push_open(ink, mut seen, mut stack, (h - 1) * w + x)
+    }
+    for y in 0..h {
+        push_open(ink, mut seen, mut stack, y * w)
+        push_open(ink, mut seen, mut stack, y * w + w - 1)
+    }
+    while stack.len() > 0 {
+        let index = stack.pop() ?? 0
+        let x = index % w
+        let y = index / w
+        spill_from(ink, mut seen, mut stack, x, y, w, h, 0)
+    }
+    let mut_enclosed: i32 = 0
+    let visited: Vec<u8> = Vec.with_capacity(count)
+    for _ in 0..count {
+        visited.push(0)
+    }
+    for start in 0..count {
+        if ink[start] != 0 || seen[start] != 0 || visited[start] != 0 {
+            continue
+        }
+        mut_enclosed += 1
+        visited[start] = 1
+        stack.push(start)
+        while stack.len() > 0 {
+            let index = stack.pop() ?? 0
+            let x = index % w
+            let y = index / w
+            spill_from(ink, mut visited, mut stack, x, y, w, h, 1)
+        }
+    }
+    mut_enclosed
+}
+
+priv fn push_open(ink: [u8], mut seen: [u8], mut stack: Vec<u64>, index: u64) {
+    if ink[index] == 0 && seen[index] == 0 {
+        seen[index] = 1
+        stack.push(index)
+    }
+}
+
+priv fn spill_from(ink: [u8], mut open: [u8], mut stack: Vec<u64>, x: u64, y: u64, w: u64, h: u64, phase: u8) {
+    if x > 0 {
+        visit_neighbor(ink, mut open, mut stack, y * w + x - 1, phase)
+    }
+    if x + 1 < w {
+        visit_neighbor(ink, mut open, mut stack, y * w + x + 1, phase)
+    }
+    if y > 0 {
+        visit_neighbor(ink, mut open, mut stack, (y - 1) * w + x, phase)
+    }
+    if y + 1 < h {
+        visit_neighbor(ink, mut open, mut stack, (y + 1) * w + x, phase)
+    }
+    if x > 0 && y > 0 {
+        visit_neighbor(ink, mut open, mut stack, (y - 1) * w + x - 1, phase)
+    }
+    if x + 1 < w && y > 0 {
+        visit_neighbor(ink, mut open, mut stack, (y - 1) * w + x + 1, phase)
+    }
+    if x > 0 && y + 1 < h {
+        visit_neighbor(ink, mut open, mut stack, (y + 1) * w + x - 1, phase)
+    }
+    if x + 1 < w && y + 1 < h {
+        visit_neighbor(ink, mut open, mut stack, (y + 1) * w + x + 1, phase)
+    }
+}
+
+priv fn visit_neighbor(ink: [u8], mut open: [u8], mut stack: Vec<u64>, index: u64, phase: u8) {
+    if ink[index] != 0 || open[index] != 0 {
+        return
+    }
+    if phase == 1 {
+        open[index] = 1
+        stack.push(index)
+    } else {
+        open[index] = 1
+        stack.push(index)
+    }
+}
+
+pub fn cell_blocks(img: [f32], blocks_in: i32, w: i32, h: i32) -> Vec<f32> {
+    let blocks = std.num.max(1, blocks_in)
+    let out: Vec<f32> = []
+    for by in 0..blocks {
+        let y0 = by * h / blocks
+        let y1 = (by + 1) * h / blocks
+        for bx in 0..blocks {
+            let x0 = bx * w / blocks
+            let x1 = (bx + 1) * w / blocks
+            let sum = 0.0
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    sum += img[(y * w + x).to_u64()]
+                }
+            }
+            let area = std.num.max(1, (y1 - y0) * (x1 - x0))
+            out.push(sum / area.to_f32())
+        }
+    }
+    out
+}
+
+priv fn build_band(gray: [i32], width: i32, height: i32) -> Option<Band> {
+    if width <= 0 || height <= 0 || gray.len() < (width * height).to_u64() {
+        return .None
+    }
+    let x0 = (width.to_f32() * BAND_X0).to_i32()
+    let x1 = (width.to_f32() * BAND_X1).to_i32()
+    let y0 = (height.to_f32() * BAND_Y0).to_i32()
+    let y1 = (height.to_f32() * BAND_Y1).to_i32()
+    let bw = x1 - x0
+    let bh = y1 - y0
+    if bw <= 0 || bh <= 0 {
+        return .None
+    }
+    let uw = bw * UPSCALE
+    let uh = bh * UPSCALE
+    let up = crop_upscale(gray, width, x0, y0, bw, bh, UPSCALE)
+    let blur = box_blur(up, uw, uh, BLUR_RADIUS)
+    let mask: Vec<u8> = Vec.with_capacity((uw * uh).to_u64())
+    let diff: Vec<f32> = Vec.with_capacity((uw * uh).to_u64())
+    for index in 0..(uw * uh).to_u64() {
+        let d = up[index] - blur[index]
+        if d > MASK_THRESHOLD { mask.push(1) } else { mask.push(0) }
+        let v = d.to_f32() / DIFF_SCALE
+        diff.push(std.f32.clamp(v, 0.0, 1.0))
+    }
+    .Some(Band { width: uw, height: uh, mask, diff })
+}
+
+priv fn crop_upscale(src: [i32], stride: i32, src_x0: i32, src_y0: i32, src_w: i32, src_h: i32, factor: i32) -> Vec<i32> {
+    let dw = src_w * factor
+    let dh = src_h * factor
+    let ix0: Vec<i32> = []
+    let ix1: Vec<i32> = []
+    let wx: Vec<f32> = []
+    for dx in 0..dw {
+        let fx = std.f32.clamp((dx.to_f32() + 0.5) * src_w.to_f32() / dw.to_f32() - 0.5, 0.0, (src_w - 1).to_f32())
+        let ix = fx.to_i32()
+        ix0.push(ix)
+        ix1.push(std.num.min(ix + 1, src_w - 1))
+        wx.push(fx - ix.to_f32())
+    }
+    let out: Vec<i32> = Vec.with_capacity((dw * dh).to_u64())
+    for _ in 0..(dw * dh) {
+        out.push(0)
+    }
+    for dy in 0..dh {
+        let fy = std.f32.clamp((dy.to_f32() + 0.5) * src_h.to_f32() / dh.to_f32() - 0.5, 0.0, (src_h - 1).to_f32())
+        let iy = fy.to_i32()
+        let iy1 = std.num.min(iy + 1, src_h - 1)
+        let wy = fy - iy.to_f32()
+        let row_a = ((src_y0 + iy) * stride + src_x0).to_u64()
+        let row_b = ((src_y0 + iy1) * stride + src_x0).to_u64()
+        for dx in 0..dw {
+            let index = dx.to_u64()
+            let top = src[row_a + ix0[index].to_u64()].to_f32() * (1.0 - wx[index]) + src[row_a + ix1[index].to_u64()].to_f32() * wx[index]
+            let bot = src[row_b + ix0[index].to_u64()].to_f32() * (1.0 - wx[index]) + src[row_b + ix1[index].to_u64()].to_f32() * wx[index]
+            let value = round_f32_to_i32(top * (1.0 - wy) + bot * wy)
+            out[(dy * dw + dx).to_u64()] = std.num.clamp(value, 0, 255)
+        }
+    }
+    out
+}
+
+priv fn box_blur(src: [i32], width: i32, height: i32, radius: i32) -> Vec<i32> {
+    if radius <= 0 {
+        return src.to_vec()
+    }
+    let tmp: Vec<i32> = Vec.with_capacity(src.len())
+    for _ in 0..src.len() {
+        tmp.push(0)
+    }
+    let dst: Vec<i32> = Vec.with_capacity(src.len())
+    for _ in 0..src.len() {
+        dst.push(0)
+    }
+    let div = 2 * radius + 1
+    for y in 0..height {
+        let sum = 0
+        let row = (y * width).to_u64()
+        for x in -radius..=radius {
+            sum += src[row + std.num.clamp(x, 0, width - 1).to_u64()]
+        }
+        for x in 0..width {
+            tmp[row + x.to_u64()] = sum / div
+            let x_out = std.num.clamp(x - radius, 0, width - 1).to_u64()
+            let x_in = std.num.clamp(x + radius + 1, 0, width - 1).to_u64()
+            sum += src[row + x_in] - src[row + x_out]
+        }
+    }
+    for x in 0..width {
+        let sum = 0
+        for y in -radius..=radius {
+            sum += tmp[(std.num.clamp(y, 0, height - 1) * width + x).to_u64()]
+        }
+        for y in 0..height {
+            dst[(y * width + x).to_u64()] = sum / div
+            let y_out = std.num.clamp(y - radius, 0, height - 1)
+            let y_in = std.num.clamp(y + radius + 1, 0, height - 1)
+            sum += tmp[(y_in * width + x).to_u64()] - tmp[(y_out * width + x).to_u64()]
+        }
+    }
+    dst
+}
+
+priv fn col_runs(mask: [u8], width: i32, y0: i32, y1: i32, x0: i32, x1: i32, gap_bridge: i32, thresh_frac: f32) -> Vec<Run> {
+    let h = y1 - y0 + 1
+    let n = x1 - x0 + 1
+    if n <= 0 {
+        return []
+    }
+    let col: Vec<i32> = []
+    for _ in 0..n {
+        col.push(0)
+    }
+    for y in y0..=y1 {
+        let row = (y * width).to_u64()
+        for x in 0..n {
+            col[x.to_u64()] += mask[row + (x0 + x).to_u64()].to_i32()
+        }
+    }
+    let thresh = std.f32.max(1.0, h.to_f32() * thresh_frac)
+    let on: Vec<u8> = []
+    for v in col {
+        if v.to_f32() > thresh { on.push(1) } else { on.push(0) }
+    }
+    let i = 0
+    while i < n {
+        if on[i.to_u64()] != 0 {
+            i += 1
+            continue
+        }
+        let j = i
+        while j < n && on[j.to_u64()] == 0 {
+            j += 1
+        }
+        if i > 0 && j < n && j - i <= gap_bridge {
+            for k in i..j {
+                on[k.to_u64()] = 1
+            }
+        }
+        i = j
+    }
+    let runs: Vec<Run> = []
+    i = 0
+    while i < n {
+        if on[i.to_u64()] == 0 {
+            i += 1
+            continue
+        }
+        let j = i
+        while j < n && on[j.to_u64()] != 0 {
+            j += 1
+        }
+        let area = 0
+        for x in i..j {
+            area += col[x.to_u64()]
+        }
+        runs.push(Run { a: i, b: j - 1, area })
+        i = j
+    }
+    runs
+}
+
+priv fn find_timer_box(mask: [u8], width: i32, height: i32) -> Option<HudBox> {
+    let row_ink: Vec<i32> = []
+    for _ in 0..height {
+        row_ink.push(0)
+    }
+    for y in 0..height {
+        let row = (y * width).to_u64()
+        let sum = 0
+        for x in 0..width {
+            sum += mask[row + x.to_u64()].to_i32()
+        }
+        row_ink[y.to_u64()] = sum
+    }
+    let row_on: Vec<i32> = []
+    for y in 0..height {
+        if row_ink[y.to_u64()] >= 2 {
+            row_on.push(y)
+        }
+    }
+    if row_on.len() == 0 {
+        return .None
+    }
+    let bands: Vec<[i32; 2]> = []
+    let start = row_on[0]
+    let previous = row_on[0]
+    for k in 1..row_on.len() {
+        let r = row_on[k]
+        if r - previous > 3 {
+            bands.push([start, previous])
+            start = r
+        }
+        previous = r
+    }
+    bands.push([start, previous])
+
+    let best: Option<HudBox> = .None
+    let best_score = -1e9
+    for band in bands {
+        let y0 = band[0]
+        let y1 = band[1]
+        let rh = y1 - y0 + 1
+        if rh < 6 || rh > 80 {
+            continue
+        }
+        let all_runs = col_runs(mask, width, y0, y1, 0, width - 1, 2, 0.05)
+        let runs: Vec<Run> = []
+        for run in all_runs {
+            if run.b - run.a + 1 >= 2 {
+                runs.push(run)
+            }
+        }
+        if runs.len() < 7 {
+            continue
+        }
+        for nwin in [8i32, 9, 10] {
+            if runs.len() < nwin.to_u64() {
+                continue
+            }
+            for s in 0..=runs.len() - nwin.to_u64() {
+                let first = runs[s]
+                let last = runs[s + nwin.to_u64() - 1]
+                let span = last.b - first.a + 1
+                if span.to_f32() > width.to_f32() * 0.55 {
+                    continue
+                }
+                let cx = (first.a + last.b).to_f64() / 2.0
+                let center_pen = std.f64.abs(cx - width.to_f64() / 2.0) / width.to_f64()
+                let asp1 = (runs[s + 1].b - runs[s + 1].a + 1).to_f32() / rh.to_f32()
+                let asp5 = (runs[s + 5].b - runs[s + 5].a + 1).to_f32() / rh.to_f32()
+                let score = 10.0 - 2.0 * std.f64.abs((nwin - 8).to_f64()) - 10.0 * center_pen + (if asp1 < 0.5 { 2.0 } else { -2.0 }) + (if asp5 < 0.55 { 2.0 } else { -2.0 }) + 0.3 * std.num.min(rh, 30).to_f64() / 30.0
+                if score > best_score {
+                    best_score = score
+                    best = .Some(HudBox {
+                        x0: std.num.max(0, first.a - 2),
+                        y0: std.num.max(0, y0 - 2),
+                        x1: std.num.min(width - 1, last.b + 2),
+                        y1: std.num.min(height - 1, y1 + 2),
+                    })
+                }
+            }
+        }
+    }
+    let .Some(bounds) = best else { return .None }
+    if bounds.x1 - bounds.x0 + 1 < 30 || bounds.y1 - bounds.y0 + 1 < 8 {
+        return .None
+    }
+    let cx = (bounds.x0 + bounds.x1).to_f64() / 2.0 / width.to_f64()
+    if !(cx >= 0.15 && cx <= 0.85) {
+        return .None
+    }
+    .Some(bounds)
+}
+
+priv fn segment_cells(mask: [u8], width: i32, bounds: HudBox) -> Vec<HudBox> {
+    let h = bounds.y1 - bounds.y0 + 1
+    let out: Vec<HudBox> = []
+    for run in col_runs(mask, width, bounds.y0, bounds.y1, bounds.x0, bounds.x1, 2, 0.05) {
+        if run.b - run.a + 1 < 2 || h < 4 || run.area < 8 {
+            continue
+        }
+        out.push(HudBox {
+            x0: bounds.x0 + run.a,
+            y0: bounds.y0,
+            x1: bounds.x0 + run.b,
+            y1: bounds.y1,
+        })
+    }
+    out
+}
+
+priv fn normalize_cell(image: [f32], mask: [u8], width: i32, cell: HudBox, ref_h: i32, cell_w: i32, cell_h: i32) -> Norm {
+    let cw = cell.x1 - cell.x0 + 1
+    let ch = cell.y1 - cell.y0 + 1
+    let mins = scan_bounds(image, mask, width, cell, cw, ch, true)
+    let min_x = mins.0
+    let min_y = mins.1
+    let max_x = mins.2
+    let max_y = mins.3
+    if max_x < min_x {
+        let mins2 = scan_bounds(image, mask, width, cell, cw, ch, false)
+        min_x = mins2.0
+        min_y = mins2.1
+        max_x = mins2.2
+        max_y = mins2.3
+    }
+    if max_x < min_x {
+        let zero: Vec<f32> = []
+        for _ in 0..(cell_w * cell_h) {
+            zero.push(0.0)
+        }
+        return Norm {
+            img: zero,
+            placement: Placement { min_x: 0, min_y: 0, max_x: -1, max_y: -1, nw: 0, nh: 0, ox: 0, oy: 0 },
+        }
+    }
+    let tw = max_x - min_x + 1
+    let th = max_y - min_y + 1
+    let scale = (cell_h - 2).to_f32() / std.num.max(1, ref_h).to_f32()
+    let nw = std.num.min(cell_w - 2, std.num.max(1, round_even_f32(tw.to_f32() * scale)))
+    let nh = std.num.min(cell_h - 2, std.num.max(1, round_even_f32(th.to_f32() * scale)))
+    let small = resize_antialias(image, width, cell.x0 + min_x, cell.y0 + min_y, tw, th, nw, nh)
+    let out: Vec<f32> = []
+    for _ in 0..(cell_w * cell_h) {
+        out.push(0.0)
+    }
+    let ox = (cell_w - nw) / 2
+    let center_in_cell = (min_y + max_y).to_f32() / 2.0
+    let target_center_y = round_even_f32((center_in_cell / std.num.max(1, ch).to_f32()) * cell_h.to_f32())
+    let oy = std.num.max(0, std.num.min(cell_h - nh, target_center_y - nh / 2))
+    for dy in 0..nh {
+        let dst_row = ((oy + dy) * cell_w + ox).to_u64()
+        let src_row = (dy * nw).to_u64()
+        for dx in 0..nw {
+            out[dst_row + dx.to_u64()] = small[src_row + dx.to_u64()]
+        }
+    }
+    Norm {
+        img: out,
+        placement: Placement { min_x, min_y, max_x, max_y, nw, nh, ox, oy },
+    }
+}
+
+priv fn scan_bounds(image: [f32], mask: [u8], width: i32, cell: HudBox, cw: i32, ch: i32, use_mask: bool) -> (i32, i32, i32, i32) {
+    let min_x = cw
+    let min_y = ch
+    let max_x = -1
+    let max_y = -1
+    for y in 0..ch {
+        let row = ((cell.y0 + y) * width + cell.x0).to_u64()
+        for x in 0..cw {
+            let index = row + x.to_u64()
+            let on = if use_mask { mask[index] != 0 } else { image[index] > 0.1 }
+            if on {
+                if x < min_x { min_x = x }
+                if y < min_y { min_y = y }
+                if x > max_x { max_x = x }
+                if y > max_y { max_y = y }
+            }
+        }
+    }
+    (min_x, min_y, max_x, max_y)
+}
+
+priv fn axis_coeffs(in_size: i32, out_size: i32) -> Vec<Filter> {
+    let scale = in_size.to_f64() / out_size.to_f64()
+    let filter_scale = if scale > 1.0 { scale } else { 1.0 }
+    let support = filter_scale
+    let ss = 1.0 / filter_scale
+    let out: Vec<Filter> = []
+    for i in 0..out_size {
+        let center = (i.to_f64() + 0.5) * scale
+        let mut_start = (center - support + 0.5).to_i32()
+        if mut_start < 0 {
+            mut_start = 0
+        }
+        let mut_end = (center + support + 0.5).to_i32()
+        if mut_end > in_size {
+            mut_end = in_size
+        }
+        let weights: Vec<f32> = []
+        let count = std.num.max(0, mut_end - mut_start)
+        for _ in 0..count {
+            weights.push(0.0)
+        }
+        let sum = 0.0
+        for k in 0..count {
+            let x = mut_start + k
+            let w = 1.0 - std.f64.abs((x.to_f64() - center + 0.5) * ss)
+            if w > 0.0 {
+                weights[k.to_u64()] = w.to_f32()
+                sum += w
+            }
+        }
+        if sum != 0.0 {
+            for k in 0..count {
+                weights[k.to_u64()] = (weights[k.to_u64()].to_f64() / sum).to_f32()
+            }
+        }
+        out.push(Filter { start: mut_start, weights })
+    }
+    out
+}
+
+priv fn resize_antialias(src: [f32], stride: i32, src_x0: i32, src_y0: i32, sw: i32, sh: i32, dw: i32, dh: i32) -> Vec<f32> {
+    let crop: Vec<f32> = []
+    for _ in 0..(sw * sh) {
+        crop.push(0.0)
+    }
+    for y in 0..sh {
+        let row = ((src_y0 + y) * stride + src_x0).to_u64()
+        for x in 0..sw {
+            crop[(y * sw + x).to_u64()] = quantize_trunc(src[row + x.to_u64()])
+        }
+    }
+    let xs = axis_coeffs(sw, dw)
+    let ys = axis_coeffs(sh, dh)
+    let tmp: Vec<f32> = []
+    for _ in 0..(dw * sh) {
+        tmp.push(0.0)
+    }
+    for y in 0..sh {
+        let row = (y * sw).to_u64()
+        let trow = (y * dw).to_u64()
+        for dx in 0..dw {
+            let filter = xs[dx.to_u64()]
+            let sum = 0.0
+            for k in 0..filter.weights.len() {
+                sum += filter.weights[k] * crop[row + (filter.start + k.to_i32()).to_u64()]
+            }
+            tmp[trow + dx.to_u64()] = quantize_round(sum)
+        }
+    }
+    let out: Vec<f32> = []
+    for _ in 0..(dw * dh) {
+        out.push(0.0)
+    }
+    for dy in 0..dh {
+        let filter = ys[dy.to_u64()]
+        let drow = (dy * dw).to_u64()
+        for dx in 0..dw {
+            let sum = 0.0
+            for k in 0..filter.weights.len() {
+                sum += filter.weights[k] * tmp[((filter.start + k.to_i32()) * dw + dx).to_u64()]
+            }
+            out[drow + dx.to_u64()] = quantize_round(sum)
+        }
+    }
+    out
+}
+
+priv fn quantize_trunc(value: f32) -> f32 {
+    let clamped = std.f32.clamp(value, 0.0, 1.0)
+    ((clamped * 255.0).to_i32()).to_f32() / 255.0
+}
+
+priv fn quantize_round(value: f32) -> f32 {
+    let clamped = std.f32.clamp(value, 0.0, 1.0)
+    std.num.min((clamped * 255.0 + 0.5).to_i32(), 255).to_f32() / 255.0
+}
+
+priv fn cell_aspect(mask: [u8], width: i32, cell: HudBox) -> f32 {
+    let min_x = std.i32.MAX
+    let min_y = std.i32.MAX
+    let max_x = -1
+    let max_y = -1
+    for y in cell.y0..=cell.y1 {
+        let row = (y * width).to_u64()
+        for x in cell.x0..=cell.x1 {
+            if mask[row + x.to_u64()] != 0 {
+                if x < min_x { min_x = x }
+                if y < min_y { min_y = y }
+                if x > max_x { max_x = x }
+                if y > max_y { max_y = y }
+            }
+        }
+    }
+    if max_x < min_x {
+        return 1.0
+    }
+    (max_x - min_x + 1).to_f32() / std.num.max(1, max_y - min_y + 1).to_f32()
+}
+
+priv fn select_timer_cells(imgs: Vec<Vec<f32>>, aspects: Vec<f32>) -> Option<Vec<u64>> {
+    let n = imgs.len()
+    if n < TIMER_CELLS {
+        return .None
+    }
+    let best_start: Option<u64> = .None
+    let best_score = -1e9
+    for start in 0..=n - TIMER_CELLS {
+        let score: f64 = 0.0
+        for j in 0..TIMER_CELLS {
+            let ci = start + j
+            let url_img = imgs[ci]
+            let aspect = aspects[ci]
+            score += match j {
+                1 => if is_colon_like(url_img, aspect, CELL_W, CELL_H) { 2.0 } else { -2.0 },
+                5 => if is_dot_like(url_img, aspect, CELL_W, CELL_H) { 2.0 } else { -2.0 },
+                _ => if is_colon_like(url_img, aspect, CELL_W, CELL_H) || is_dot_like(url_img, aspect, CELL_W, CELL_H) { -1.0 } else { 0.5 },
+            }
+        }
+        let dropped_left = start.to_f64()
+        let dropped_right = (n - (start + TIMER_CELLS)).to_f64()
+        score -= 0.1 * std.f64.abs(dropped_left - dropped_right)
+        if score > best_score {
+            best_score = score
+            best_start = .Some(start)
+        }
+    }
+    let .Some(start) = best_start else { return .None }
+    if best_score < -5.0 {
+        return .None
+    }
+    let idxs: Vec<u64> = []
+    for j in 0..TIMER_CELLS {
+        idxs.push(start + j)
+    }
+    .Some(idxs)
+}
+
+priv fn is_colon_like(img: [f32], aspect: f32, w: i32, h: i32) -> bool {
+    let min_x = w
+    let min_y = h
+    let max_x = -1
+    let max_y = -1
+    let count: i32 = 0
+    for y in 0..h {
+        for x in 0..w {
+            if img[(y * w + x).to_u64()] > 0.2 {
+                count += 1
+                if x < min_x { min_x = x }
+                if y < min_y { min_y = y }
+                if x > max_x { max_x = x }
+                if y > max_y { max_y = y }
+            }
+        }
+    }
+    if count < 4 {
+        return false
+    }
+    let ink_w = max_x - min_x + 1
+    if ink_w.to_f32() > w.to_f32() * 0.55 {
+        return false
+    }
+    if aspect > 0.6 {
+        return false
+    }
+    let ink_h = max_y - min_y + 1
+    let third = std.num.max(1, ink_h / 3)
+    let top = 0.0
+    let mid = 0.0
+    let bottom = 0.0
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let value = img[(y * w + x).to_u64()]
+            if y < min_y + third {
+                top += value
+            } else if y < min_y + 2 * third {
+                mid += value
+            } else {
+                bottom += value
+            }
+        }
+    }
+    let total = top + mid + bottom
+    if total < 1.0 {
+        return false
+    }
+    top > mid * 0.8 && bottom > mid * 0.8
+}
+
+priv fn is_dot_like(img: [f32], aspect: f32, w: i32, h: i32) -> bool {
+    let min_x = w
+    let min_y = h
+    let max_x = -1
+    let max_y = -1
+    let sum_y = 0.0
+    let count: i32 = 0
+    for y in 0..h {
+        for x in 0..w {
+            if img[(y * w + x).to_u64()] > 0.2 {
+                count += 1
+                sum_y += y.to_f32()
+                if x < min_x { min_x = x }
+                if y < min_y { min_y = y }
+                if x > max_x { max_x = x }
+                if y > max_y { max_y = y }
+            }
+        }
+    }
+    if count < 2 {
+        return false
+    }
+    let ink_w = max_x - min_x + 1
+    let ink_h = max_y - min_y + 1
+    if ink_h.to_f32() > h.to_f32() * 0.45 || ink_w.to_f32() > w.to_f32() * 0.55 {
+        return false
+    }
+    let _ = aspect
+    sum_y / count.to_f32() > h.to_f32() * 0.55
+}
+
+priv fn score_table(prep: Prepared, glyphs: Glyphs) -> Vec<Vec<f32>> {
+    let classes = glyphs.class_count()
+    let table: Vec<Vec<f32>> = []
+    for index in 0..prep.cell_imgs.len() {
+        let temp: Vec<f32> = Vec.with_capacity(classes)
+        for _ in 0..classes {
+            temp.push(0.0)
+        }
+        glyphs.scores(prep.cell_imgs[index], prep.cell_aspects[index], prep.holes[index], mut temp)
+        table.push(temp.clone())
+    }
+    table
+}
+
+priv fn score_text(text: str, table: Vec<Vec<f32>>, glyphs: Glyphs) -> f32 {
+    if text.len() != table.len() {
+        return -1e9
+    }
+    let sum = 0.0
+    for j in 0..text.len() {
+        let ch = text.byte(j)
+        let class_index = glyphs.index_lookup(ch)
+        let .Some(class_index) = class_index else { return -1e9 }
+        let score = table[j][class_index]
+        if score <= -1e8 {
+            return -1e9
+        }
+        sum += score
+    }
+    sum / text.len().to_f32()
+}
+
+priv fn scan(table: Vec<Vec<f32>>, glyphs: Glyphs, lo_ms: i32, hi_ms: i32) -> Option<Read> {
+    if hi_ms < lo_ms {
+        return .None
+    }
+    let best_ms = lo_ms
+    let best_score = -1e9
+    let ms = lo_ms
+    while ms <= hi_ms {
+        let score = score_text(format_timer(ms), table, glyphs)
+        if score > best_score {
+            best_score = score
+            best_ms = ms
+        }
+        ms += 5
+    }
+    let center = best_ms
+    let from = std.num.max(lo_ms, center - 5)
+    let to = std.num.min(hi_ms, center + 5)
+    let m = from
+    while m <= to {
+        let score = score_text(format_timer(m), table, glyphs)
+        if score > best_score {
+            best_score = score
+            best_ms = m
+        }
+        m += 1
+    }
+    let best_alt = -1e9
+    ms = lo_ms
+    while ms <= hi_ms {
+        if std.i32.abs(ms - best_ms) > ALT_GAP_MS {
+            let score = score_text(format_timer(ms), table, glyphs)
+            if score > best_alt {
+                best_alt = score
+            }
+        }
+        ms += 5
+    }
+    let margin = if best_alt > -1e8 { best_score - best_alt } else { 0.0 }
+    .Some(Read { timer_ms: best_ms, score: best_score, margin })
+}
+
+pub fn read_prepared(prep: Prepared, glyphs: Glyphs, lap_time_ms: i32, span_ms: i32, clip_ms: i64, start_max_ms: i64) -> Option<Read> {
+    read(prep, glyphs, lap_time_ms, span_ms, clip_ms, start_max_ms, 500)
+}
+
+priv fn round_even_f32(value: f32) -> i32 {
+    std.f64.round_ties_even(value.to_f64()).to_i32()
+}
+
+priv fn round_f32_to_i32(value: f32) -> i32 {
+    std.f64.floor(value.to_f64() + 0.5).to_i32()
+}

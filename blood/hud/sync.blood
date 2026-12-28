@@ -1,0 +1,310 @@
+namespace lapcraft.hud
+
+@repr(C)
+@derive(Copy)
+pub struct HudRead {
+    pub clip_ms: i64
+    pub timer_ms: i32
+    pub margin: f32
+    pub score: f32
+}
+
+pub fn HudRead.new(clip_ms: i64, timer_ms: i32) -> HudRead {
+    HudRead { clip_ms, timer_ms, margin: 0.0, score: 0.0 }
+}
+
+pub struct HudFit {
+    pub start_ms: i64
+    pub slope: f64
+    pub rms_residual_ms: f64
+    pub reads: Vec<HudRead>
+}
+
+@derive(Copy)
+pub struct HudVote {
+    pub start_ms: i64
+    pub inliers: u64
+    pub total: u64
+    pub rms_ms: f64
+    pub slope: f64
+}
+
+pub fn implied_start_ms(read: HudRead, lap_time_ms: i32, span_ms: i32) -> i64 {
+    if lap_time_ms <= 0 || span_ms <= 0 {
+        return read.clip_ms
+    }
+    let value = read.clip_ms.to_f64() - read.timer_ms.to_f64() * span_ms.to_f64() / lap_time_ms.to_f64()
+    round_half_up(value)
+}
+
+pub fn keyframe_probes(positions_ms: [i64], keyframes_ms: [i64], lap_start_ms: i64, lap_end_ms: i64, min_probes: u64) -> Vec<i64> {
+    if positions_ms.len() == 0 || keyframes_ms.len() == 0 || lap_start_ms > lap_end_ms {
+        return []
+    }
+    let in_lap: Vec<i64> = []
+    for keyframe in keyframes_ms {
+        if keyframe >= lap_start_ms && keyframe <= lap_end_ms {
+            in_lap.push(keyframe)
+        }
+    }
+    if in_lap.len() < min_probes {
+        return []
+    }
+    let picked: Vec<i64> = []
+    for position in positions_ms {
+        let best = in_lap[0]
+        let best_dist = std.i64.abs(in_lap[0] - position)
+        for i in 1..in_lap.len() {
+            let dist = std.i64.abs(in_lap[i] - position)
+            if dist < best_dist {
+                best_dist = dist
+                best = in_lap[i]
+            }
+        }
+        picked.push(best)
+    }
+    picked.sort()
+    let unique: Vec<i64> = []
+    for v in picked {
+        if unique.len() == 0 || unique[unique.len() - 1] != v {
+            unique.push(v)
+        }
+    }
+    if unique.len() >= min_probes {
+        unique
+    } else {
+        []
+    }
+}
+
+pub fn fit(reads: [HudRead], lap_time_ms: i32, span_ms: i32, frame_ms: f64) -> Option<HudFit> {
+    if reads.len() < 3 {
+        return .None
+    }
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for read in reads {
+        xs.push(read.clip_ms.to_f64())
+        ys.push(read.timer_ms.to_f64())
+    }
+    let n = xs.len().to_f64()
+    let x_mean: f64 = 0.0
+    let y_mean: f64 = 0.0
+    for x in xs {
+        x_mean += x
+    }
+    for y in ys {
+        y_mean += y
+    }
+    x_mean = x_mean / n
+    y_mean = y_mean / n
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    for i in 0..xs.len() {
+        let dx = xs[i] - x_mean
+        sxx += dx * dx
+        sxy += dx * (ys[i] - y_mean)
+    }
+    if sxx <= 1e-9 {
+        return .None
+    }
+    let b = sxy / sxx
+    let a = y_mean - b * x_mean
+    if !(b >= 0.995 && b <= 1.005) {
+        return .None
+    }
+    let expected_slope = lap_time_ms.to_f64() / span_ms.to_f64()
+    if std.f64.abs(b - expected_slope) > 0.0005 {
+        return .None
+    }
+    let sse: f64 = 0.0
+    for i in 0..xs.len() {
+        let predicted = a + b * xs[i]
+        let error = ys[i] - predicted
+        sse += error * error
+    }
+    let rms = (sse / n).sqrt()
+    let max_rms = 1.5 * frame_ms * b
+    if rms > max_rms {
+        return .None
+    }
+    let start_ms = round_half_up(-a / b)
+    let copied: Vec<HudRead> = []
+    for read in reads {
+        copied.push(read)
+    }
+    .Some(HudFit { start_ms, slope: b, rms_residual_ms: rms, reads: copied })
+}
+
+pub fn vote(
+    reads: [HudRead],
+    lap_time_ms: i32,
+    span_ms: i32,
+    tolerance_ms: f64,
+    step_ms: f64,
+    start_min_ms: f64,
+    start_max_ms: Option<f64>,
+    min_margin: Option<f32>,
+    drop_stalled: bool,
+) -> Option<HudVote> {
+    if lap_time_ms <= 0 || span_ms <= 0 {
+        return .None
+    }
+    let ratio = lap_time_ms.to_f64() / span_ms.to_f64()
+    let filtered: Vec<HudRead> = []
+    for read in reads {
+        let keep = match min_margin {
+            .Some(margin) => read.margin >= margin,
+            .None => true,
+        }
+        if keep {
+            filtered.push(read)
+        }
+    }
+    filtered.sort_by { a, b => a.clip_ms.cmp(b.clip_ms) }
+    let list: Vec<HudRead> = []
+    if drop_stalled {
+        for read in filtered {
+            let skip = if list.len() > 0 {
+                let previous = list[list.len() - 1]
+                (read.clip_ms - previous.clip_ms).to_f64() * ratio > 100.0 && std.i32.abs(read.timer_ms - previous.timer_ms) < 10
+            } else {
+                false
+            }
+            if !skip {
+                list.push(read)
+            }
+        }
+    } else {
+        for read in filtered {
+            list.push(read)
+        }
+    }
+    let bounded: Vec<HudRead> = []
+    match start_max_ms {
+        .Some(max_ms) => {
+            for read in list {
+                let start = read.clip_ms.to_f64() - read.timer_ms.to_f64() * span_ms.to_f64() / lap_time_ms.to_f64()
+                if start >= start_min_ms && start <= max_ms {
+                    bounded.push(read)
+                }
+            }
+        },
+        .None => {
+            for read in list {
+                bounded.push(read)
+            }
+        },
+    }
+    if bounded.len() < 3 {
+        return .None
+    }
+    let starts: Vec<f64> = []
+    for read in bounded {
+        starts.push(read.clip_ms.to_f64() - read.timer_ms.to_f64() * span_ms.to_f64() / lap_time_ms.to_f64())
+    }
+    let lo: f64 = starts[0]
+    let hi: f64 = starts[0]
+    for s in starts {
+        if s < lo { lo = s }
+        if s > hi { hi = s }
+    }
+    let best_mask: Option<Vec<u8>> = .None
+    let best_count: i32 = -1
+    let best_spread = std.f64.MAX
+    let center = lo
+    while center <= hi {
+        let mask: Vec<u8> = []
+        let count: i32 = 0
+        let min_s = std.f64.MAX
+        let max_s = std.f64.NEG_INFINITY
+        for s in starts {
+            let included = std.f64.abs(s - center) <= tolerance_ms
+            if included {
+                mask.push(1)
+                count += 1
+                if s < min_s { min_s = s }
+                if s > max_s { max_s = s }
+            } else {
+                mask.push(0)
+            }
+        }
+        let spread = if count > 0 { max_s - min_s } else { std.f64.MAX }
+        if count > best_count || (count == best_count && spread < best_spread) {
+            best_count = count
+            best_spread = spread
+            best_mask = .Some(mask)
+        }
+        center += step_ms
+    }
+    let mask_opt = best_mask
+    let .Some(mask) = mask_opt else { return .None }
+    if best_count < 3 {
+        return .None
+    }
+    let in_starts: Vec<f64> = []
+    for i in 0..starts.len() {
+        if mask[i] != 0 {
+            in_starts.push(starts[i])
+        }
+    }
+    sort_f64(mut in_starts)
+    let k = if in_starts.len() >= 5 { std.num.max(1, in_starts.len() / 10) } else { 0 }
+    let trimmed_len = in_starts.len() - 2 * k
+    let start_sum: f64 = 0.0
+    for i in k..in_starts.len() - k {
+        start_sum += in_starts[i]
+    }
+    let start = start_sum / trimmed_len.to_f64()
+    let sse: f64 = 0.0
+    let n: i32 = 0
+    for i in 0..bounded.len() {
+        if mask[i] == 0 {
+            continue
+        }
+        let read = bounded[i]
+        let predicted = (read.clip_ms.to_f64() - start) * ratio
+        let error = read.timer_ms.to_f64() - predicted
+        sse += error * error
+        n += 1
+    }
+    let rms = if n > 0 { (sse / n.to_f64()).sqrt() } else { std.f64.MAX }
+    .Some(HudVote { start_ms: round_half_up(start), inliers: best_count.to_u64(), total: bounded.len(), rms_ms: rms, slope: ratio })
+}
+
+pub fn probe_positions(clip_duration_ms: i64, span_ms: i32, count: u64) -> Vec<i64> {
+    if count == 0 {
+        return []
+    }
+    let lap_start = std.num.max(0, clip_duration_ms - span_ms.to_i64())
+    let lap_end = std.num.min(clip_duration_ms, lap_start + span_ms.to_i64())
+    let strata = std.num.min(4, count)
+    let stratum_ms = (lap_end - lap_start).to_f64() / strata.to_f64()
+    let slots = (count + strata - 1) / strata
+    let out: Vec<i64> = []
+    for index in 0..count {
+        let stratum = index * strata / count
+        let within = index % std.num.max(1, slots)
+        let fraction = if slots <= 1 { 0.5 } else { 0.1 + 0.8 * within.to_f64() / (slots - 1).to_f64() }
+        let ms = lap_start.to_f64() + (stratum.to_f64() + fraction) * stratum_ms
+        let upper = std.num.max(0, clip_duration_ms - 1)
+        out.push(std.num.clamp(round_half_up(ms), 0, upper))
+    }
+    out
+}
+
+priv fn round_half_up(value: f64) -> i64 {
+    (value + 0.5).floor().to_i64()
+}
+
+priv fn sort_f64(mut v: Vec<f64>) {
+    for i in 1..v.len() {
+        let key = v[i]
+        let j = i
+        while j > 0 && v[j - 1] > key {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = key
+    }
+}

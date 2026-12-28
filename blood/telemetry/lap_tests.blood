@@ -1,0 +1,288 @@
+namespace lapcraft.telemetry
+
+priv fn sample(at_ms: i64, lap_count: i32, last_lap_ms: i32, packet_id: i32) -> Sample {
+    Sample {
+        time_nanos: at_ms * 1_000_000,
+        speed_mps: 0.0,
+        throttle: 0,
+        brake: 0,
+        gear: 1,
+        rpm: 0.0,
+        position_x: 0.0,
+        position_y: 0.0,
+        position_z: 0.0,
+        lap_count,
+        best_lap_time_ms: 0,
+        last_lap_time_ms: last_lap_ms,
+        flags: 1,
+        car_code: 3474,
+        fuel: 0.0,
+        tyre_temp_fl: 0.0,
+        tyre_temp_fr: 0.0,
+        tyre_temp_rl: 0.0,
+        tyre_temp_rr: 0.0,
+        packet_id,
+        steering: .Some(0.0),
+        current_lap_time_ms: 0,
+    }
+}
+
+priv fn boundary(start_ms: i64, end_ms: i64) -> LapBoundary {
+    LapBoundary.new(1, start_ms * 1_000_000, end_ms * 1_000_000, (end_ms - start_ms).to_i32())
+}
+
+test "ignores out lap and emits first lap" {
+    let detector = LapDetector.new()
+    assert detector.on_sample(sample(0, 0, 0, 1)) == .None
+    assert detector.on_sample(sample(1_000, 1, 0, 2)) == .None
+    let d2 = LapDetector.new()
+    d2.on_sample(sample(0, 1, 0, 1))
+    let lap = d2.on_sample(sample(90_000, 2, 90_000, 2))
+    let .Some(lap) = lap else { assert false; return }
+    assert lap.lap_number == 1
+    assert lap.lap_time_ms == 90_000
+    assert lap.start_nanos == 0
+    assert lap.end_nanos == 90_000_000_000
+    assert lap.lap_time_source == .Reported
+}
+
+test "duplicate packets and implausible times" {
+    let detector = LapDetector.new()
+    detector.on_sample(sample(0, 1, 0, 10))
+    detector.on_sample(sample(1_000, 1, 0, 10))
+    let lap = detector.on_sample(sample(90_000, 2, 90_000, 11))
+    let .Some(lap) = lap else { assert false; return }
+    assert lap.lap_number == 1
+    let d2 = LapDetector.new()
+    d2.on_sample(sample(0, 1, 0, 1))
+    assert d2.on_sample(sample(90_000, 2, 2_000, 2)) == .None
+    assert d2.on_sample(sample(20_000, 2, 90_000, 3)) == .None
+}
+
+test "measures missing lap time and tracks line crossings" {
+    let detector = LapDetector.new()
+    detector.on_sample(sample(0, 1, 0, 1))
+    let .Some(lap) = detector.on_sample(sample(75_000, 2, 0, 2)) else { assert false; return }
+    assert lap.lap_time_ms == 75_000
+    assert lap.lap_time_source == .Measured
+    let d2 = LapDetector.new()
+    d2.on_sample(sample(30_000, 1, 0, 1))
+    assert match d2.current_lap() { .MidLap { .. } => true, _ => false }
+    d2.on_sample(sample(90_000, 2, 60_000, 2))
+    assert match d2.current_lap() { .FromLine { .. } => true, _ => false }
+    d2.on_sample(sample(100_000, 1, 0, 3))
+    assert match d2.current_lap() { .MidLap { .. } => true, _ => false }
+}
+
+test "sample buffer window and trim" {
+    let buffer = SampleBuffer.new()
+    for index in 0i64..=10 {
+        buffer.add(sample(index * 1_000, 1, 0, 0))
+    }
+    let window = buffer.samples_for(boundary(5_000, 8_000), 2_000_000_000)
+    assert window.len() == 6
+    assert window[0].time_nanos / 1_000_000 == 3_000
+    assert window[5].time_nanos / 1_000_000 == 8_000
+    let ordered = SampleBuffer.new()
+    ordered.add(sample(0, 1, 0, 0))
+    ordered.add(sample(1_000, 1, 0, 0))
+    assert ordered.covers(boundary(1_000, 2_000))
+    let from_line = SampleBuffer.new()
+    from_line.add(sample(1_000, 1, 0, 0))
+    assert !from_line.covers(boundary(1_000, 2_000))
+    from_line.trim_before(1_000_000_000)
+    assert from_line.samples_for(boundary(0, 2_000), 0).len() == 1
+    let old = SampleBuffer.new()
+    old.add(sample(0, 1, 0, 0))
+    old.add(sample(16 * 60_000, 1, 0, 0))
+    assert old.samples_for(boundary(0, 16 * 60_000), 0).len() == 1
+}
+
+test "coordinator saves requested lap only" {
+    let coordinator = CaptureCoordinator.new()
+    coordinator.request_capture(1_000_000_000)
+    for index in 0i64..=120 {
+        coordinator.on_sample(sample(index * 1_000, 1, 0, 0))
+    }
+    let decision = coordinator.on_boundary(boundary(1_000, 120_000))
+    match decision {
+        .Save { boundary: b, samples } => {
+            assert b.start_nanos == 1_000_000_000
+            assert samples.len() == 121
+        },
+        _ => assert false,
+    }
+    assert match coordinator.state() { .Saved { lap_time_ms } => lap_time_ms == 119_000, _ => false }
+
+    let second = CaptureCoordinator.new()
+    second.on_sample(sample(30_000, 1, 0, 0))
+    second.request_capture(30_000_000_000)
+    second.on_sample(sample(31_000, 1, 0, 0))
+    assert match second.on_boundary(boundary(30_000, 31_000)) { .Rejected(_) => true, _ => false }
+    assert match second.state() { .Rejected { .. } => true, _ => false }
+
+    let third = CaptureCoordinator.new()
+    third.request_capture(999_000_000)
+    third.on_sample(sample(1_000, 1, 0, 0))
+    assert match third.on_boundary(boundary(1_000, 60_000)) { .Rejected(_) => true, _ => false }
+
+    let fourth = CaptureCoordinator.new()
+    fourth.request_capture(2_000_000_000)
+    fourth.cancel_capture()
+    fourth.on_sample(sample(2_000, 1, 0, 0))
+    assert match fourth.on_boundary(boundary(2_000, 3_000)) { .Keep => true, _ => false }
+    fourth.request_capture(2_000_000_000)
+    fourth.disconnect()
+    assert match fourth.state() { .Idle => true, _ => false }
+}
+
+test "stats window and counters" {
+    let stats = TelemetryStats.new(1_000_000_000)
+    stats.on_packet(1_000_000_000)
+    stats.on_packet(1_500_000_000)
+    assert stats.packets_per_second(1_500_000_000) == 2
+    assert stats.packets_per_second(2_400_000_000) == 1
+    stats.on_decode_error()
+    assert stats.decode_errors() == 1
+    assert stats.accepted_packets() == 2
+}
+
+priv fn empty_datagram_out() -> DatagramOut {
+    DatagramOut {
+        sample: SampleOut {
+            time_nanos: 0, speed_mps: 0.0, throttle: 0, brake: 0, gear: 0, rpm: 0.0,
+            position_x: 0.0, position_y: 0.0, position_z: 0.0, lap_count: 0,
+            best_lap_time_ms: 0, last_lap_time_ms: 0, flags: 0, car_code: 0,
+            fuel: 0.0, tyre_temp_fl: 0.0, tyre_temp_fr: 0.0, tyre_temp_rl: 0.0, tyre_temp_rr: 0.0,
+            packet_id: 0, has_steering: 0, steering: 0.0, current_lap_time_ms: 0,
+        },
+        has_boundary: 0,
+        boundary: LapBoundaryOut { lap_number: 0, start_nanos: 0, end_nanos: 0, lap_time_ms: 0, source: 0 },
+        reason: [0u8; 64],
+    }
+}
+
+priv fn sample_out(at_nanos: i64, lap_count: i32, last_lap_ms: i32, packet_id: i32) -> SampleOut {
+    SampleOut {
+        time_nanos: at_nanos,
+        speed_mps: 0.0,
+        throttle: 0,
+        brake: 0,
+        gear: 1,
+        rpm: 0.0,
+        position_x: 0.0,
+        position_y: 0.0,
+        position_z: 0.0,
+        lap_count,
+        best_lap_time_ms: 0,
+        last_lap_time_ms: last_lap_ms,
+        flags: 1,
+        car_code: 3474,
+        fuel: 0.0,
+        tyre_temp_fl: 0.0,
+        tyre_temp_fr: 0.0,
+        tyre_temp_rl: 0.0,
+        tyre_temp_rr: 0.0,
+        packet_id,
+        has_steering: 1,
+        steering: 0.0,
+        current_lap_time_ms: 0,
+    }
+}
+
+priv fn empty_boundary() -> LapBoundaryOut {
+    LapBoundaryOut { lap_number: 1, start_nanos: 1_000_000_000, end_nanos: 2_000_000_000, lap_time_ms: 1_000, source: 0 }
+}
+
+test "telemetry abi detector and buffer guards" {
+    let h = lc_tel_new()
+    let out = empty_datagram_out()
+    assert lc_tel_detector_on_sample(0, sample_out(0, 1, 0, 1), mut out) == 3
+    assert lc_tel_detector_on_sample(h, sample_out(0, 1, 0, 1), mut out) == 1
+    assert out.has_boundary == 0
+    assert lc_tel_detector_on_sample(h, sample_out(90_000_000_000, 2, 90_000, 2), mut out) == 1
+    assert out.has_boundary == 1
+    assert out.boundary.lap_number == 1
+    assert out.boundary.lap_time_ms == 90_000
+    assert lc_tel_buffer_add(h, sample_out(0, 1, 0, 1)) == 1
+    assert lc_tel_buffer_add(h, sample_out(1_000_000_000, 1, 0, 2)) == 1
+    assert lc_tel_buffer_covers(h, empty_boundary()) == 1
+    let target = empty_boundary()
+    let n: Vec<SampleOut> = []
+    assert lc_tel_buffer_samples_for(h, target, 2_000_000_000, mut n) == 2
+    let count_fake: Vec<SampleOut> = []
+    count_fake.push(sample_out(0, 0, 0, 0))
+    assert lc_tel_buffer_samples_for(h, target, 2_000_000_000, mut count_fake) == 2
+    assert count_fake.len() == 1
+    assert lc_tel_buffer_covers(0, target) == -1
+    assert lc_tel_buffer_samples_for(0, target, 0, mut n) == -1
+    assert lc_tel_buffer_trim_before(h, 1_000_000_000) == 1
+    assert lc_tel_buffer_covers(h, empty_boundary()) == 0
+    assert lc_tel_buffer_clear(h) == 1
+    assert lc_tel_free(h) == 1
+}
+
+test "telemetry abi session captures buffered samples" {
+    let h = lc_tel_new()
+    assert lc_tel_buffer_add(h, sample_out(0, 1, 0, 1)) == 1
+    assert lc_tel_buffer_add(h, sample_out(1_000_000_000, 1, 0, 2)) == 1
+    assert lc_tel_buffer_add(h, sample_out(2_000_000_000, 1, 0, 3)) == 1
+    let target = empty_boundary()
+    assert lc_tel_request_capture(h, target.start_nanos) == 1
+    let cap = CaptureOut { lap_time_ms: 0, sample_count: 0, reason: [0u8; 64] }
+    assert lc_tel_handle_boundary(h, target, mut cap) == 2
+    assert cap.lap_time_ms == 1_000
+    assert cap.sample_count == 3
+    let samples: Vec<SampleOut> = []
+    samples.push(sample_out(0, 0, 0, 0))
+    samples.push(sample_out(0, 0, 0, 0))
+    samples.push(sample_out(0, 0, 0, 0))
+    assert lc_tel_copy_samples(h, mut samples) == 3
+    assert samples[0].time_nanos == 0
+    assert samples[2].time_nanos == 2_000_000_000
+    assert lc_tel_state(h) == 3
+    assert lc_tel_free(h) == 1
+}
+
+test "telemetry abi lifecycle and guard rails" {
+    assert lc_tel_abi_version() == 1
+    assert lc_tel_free(0) == 1
+    assert lc_tel_free(123456) == 2
+    let h = lc_tel_new()
+    assert h != 0
+    assert lc_tel_state(h) == 1
+    assert lc_tel_request_capture(h, 1000) == 1
+    assert lc_tel_state(h) == 2
+    assert lc_tel_cancel_capture(h) == 1
+    assert lc_tel_state(h) == 1
+    assert lc_tel_disconnect(h) == 1
+    let out = empty_datagram_out()
+    assert lc_tel_datagram(0, [], 0, mut out) == 3
+    assert lc_tel_datagram(h, [0u8, 0u8, 0u8, 0u8], 0, mut out) == 2
+    assert out.reason[0] == '4'
+    let cap = CaptureOut { lap_time_ms: 0, sample_count: 0, reason: [0u8; 64] }
+    let boundary = LapBoundaryOut { lap_number: 1, start_nanos: 0, end_nanos: 1000, lap_time_ms: 10, source: 0 }
+    assert lc_tel_handle_boundary(h, boundary, mut cap) == 1
+    let samples: Vec<SampleOut> = []
+    assert lc_tel_copy_samples(h, mut samples) == 0
+    let buf = [0u8; 64]
+    assert lc_tel_last_failure(h, mut buf) == 20
+    assert buf[0] == '4'
+    assert lc_tel_free(h) == 1
+    assert lc_tel_free(h) == 2
+}
+
+test "stateless protocol abi exports" {
+    let key = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 19u8, 20u8, 21u8, 22u8, 23u8, 24u8, 25u8, 26u8, 27u8, 28u8, 29u8, 30u8, 31u8, 32u8]
+    let nonce = [1u8, 0, 0, 0, 2, 0, 0, 0]
+    let input = [5u8, 6, 7, 8, 9]
+    let enc = [0u8; 5]
+    assert lc_tel_salsa_xor(key, nonce, input, mut enc) == 5
+    let dec = [0u8; 5]
+    assert lc_tel_salsa_xor(key, nonce, enc, mut dec) == 5
+    assert dec[0] == 5 && dec[4] == 9
+    let out = empty_datagram_out()
+    let reason = [0u8; 64]
+    assert lc_tel_decode_sample([0u8; 4], 0, mut out.sample, mut reason) == 2
+    assert lc_tel_parse([0u8; 4], 0, mut out.sample) == 2
+}

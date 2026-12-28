@@ -27,14 +27,13 @@ import io.github.jlai403.lapcraft.app.settings.SettingsStore
 import io.github.jlai403.lapcraft.app.track.TrackCatalog
 import io.github.jlai403.lapcraft.app.Diagnostics
 import io.github.jlai403.lapcraft.core.capture.CaptureState
-import io.github.jlai403.lapcraft.core.capture.LapCaptureCoordinator
 import io.github.jlai403.lapcraft.core.lap.LapBoundary
 import io.github.jlai403.lapcraft.core.lap.CurrentLap
-import io.github.jlai403.lapcraft.core.lap.LapDetector
 import io.github.jlai403.lapcraft.core.network.Ipv4
-import io.github.jlai403.lapcraft.core.protocol.Gt7Decoder
 import io.github.jlai403.lapcraft.core.protocol.Gt7Protocol
+import io.github.jlai403.lapcraft.core.telemetry.TelemetrySession
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -69,8 +68,9 @@ class TelemetryService : Service() {
     private var lastNotificationKey: String? = null
     private var lastNotifyNanos = 0L
     private var lastToastNanos = 0L
-    private lateinit var coordinator: LapCaptureCoordinator
-    private val lapDetector = LapDetector()
+    private var session: TelemetrySession? = null
+    private var captureJob: Job? = null
+    private var eventRefreshStarted = false
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
@@ -96,12 +96,12 @@ class TelemetryService : Service() {
     private fun handleCommand(intent: Intent?): Int {
         when (intent?.action) {
             ACTION_CAPTURE -> {
-                val current = lapDetector.currentLap
-                if (::coordinator.isInitialized &&
+                val current = session?.currentLap
+                if (session != null &&
                     state.value.connected &&
                     current is CurrentLap.FromLine
                 ) {
-                    coordinator.requestCapture(current.startNanos)
+                    session?.requestCapture(current.startNanos)
                 } else {
                     capture.value = CaptureState.Rejected("Cross the start line first")
                 }
@@ -109,11 +109,11 @@ class TelemetryService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_CANCEL_CAPTURE -> {
-                if (::coordinator.isInitialized) coordinator.cancelCapture()
+                session?.cancelCapture()
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
-                if (::coordinator.isInitialized) coordinator.onDisconnect()
+                session?.onDisconnect()
                 lastError.value = null
                 stopSelf()
                 return START_NOT_STICKY
@@ -140,57 +140,57 @@ class TelemetryService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
                 )
                 source?.stop()
+                source = null
                 lastError.value = null
                 releaseLocks()
                 acquireLocks()
                 events.value = emptyList()
                 completedLaps.value = 0
                 state.value = TelemetryUiState()
-                if (!::coordinator.isInitialized) {
-                    val driverProfiles = DriverProfileStore(this)
-                    val settings = SettingsStore(this)
-                    coordinator = LapCaptureCoordinator(
-                        sink = LapSaver(
-                            sessionsDir = filesDir,
-                            trackName = TrackCatalog(this)::identify,
-                            trackMatch = TrackCatalog(this)::match,
-                            driverPsnId = { driverProfiles.owner()?.psnId },
-                            carName = CarCatalog(this)::name,
-                            eventTag = { carCode, trackLabel, createdAtMs, lapNumber, tyre ->
-                                EventTagger(this).tag(carCode, trackLabel, createdAtMs, lapNumber, tyre)
-                            },
-                            tyre = { settings.currentTyre },
-                            tcs = { settings.currentTcs },
-                            brakeBalance = { settings.currentBrakeBalance },
-                        ),
-                    )
-                    serviceScope.launch {
-                        coordinator.state.collect {
-                            capture.value = it
-                            if (it is CaptureState.Saved) AutoPublish.lapSaved(this@TelemetryService, it.lapId)
-                            updateNotification(force = true)
-                        }
+                captureJob?.cancel()
+                session?.close()
+                val driverProfiles = DriverProfileStore(this)
+                val settings = SettingsStore(this)
+                val newSession = TelemetrySession(
+                    sink = LapSaver(
+                        sessionsDir = filesDir,
+                        trackName = TrackCatalog(this)::identify,
+                        trackMatch = TrackCatalog(this)::match,
+                        driverPsnId = { driverProfiles.owner()?.psnId },
+                        carName = CarCatalog(this)::name,
+                        eventTag = { carCode, trackLabel, createdAtMs, lapNumber, tyre ->
+                            EventTagger(this).tag(carCode, trackLabel, createdAtMs, lapNumber, tyre)
+                        },
+                        tyre = { settings.currentTyre },
+                        tcs = { settings.currentTcs },
+                        brakeBalance = { settings.currentBrakeBalance },
+                    ),
+                )
+                session = newSession
+                captureJob = serviceScope.launch {
+                    newSession.capture.collect {
+                        capture.value = it
+                        if (it is CaptureState.Saved) AutoPublish.lapSaved(this@TelemetryService, it.lapId)
+                        updateNotification(force = true)
                     }
+                }
+                if (!eventRefreshStarted) {
+                    eventRefreshStarted = true
                     serviceScope.launch { EventRefresh.refresh(this@TelemetryService) }
-                } else {
-                    coordinator.onDisconnect()
                 }
                 val newSource = UdpTelemetrySource(
                     host = host,
-                    decoder = Gt7Decoder(),
-                    lapDetector = lapDetector,
-                    stats = TelemetryStats(),
-                    onSample = { coordinator.onSample(it) },
-                    onLap = {
-                        coordinator.onBoundary(it)
-                        handleLap(it)
-                    },
+                    session = newSession,
+                    onLap = { handleLap(it) },
                     onState = { publishState(it) },
                     onError = { lastError.value = it },
                 )
                 val failure = newSource.start()
                 if (failure != null) {
                     Diagnostics.log("telemetry start failed: $failure")
+                    newSession.close()
+                    session = null
+                    captureJob?.cancel()
                     releaseLocks()
                     running.value = false
                     lastError.value = failure
@@ -216,7 +216,10 @@ class TelemetryService : Service() {
         Diagnostics.log("telemetry service destroyed")
         source?.stop()
         source = null
-        if (::coordinator.isInitialized) coordinator.onDisconnect()
+        session?.onDisconnect()
+        session?.close()
+        session = null
+        captureJob?.cancel()
         serviceScope.cancel()
         capture.value = CaptureState.Idle
         releaseLocks()

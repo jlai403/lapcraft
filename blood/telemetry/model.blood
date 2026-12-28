@@ -1,0 +1,32 @@
+namespace lapcraft.telemetry
+
+@derive(Copy)
+pub struct Sample {
+    pub time_nanos: i64
+    pub speed_mps: f32
+    pub throttle: i32
+    pub brake: i32
+    pub gear: i32
+    pub rpm: f32
+    pub position_x: f32
+    pub position_y: f32
+    pub position_z: f32
+    pub lap_count: i32
+    pub best_lap_time_ms: i32
+    pub last_lap_time_ms: i32
+    pub flags: i32
+    pub car_code: i32
+    pub fuel: f32
+    pub tyre_temp_fl: f32
+    pub tyre_temp_fr: f32
+    pub tyre_temp_rl: f32
+    pub tyre_temp_rr: f32
+    pub packet_id: i32
+    pub steering: Option<f32>
+    pub current_lap_time_ms: i32
+}
+
+pub enum DecodeResult {
+    Success(Sample)
+    Invalid(str)
+}

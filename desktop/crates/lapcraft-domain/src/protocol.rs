@@ -1,5 +1,7 @@
 use crate::model::Sample;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 use crate::packet::PacketAParser;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 use crate::salsa20::apply_xor;
 
 pub const KEY: &[u8; 32] = b"Simulator Interface Packet GT7 v";
@@ -55,6 +57,12 @@ impl Gt7Protocol {
     pub const PORT_SEND: u16 = PORT_SEND;
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub fn decrypt(datagram: &[u8]) -> Option<Vec<u8>> {
+    lapcraft_blood::decrypt(datagram)
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 pub fn decrypt(datagram: &[u8]) -> Option<Vec<u8>> {
     if datagram.len() < 68 {
         return None;
@@ -74,6 +82,7 @@ pub fn decrypt(datagram: &[u8]) -> Option<Vec<u8>> {
         .find_map(|format| decrypt_with(datagram, format.xor()))
 }
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn decrypt_with(datagram: &[u8], xor: u32) -> Option<Vec<u8>> {
     let iv1 = u32::from_le_bytes(datagram[0x40..0x44].try_into().ok()?);
     let iv2 = iv1 ^ xor;
@@ -106,10 +115,20 @@ impl TelemetryDecoder for Gt7Decoder {
         if !PACKET_SIZES.contains(&datagram.len()) {
             return DecodeResult::Invalid(format!("unsupported-size:{}", datagram.len()));
         }
-        let Some(decrypted) = decrypt(datagram) else {
-            return DecodeResult::Invalid("decrypt-or-magic".to_owned());
-        };
-        DecodeResult::Success(PacketAParser::parse(&decrypted, received_at_nanos))
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            match lapcraft_blood::decode(datagram, received_at_nanos) {
+                Ok(sample) => DecodeResult::Success(crate::model::sample_from_out(sample)),
+                Err(reason) => DecodeResult::Invalid(reason),
+            }
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        {
+            let Some(decrypted) = decrypt(datagram) else {
+                return DecodeResult::Invalid("decrypt-or-magic".to_owned());
+            };
+            DecodeResult::Success(PacketAParser::parse(&decrypted, received_at_nanos))
+        }
     }
 }
 
