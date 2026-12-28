@@ -16,7 +16,7 @@ export function softwareApplication(input: { description: string; version: strin
     image: `${SITE}/og.png`,
     screenshot: `${SITE}/media/replay-poster.jpg`,
     url: `${SITE}/`,
-    operatingSystem: 'Android 10 or later',
+    operatingSystem: 'Android 10 or later, macOS 13 or later (Apple Silicon), Linux x86_64',
     applicationCategory: 'UtilitiesApplication',
     softwareVersion: input.version,
     releaseNotes: `${SITE}/releases/`,

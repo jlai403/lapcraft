@@ -13,11 +13,27 @@ test('desktop: no horizontal overflow', async ({ page }) => {
   expect(overflow).toBe(false)
 })
 
-test('mobile: download grid stacks to one column', async ({ page }) => {
+test('mobile: download options stack and fit', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
   await page.locator('#download').scrollIntoViewIfNeeded()
-  const grid = page.locator('.download-grid')
-  const cols = await grid.evaluate((e) => getComputedStyle(e).gridTemplateColumns.split(' ').length)
-  expect(cols).toBe(1)
+  const options = page.locator('.download-option')
+  await expect(options).toHaveCount(3)
+  for (let i = 0; i < await options.count(); i++) {
+    expect(await options.nth(i).evaluate((e) => getComputedStyle(e).flexDirection)).toBe('column')
+  }
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  )
+  expect(overflow).toBe(false)
+})
+
+test('mobile: community and desktop sections fit the phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await page.locator('#community').scrollIntoViewIfNeeded()
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  )
+  expect(overflow).toBe(false)
 })
