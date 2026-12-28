@@ -14,6 +14,7 @@ priv const BAND_Y1: f32 = 0.32
 pub const SLOT_MARGIN: i32 = 3
 pub const ALT_GAP_MS: i32 = 20
 
+@repr(C)
 @derive(Copy)
 pub struct HudBox {
     pub x0: i32
@@ -113,6 +114,12 @@ pub fn prepare_with(gray: [i32], width: i32, height: i32, bounds: HudBox, move s
     let band = build_band(gray, width, height)
     let .Some(band) = band else { return .None }
     prepare_band(band, bounds, .Some(slots))
+}
+
+pub fn prepare_bounds(gray: [i32], width: i32, height: i32, bounds: HudBox) -> Option<Prepared> {
+    let band = build_band(gray, width, height)
+    let .Some(band) = band else { return .None }
+    prepare_band(band, bounds, .None)
 }
 
 priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>) -> Option<Prepared> {

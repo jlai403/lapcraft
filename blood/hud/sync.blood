@@ -1,5 +1,6 @@
 namespace lapcraft.hud
 
+@repr(C)
 @derive(Copy)
 pub struct HudRead {
     pub clip_ms: i64

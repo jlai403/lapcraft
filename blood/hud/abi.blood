@@ -8,6 +8,31 @@ pub struct ReadOut {
     pub margin: f32
 }
 
+@repr(C)
+@derive(Copy)
+pub struct PrepareOut {
+    pub handle: u64
+    pub bounds: HudBox
+}
+
+@repr(C)
+@derive(Copy)
+pub struct HudVoteOut {
+    pub start_ms: i64
+    pub inliers: u64
+    pub total: u64
+    pub rms_ms: f64
+    pub slope: f64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct HudFitOut {
+    pub start_ms: i64
+    pub slope: f64
+    pub rms_residual_ms: f64
+}
+
 priv struct Engine {
     glyphs: Glyphs
 }
@@ -149,4 +174,263 @@ pub fn lc_hud_format_timer(ms: i32, mut out: [u8]) -> i64 {
 @export("lc_hud_version")
 pub fn lc_hud_version() -> u64 {
     version()
+}
+
+@export("lc_hud_glyphs_cell_width")
+pub fn lc_hud_glyphs_cell_width(handle: u64) -> i32 {
+    if handle == 0 { return 0 }
+    match std.hot.try_with_box<Engine, i32>(handle, { e => e.glyphs.cell_width() }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_hud_glyphs_cell_height")
+pub fn lc_hud_glyphs_cell_height(handle: u64) -> i32 {
+    if handle == 0 { return 0 }
+    match std.hot.try_with_box<Engine, i32>(handle, { e => e.glyphs.cell_height() }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_hud_glyphs_class_count")
+pub fn lc_hud_glyphs_class_count(handle: u64) -> u64 {
+    if handle == 0 { return 0 }
+    match std.hot.try_with_box<Engine, u64>(handle, { e => e.glyphs.class_count() }) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+@export("lc_hud_glyphs_index_of")
+pub fn lc_hud_glyphs_index_of(handle: u64, ch: u8) -> i32 {
+    if handle == 0 { return -1 }
+    match std.hot.try_with_box<Engine, i32>(handle, { e =>
+        match e.glyphs.index_lookup(ch) {
+            .Some(v) => v.to_i32(),
+            .None => -1,
+        }
+    }) {
+        .Some(v) => v,
+        .None => -1,
+    }
+}
+
+priv fn store_prepared(move prep: Prepared, mut out: PrepareOut) -> i32 {
+    let bounds = prep.bounds
+    let handle = match std.hot.try_box_new<Prepared>(move prep) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+    if handle == 0 { return 4 }
+    out.handle = handle
+    out.bounds = bounds
+    1
+}
+
+@export("lc_hud_prepare")
+pub fn lc_hud_prepare(gray: [i32], width: i32, height: i32, mut out: PrepareOut) -> i32 {
+    match prepare(gray, width, height) {
+        .Some(prep) => store_prepared(move prep, mut out),
+        .None => 2,
+    }
+}
+
+@export("lc_hud_prepare_bounds")
+pub fn lc_hud_prepare_bounds(gray: [i32], width: i32, height: i32, bounds: HudBox, mut out: PrepareOut) -> i32 {
+    match prepare_bounds(gray, width, height, bounds) {
+        .Some(prep) => store_prepared(move prep, mut out),
+        .None => 2,
+    }
+}
+
+@export("lc_hud_prepare_with")
+pub fn lc_hud_prepare_with(gray: [i32], width: i32, height: i32, bounds: HudBox, slots: [HudBox], mut out: PrepareOut) -> i32 {
+    let vec: Vec<HudBox> = []
+    for slot in slots {
+        vec.push(slot)
+    }
+    match prepare_with(gray, width, height, bounds, move vec) {
+        .Some(prep) => store_prepared(move prep, mut out),
+        .None => 2,
+    }
+}
+
+@export("lc_hud_prepared_free")
+pub fn lc_hud_prepared_free(handle: u64) -> i32 {
+    if handle == 0 { return 1 }
+    if std.hot.try_box_drop<Prepared>(handle) { 1 } else { 2 }
+}
+
+@export("lc_hud_read_prepared")
+pub fn lc_hud_read_prepared(
+    engine: u64,
+    prepared: u64,
+    lap_time_ms: i32,
+    span_ms: i32,
+    clip_ms: i64,
+    start_max_ms: i64,
+    slack_ms: i64,
+    mut out: ReadOut,
+) -> i32 {
+    if engine == 0 || prepared == 0 { return 3 }
+    let result = std.hot.try_with_box<Prepared, Option<ReadOut>>(prepared, { prep =>
+        match std.hot.try_with_box<Engine, Option<ReadOut>>(engine, { e =>
+            match read(prep, e.glyphs, lap_time_ms, span_ms, clip_ms, start_max_ms, slack_ms) {
+                .Some(r) => .Some(ReadOut { timer_ms: r.timer_ms, score: r.score, margin: r.margin }),
+                .None => .None,
+            }
+        }) {
+            .Some(v) => v,
+            .None => .None,
+        }
+    })
+    let .Some(value) = result else { return 3 }
+    match value {
+        .Some(r) => {
+            out.timer_ms = r.timer_ms
+            out.score = r.score
+            out.margin = r.margin
+            1
+        },
+        .None => 2,
+    }
+}
+
+@export("lc_hud_read_near_prepared")
+pub fn lc_hud_read_near_prepared(
+    engine: u64,
+    prepared: u64,
+    center_ms: i32,
+    slack_ms: i32,
+    mut out: ReadOut,
+) -> i32 {
+    if engine == 0 || prepared == 0 { return 3 }
+    let result = std.hot.try_with_box<Prepared, Option<ReadOut>>(prepared, { prep =>
+        match std.hot.try_with_box<Engine, Option<ReadOut>>(engine, { e =>
+            match read_near(prep, e.glyphs, center_ms, slack_ms) {
+                .Some(r) => .Some(ReadOut { timer_ms: r.timer_ms, score: r.score, margin: r.margin }),
+                .None => .None,
+            }
+        }) {
+            .Some(v) => v,
+            .None => .None,
+        }
+    })
+    let .Some(value) = result else { return 3 }
+    match value {
+        .Some(r) => {
+            out.timer_ms = r.timer_ms
+            out.score = r.score
+            out.margin = r.margin
+            1
+        },
+        .None => 2,
+    }
+}
+
+@export("lc_hud_calibrate")
+pub fn lc_hud_calibrate(gray: [i32], width: i32, height: i32, mut out: [HudBox]) -> i32 {
+    if out.len() < 9 { return 3 }
+    match calibrate(gray, width, height) {
+        .Some(cal) => {
+            out[0] = cal.bounds
+            for i in 0..8 {
+                out[i + 1] = cal.slots[i]
+            }
+            1
+        },
+        .None => 2,
+    }
+}
+
+@export("lc_hud_frame_rect")
+pub fn lc_hud_frame_rect(bounds: HudBox, width: i32, height: i32) -> HudBox {
+    frame_rect(bounds, width, height)
+}
+
+@export("lc_hud_gray_rgba")
+pub fn lc_hud_gray_rgba(rgba: [u8], width: i32, height: i32, mut out: [i32]) -> i64 {
+    let gray = gray_from_rgba(rgba, width, height)
+    let n = std.num.min(gray.len(), out.len())
+    for i in 0..n {
+        out[i] = gray[i]
+    }
+    gray.len().to_i64()
+}
+
+@export("lc_hud_implied_start_ms")
+pub fn lc_hud_implied_start_ms(clip_ms: i64, timer_ms: i32, lap_time_ms: i32, span_ms: i32) -> i64 {
+    implied_start_ms(HudRead.new(clip_ms, timer_ms), lap_time_ms, span_ms)
+}
+
+@export("lc_hud_probe_positions")
+pub fn lc_hud_probe_positions(clip_duration_ms: i64, span_ms: i32, count: u64, mut out: [i64]) -> i64 {
+    let positions = probe_positions(clip_duration_ms, span_ms, count)
+    let n = std.num.min(positions.len(), out.len())
+    for i in 0..n {
+        out[i] = positions[i]
+    }
+    positions.len().to_i64()
+}
+
+@export("lc_hud_keyframe_probes")
+pub fn lc_hud_keyframe_probes(
+    positions: [i64],
+    keyframes: [i64],
+    lap_start_ms: i64,
+    lap_end_ms: i64,
+    min_probes: u64,
+    mut out: [i64],
+) -> i64 {
+    let probes = keyframe_probes(positions, keyframes, lap_start_ms, lap_end_ms, min_probes)
+    let n = std.num.min(probes.len(), out.len())
+    for i in 0..n {
+        out[i] = probes[i]
+    }
+    probes.len().to_i64()
+}
+
+@export("lc_hud_fit")
+pub fn lc_hud_fit(reads: [HudRead], lap_time_ms: i32, span_ms: i32, frame_ms: f64, mut out: HudFitOut) -> i32 {
+    match fit(reads, lap_time_ms, span_ms, frame_ms) {
+        .Some(f) => {
+            out.start_ms = f.start_ms
+            out.slope = f.slope
+            out.rms_residual_ms = f.rms_residual_ms
+            1
+        },
+        .None => 2,
+    }
+}
+
+@export("lc_hud_vote")
+pub fn lc_hud_vote(
+    reads: [HudRead],
+    lap_time_ms: i32,
+    span_ms: i32,
+    tolerance_ms: f64,
+    step_ms: f64,
+    start_min_ms: f64,
+    has_start_max: i32,
+    start_max_ms: f64,
+    has_min_margin: i32,
+    min_margin: f32,
+    drop_stalled: i32,
+    mut out: HudVoteOut,
+) -> i32 {
+    let start_max: Option<f64> = if has_start_max != 0 { .Some(start_max_ms) } else { .None }
+    let margin: Option<f32> = if has_min_margin != 0 { .Some(min_margin) } else { .None }
+    match vote(reads, lap_time_ms, span_ms, tolerance_ms, step_ms, start_min_ms, start_max, margin, drop_stalled != 0) {
+        .Some(v) => {
+            out.start_ms = v.start_ms
+            out.inliers = v.inliers
+            out.total = v.total
+            out.rms_ms = v.rms_ms
+            out.slope = v.slope
+            1
+        },
+        .None => 2,
+    }
 }
