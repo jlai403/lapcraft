@@ -1,5 +1,6 @@
 namespace lapcraft.telemetry
 
+@derive(Copy)
 pub struct Sample {
     pub time_nanos: i64
     pub speed_mps: f32

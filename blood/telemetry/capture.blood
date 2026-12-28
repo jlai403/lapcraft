@@ -1,0 +1,132 @@
+namespace lapcraft.telemetry
+
+const MAX_AGE_NANOS: i64 = 15 * 60 * 1_000_000_000
+const KEEP_NANOS: i64 = 3_000_000_000
+const DEFAULT_PRE_ROLL_NANOS: i64 = 2_000_000_000
+
+pub struct SampleBuffer {
+    samples: Vec<Sample>
+}
+
+pub fn SampleBuffer.new() -> SampleBuffer {
+    SampleBuffer { samples: [] }
+}
+
+pub fn SampleBuffer.add(mut b: SampleBuffer, sample: Sample) {
+    b.samples.push(sample)
+    let cutoff = sample.time_nanos - MAX_AGE_NANOS
+    let kept: Vec<Sample> = []
+    for s in b.samples {
+        if s.time_nanos >= cutoff {
+            kept.push(s)
+        }
+    }
+    b.samples = kept
+}
+
+pub fn SampleBuffer.samples_for(b: SampleBuffer, boundary: LapBoundary, pre_roll_nanos: i64) -> Vec<Sample> {
+    let start = boundary.start_nanos - pre_roll_nanos
+    let out: Vec<Sample> = []
+    for s in b.samples {
+        if s.time_nanos >= start && s.time_nanos <= boundary.end_nanos {
+            out.push(s)
+        }
+    }
+    out
+}
+
+pub fn SampleBuffer.covers(b: SampleBuffer, boundary: LapBoundary) -> bool {
+    match b.samples.get_cloned(0) {
+        .Some(first) => first.time_nanos < boundary.start_nanos,
+        .None => false,
+    }
+}
+
+pub fn SampleBuffer.trim_before(mut b: SampleBuffer, nanos: i64) {
+    let kept: Vec<Sample> = []
+    for s in b.samples {
+        if s.time_nanos >= nanos {
+            kept.push(s)
+        }
+    }
+    b.samples = kept
+}
+
+pub fn SampleBuffer.clear(mut b: SampleBuffer) {
+    b.samples.clear()
+}
+
+pub enum CaptureState {
+    Idle
+    Capturing
+    Saved { lap_time_ms: i32 }
+    Rejected { reason: str }
+}
+
+pub enum CaptureDecision {
+    Keep
+    Save { boundary: LapBoundary, samples: Vec<Sample> }
+    Rejected(str)
+}
+
+pub struct CaptureCoordinator {
+    buffer: SampleBuffer
+    expected_start_nanos: Option<i64>
+    state: CaptureState
+}
+
+pub fn CaptureCoordinator.new() -> CaptureCoordinator {
+    CaptureCoordinator { buffer: SampleBuffer.new(), expected_start_nanos: .None, state: .Idle }
+}
+
+pub fn CaptureCoordinator.state(c: CaptureCoordinator) -> CaptureState {
+    match c.state {
+        .Idle => .Idle,
+        .Capturing => .Capturing,
+        .Saved { lap_time_ms } => .Saved { lap_time_ms },
+        .Rejected { reason } => .Rejected { reason: reason.clone() },
+    }
+}
+
+pub fn CaptureCoordinator.request_capture(mut c: CaptureCoordinator, expected_start_nanos: i64) {
+    c.expected_start_nanos = .Some(expected_start_nanos)
+    c.state = .Capturing
+}
+
+pub fn CaptureCoordinator.cancel_capture(mut c: CaptureCoordinator) {
+    c.expected_start_nanos = .None
+    c.state = .Idle
+}
+
+pub fn CaptureCoordinator.on_sample(mut c: CaptureCoordinator, sample: Sample) {
+    c.buffer.add(sample)
+}
+
+pub fn CaptureCoordinator.on_boundary(mut c: CaptureCoordinator, boundary: LapBoundary) -> CaptureDecision {
+    let capturing = match c.state { .Capturing => true, _ => false }
+    if !capturing {
+        c.buffer.trim_before(boundary.end_nanos - KEEP_NANOS)
+        return .Keep
+    }
+    let expected_matches = match c.expected_start_nanos {
+        .Some(expected) => expected == boundary.start_nanos,
+        .None => false,
+    }
+    if !expected_matches || !c.buffer.covers(boundary) {
+        c.expected_start_nanos = .None
+        c.state = .Rejected { reason: "Lap started before the app connected" }
+        c.buffer.trim_before(boundary.end_nanos - KEEP_NANOS)
+        return .Rejected("Lap started before the app connected")
+    }
+    let samples = c.buffer.samples_for(boundary, DEFAULT_PRE_ROLL_NANOS)
+    c.expected_start_nanos = .None
+    c.state = .Saved { lap_time_ms: boundary.lap_time_ms }
+    c.buffer.trim_before(boundary.end_nanos - KEEP_NANOS)
+    .Save { boundary, samples }
+}
+
+pub fn CaptureCoordinator.disconnect(mut c: CaptureCoordinator) {
+    c.expected_start_nanos = .None
+    c.buffer.clear()
+    c.state = .Idle
+}

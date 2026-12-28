@@ -1,0 +1,50 @@
+namespace lapcraft.telemetry
+
+pub struct TelemetryStats {
+    window_nanos: i64
+    packets: Vec<i64>
+    errors: u64
+    accepted: u64
+}
+
+pub fn TelemetryStats.new(window_nanos: i64 = 1_000_000_000) -> TelemetryStats {
+    TelemetryStats { window_nanos, packets: [], errors: 0, accepted: 0 }
+}
+
+fn TelemetryStats.prune(mut s: TelemetryStats, now_nanos: i64) {
+    loop {
+        let first = s.packets.get_cloned(0)
+        match first {
+            .Some(t) => {
+                if now_nanos - t > s.window_nanos {
+                    match s.packets.try_remove(0) {
+                        .Some(_) => {},
+                        .None => break,
+                    }
+                } else {
+                    break
+                }
+            },
+            .None => break,
+        }
+    }
+}
+
+pub fn TelemetryStats.on_packet(mut s: TelemetryStats, now_nanos: i64) {
+    s.accepted += 1
+    s.packets.push(now_nanos)
+    s.prune(now_nanos)
+}
+
+pub fn TelemetryStats.on_decode_error(mut s: TelemetryStats) {
+    s.errors += 1
+}
+
+pub fn TelemetryStats.packets_per_second(mut s: TelemetryStats, now_nanos: i64) -> u64 {
+    s.prune(now_nanos)
+    s.packets.len()
+}
+
+pub fn TelemetryStats.decode_errors(s: TelemetryStats) -> u64 { s.errors }
+
+pub fn TelemetryStats.accepted_packets(s: TelemetryStats) -> u64 { s.accepted }
