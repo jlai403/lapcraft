@@ -11,7 +11,7 @@
       "id": "records/lap-record-v3",
       "area": "records",
       "path": "records/lap-record-v3.json",
-      "sha256": "57bda2279cd29e7bd8da18e7e798fc478f7209a77feda1bde7b66fbd5903768a"
+      "sha256": "76e58265cc4d55ac8fe909904ce762b4ac256ccb3722f6e039e3a84068d90eaf"
     },
     {
       "id": "telemetry/lap-telemetry-v2",

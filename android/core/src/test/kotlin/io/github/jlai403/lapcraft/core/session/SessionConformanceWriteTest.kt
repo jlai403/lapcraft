@@ -123,6 +123,7 @@ class SessionConformanceWriteTest {
             val store = LapStore(root)
             val id = LapId("lap-archive-1")
             val record = LapRecord(
+                schemaVersion = 3,
                 capturedAt = "2026-11-22T10:00:00Z",
                 lapTimeMs = 90_000,
                 trackId = "suzuka",
