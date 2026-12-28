@@ -1,0 +1,7 @@
+Package {
+    name: "lapcraft-hud"
+    caps: []
+    test_caps: [.Fs]
+    ffi: Ffi { symbols: ["lc_hud_new", "lc_hud_abi_version", "lc_hud_free", "lc_hud_read", "lc_hud_read_near", "lc_hud_format_timer", "lc_hud_version"] }
+    deps: [Dep { name: "image", source: .Blood }]
+}

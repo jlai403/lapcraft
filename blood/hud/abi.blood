@@ -1,0 +1,152 @@
+namespace lapcraft.hud
+
+@repr(C)
+@derive(Copy)
+pub struct ReadOut {
+    pub timer_ms: i32
+    pub score: f32
+    pub margin: f32
+}
+
+priv struct Engine {
+    glyphs: Glyphs
+}
+
+priv fn engine_new(atlas: [u8]) -> u64 {
+    try {
+        let glyphs = Glyphs.from_bytes(atlas)?
+        let engine = Engine { glyphs }
+        match std.hot.try_box_new<Engine>(move engine) {
+            .Ok(handle) => handle,
+            .Err(_) => 0,
+        }
+    } catch {
+        BadAtlas {} => 0,
+    }
+}
+
+priv fn engine_read(handle: u64, rgba: [u8], width: i32, height: i32, lap_time_ms: i32, span_ms: i32, clip_ms: i64, start_max_ms: i64, slack_ms: i64) -> Option<ReadOut> {
+    if handle == 0 {
+        return .None
+    }
+    match std.hot.try_with_box<Engine, Option<ReadOut>>(handle, { e =>
+        let gray = gray_from_rgba(rgba, width, height)
+        let prep = prepare(gray, width, height)
+        match prep {
+            .Some(p) => match read(p, e.glyphs, lap_time_ms, span_ms, clip_ms, start_max_ms, slack_ms) {
+                .Some(r) => .Some(ReadOut { timer_ms: r.timer_ms, score: r.score, margin: r.margin }),
+                .None => .None,
+            },
+            .None => .None,
+        }
+    }) {
+        .Some(v) => v,
+        .None => .None,
+    }
+}
+
+priv fn engine_read_near(handle: u64, rgba: [u8], width: i32, height: i32, center_ms: i32, slack_ms: i32) -> Option<ReadOut> {
+    if handle == 0 {
+        return .None
+    }
+    match std.hot.try_with_box<Engine, Option<ReadOut>>(handle, { e =>
+        let gray = gray_from_rgba(rgba, width, height)
+        let prep = prepare(gray, width, height)
+        match prep {
+            .Some(p) => match read_near(p, e.glyphs, center_ms, slack_ms) {
+                .Some(r) => .Some(ReadOut { timer_ms: r.timer_ms, score: r.score, margin: r.margin }),
+                .None => .None,
+            },
+            .None => .None,
+        }
+    }) {
+        .Some(v) => v,
+        .None => .None,
+    }
+}
+
+@export("lc_hud_new")
+pub fn lc_hud_new(atlas: [u8]) -> u64 {
+    engine_new(atlas)
+}
+
+@export("lc_hud_free")
+pub fn lc_hud_free(handle: u64) -> i32 {
+    if handle == 0 {
+        return 1
+    }
+    if std.hot.try_box_drop<Engine>(handle) { 1 } else { 2 }
+}
+
+@export("lc_hud_read")
+pub fn lc_hud_read(
+    handle: u64,
+    rgba: [u8],
+    width: i32,
+    height: i32,
+    lap_time_ms: i32,
+    span_ms: i32,
+    clip_ms: i64,
+    start_max_ms: i64,
+    slack_ms: i64,
+    mut out: ReadOut,
+) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match engine_read(handle, rgba, width, height, lap_time_ms, span_ms, clip_ms, start_max_ms, slack_ms) {
+        .Some(r) => {
+            out.timer_ms = r.timer_ms
+            out.score = r.score
+            out.margin = r.margin
+            1
+        },
+        .None => 2,
+    }
+}
+
+@export("lc_hud_read_near")
+pub fn lc_hud_read_near(
+    handle: u64,
+    rgba: [u8],
+    width: i32,
+    height: i32,
+    center_ms: i32,
+    slack_ms: i32,
+    mut out: ReadOut,
+) -> i32 {
+    if handle == 0 {
+        return 3
+    }
+    match engine_read_near(handle, rgba, width, height, center_ms, slack_ms) {
+        .Some(r) => {
+            out.timer_ms = r.timer_ms
+            out.score = r.score
+            out.margin = r.margin
+            1
+        },
+        .None => 2,
+    }
+}
+
+@export("lc_hud_abi_version")
+pub fn lc_hud_abi_version() -> u64 {
+    1
+}
+
+@export("lc_hud_format_timer")
+pub fn lc_hud_format_timer(ms: i32, mut out: [u8]) -> i64 {
+    let s = format_timer(ms)
+    if s.len() > out.len() {
+        return -1
+    }
+    for i in 0..s.len() {
+        out[i] = s.byte(i)
+    }
+    s.len().to_i64()
+}
+
+@export("lc_hud_version")
+pub fn lc_hud_version() -> u64 {
+    version()
+}

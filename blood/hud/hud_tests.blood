@@ -1,0 +1,5 @@
+namespace lapcraft.hud
+
+test "hud package smoke" {
+    assert version() == 1
+}
