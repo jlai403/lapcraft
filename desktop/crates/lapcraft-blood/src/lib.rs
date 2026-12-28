@@ -1,5 +1,7 @@
 use std::sync::OnceLock;
 
+pub mod hud;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SampleOut {

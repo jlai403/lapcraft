@@ -2,6 +2,37 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
+fn build_staticlib(
+    blood: &PathBuf,
+    blood_root: &PathBuf,
+    package: &str,
+    entry: &str,
+    target: &str,
+    archive: &PathBuf,
+    rt_prefix: &str,
+) {
+    let status = Command::new(blood)
+        .current_dir(blood_root.join(package))
+        .env("BLOOD_TOOLCHAIN_AUTO", "1")
+        .args([
+            "build",
+            entry,
+            "--emit",
+            "staticlib",
+            "--target",
+            target,
+            "--rt-prefix",
+            rt_prefix,
+            "-o",
+        ])
+        .arg(archive)
+        .status()
+        .unwrap_or_else(|error| panic!("could not run Blood at {}: {error}", blood.display()));
+    if !status.success() || !archive.exists() {
+        panic!("blood build failed for lapcraft {package}");
+    }
+}
+
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let blood_root = manifest.join("../../../blood");
@@ -25,30 +56,36 @@ fn main() {
                 PathBuf::from("blood")
             }
         });
-    let archive = out_dir.join("liblapcraft_telemetry.a");
-    let status = Command::new(&blood)
-        .current_dir(blood_root.join("telemetry"))
-        .env("BLOOD_TOOLCHAIN_AUTO", "1")
-        .args([
-            "build",
-            "lapcraft.telemetry.lc_tel_abi_version",
-            "--emit",
-            "staticlib",
-            "--target",
-            target,
-            "-o",
-        ])
-        .arg(&archive)
-        .status()
-        .unwrap_or_else(|error| panic!("could not run Blood at {}: {error}", blood.display()));
-    if !status.success() || !archive.exists() {
-        panic!("blood build failed for lapcraft telemetry");
-    }
+    let telemetry_archive = out_dir.join("liblapcraft_telemetry.a");
+    build_staticlib(
+        &blood,
+        &blood_root,
+        "telemetry",
+        "lapcraft.telemetry.lc_tel_abi_version",
+        target,
+        &telemetry_archive,
+        "lapcraft_telemetry",
+    );
+    let hud_archive = out_dir.join("liblapcraft_hud.a");
+    build_staticlib(
+        &blood,
+        &blood_root,
+        "hud",
+        "lapcraft.hud.lc_hud_abi_version",
+        target,
+        &hud_archive,
+        "lapcraft_hud",
+    );
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=lapcraft_telemetry");
+    println!("cargo:rustc-link-lib=static=lapcraft_hud");
     println!(
         "cargo:rerun-if-changed={}",
         blood_root.join("telemetry").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        blood_root.join("hud").display()
     );
     println!(
         "cargo:rerun-if-changed={}",

@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
@@ -27,19 +26,12 @@ const VERIFY_KEEP_MS: i32 = 10;
 const STILL_WIDTH: u32 = 1280;
 const STILL_HEIGHT: u32 = 720;
 
-static ATLAS: OnceLock<Result<HudGlyphs, String>> = OnceLock::new();
-
-fn glyphs() -> Result<&'static HudGlyphs, String> {
-    ATLAS
-        .get_or_init(|| {
-            let bytes = include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../conformance/hud/atlas-v2.bin"
-            ));
-            HudGlyphs::from_bytes(bytes)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+fn glyphs() -> Result<HudGlyphs, String> {
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../conformance/hud/atlas-v2.bin"
+    ));
+    HudGlyphs::from_bytes(bytes)
 }
 
 #[derive(Clone, Debug)]
@@ -250,7 +242,7 @@ pub fn start_replay_import(data_dir: &Path, lap_id: &str, source: Option<PathBuf
         };
         let result = run_hud_sync(
             &source,
-            glyphs,
+            &glyphs,
             record.lap_time_ms,
             span_ms,
             duration_ms,
