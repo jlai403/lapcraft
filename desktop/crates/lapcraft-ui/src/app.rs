@@ -276,6 +276,50 @@ pub(crate) fn mod_shift_shortcut(key: &str) -> String {
     format!("{}{}{key}", secondary_modifier(), shift_modifier())
 }
 
+const ONBOARDING_CARD_WIDTH: f32 = 412.0;
+const ONBOARDING_CARD_HEIGHT: f32 = 204.0;
+
+#[derive(Clone, Copy, Debug)]
+struct OnboardingRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl OnboardingRect {
+    fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    fn center_x(self) -> f32 {
+        self.x + self.w / 2.0
+    }
+
+    fn center_y(self) -> f32 {
+        self.y + self.h / 2.0
+    }
+
+    fn expand(self, amount: f32) -> Self {
+        Self {
+            x: self.x - amount,
+            y: self.y - amount,
+            w: self.w + amount * 2.0,
+            h: self.h + amount * 2.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnboardingSide {
+    Left,
+    Top,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OnboardingStep {
     Welcome,
@@ -342,7 +386,7 @@ impl OnboardingStep {
     fn body(self) -> &'static str {
         match self {
             Self::Welcome => "Your laps stay local. No account is needed.",
-            Self::OpenLap => "Click a sample lap, press Enter, or use Commands to open it.",
+            Self::OpenLap => "Click a sample lap or press Enter to open it.",
             Self::Player => "Replay, telemetry, charts and track map.",
             Self::ComparePick => "Pick the other sample lap as the reference.",
             Self::Compare => "Both laps share the cursor across charts, map and delta.",
@@ -10692,61 +10736,117 @@ impl AppState {
             .child(self.playback_footer(player, false, cx))
     }
 
-    fn onboarding_hint(&self, step: OnboardingStep) -> String {
+    fn onboarding_hint(&self, step: OnboardingStep) -> (&'static str, Option<String>) {
         match step {
-            OnboardingStep::Welcome => "Two sample Suzuka laps are ready in Library.".to_owned(),
-            OnboardingStep::OpenLap => {
-                format!(
-                    "Or press {} and choose Open selected lap.",
-                    mod_shortcut("K")
-                )
-            }
-            OnboardingStep::Player => "Click Compare with to pick a reference.".to_owned(),
-            OnboardingStep::ComparePick => "Click it or press Enter.".to_owned(),
-            OnboardingStep::Compare => "Primary is cyan. Reference is amber.".to_owned(),
-            OnboardingStep::Record => "Set the PS5 address in Settings first.".to_owned(),
-            OnboardingStep::Community => {
-                "Fetched laps are read-only. Unpublish removes the server copy.".to_owned()
-            }
-            OnboardingStep::Settings => "Analytics stays off until you turn it on.".to_owned(),
-            OnboardingStep::CommandPalette => {
-                format!("Click Commands {} or press it.", mod_shortcut("K"))
-            }
+            OnboardingStep::Welcome => ("Two sample Suzuka laps are ready in Library.", None),
+            OnboardingStep::OpenLap => ("Open selected lap", Some(mod_shortcut("K"))),
+            OnboardingStep::Player => ("Click Compare with to pick a reference.", None),
+            OnboardingStep::ComparePick => ("Click it or press Enter.", None),
+            OnboardingStep::Compare => ("Primary is cyan. Reference is amber.", None),
+            OnboardingStep::Record => ("Set the PS5 address in Settings first.", None),
+            OnboardingStep::Community => ("Unpublish removes the server copy.", None),
+            OnboardingStep::Settings => ("Analytics stays off until you turn it on.", None),
+            OnboardingStep::CommandPalette => ("Open Commands", Some(mod_shortcut("K"))),
         }
     }
 
-    fn onboarding_placement(&self, step: OnboardingStep, height: f32) -> (f32, f32, f32, f32) {
-        let sidebar_right = 220.0f32;
-        let sidebar_tab_center = |section: Section| {
+    fn onboarding_target(&self, step: OnboardingStep, width: f32, height: f32) -> OnboardingRect {
+        let sidebar_tab = |section: Section| {
             let index = Section::ALL
                 .iter()
                 .position(|item| *item == section)
                 .unwrap_or(0);
-            16.0 + index as f32 * 46.0 + 21.0
+            OnboardingRect {
+                x: 16.0,
+                y: 16.0 + index as f32 * 46.0,
+                w: 188.0,
+                h: 42.0,
+            }
         };
-        let tab = |section: Section| {
-            let target_y = sidebar_tab_center(section);
-            let card_top = (target_y - 52.0).clamp(12.0, (height - 170.0).max(12.0));
-            (244.0, card_top, sidebar_right - 18.0, target_y)
-        };
+        let row_width = (width - 268.0).max(220.0);
         match step {
-            OnboardingStep::Welcome => tab(Section::Library),
-            OnboardingStep::OpenLap | OnboardingStep::ComparePick => (244.0, 300.0, 300.0, 200.0),
-            OnboardingStep::Player => (540.0, 110.0, 518.0, 178.0),
-            OnboardingStep::Compare => (420.0, 44.0, 356.0, 82.0),
-            OnboardingStep::Record => tab(Section::Record),
-            OnboardingStep::Community => tab(Section::Community),
-            OnboardingStep::Settings => tab(Section::Settings),
-            OnboardingStep::CommandPalette => {
-                let target_y = height - 84.0;
-                (
-                    244.0,
-                    (target_y - 92.0).clamp(12.0, (height - 170.0).max(12.0)),
-                    220.0,
-                    target_y,
+            OnboardingStep::Welcome => OnboardingRect {
+                x: 244.0,
+                y: 156.0,
+                w: row_width,
+                h: 124.0,
+            },
+            OnboardingStep::OpenLap => OnboardingRect {
+                x: 244.0,
+                y: 156.0,
+                w: row_width,
+                h: 60.0,
+            },
+            OnboardingStep::ComparePick => OnboardingRect {
+                x: 244.0,
+                y: 193.0,
+                w: row_width,
+                h: 60.0,
+            },
+            OnboardingStep::Player => OnboardingRect {
+                x: 366.0,
+                y: 160.0,
+                w: 112.0,
+                h: 36.0,
+            },
+            OnboardingStep::Compare => OnboardingRect {
+                x: 240.0,
+                y: 64.0,
+                w: 122.0,
+                h: 40.0,
+            },
+            OnboardingStep::Record => sidebar_tab(Section::Record),
+            OnboardingStep::Community => sidebar_tab(Section::Community),
+            OnboardingStep::Settings => sidebar_tab(Section::Settings),
+            OnboardingStep::CommandPalette => OnboardingRect {
+                x: 14.0,
+                y: height - 100.0,
+                w: 192.0,
+                h: 38.0,
+            },
+        }
+    }
+
+    fn onboarding_layout(
+        &self,
+        step: OnboardingStep,
+        width: f32,
+        height: f32,
+    ) -> (OnboardingRect, f32, f32, OnboardingSide) {
+        let target = self.onboarding_target(step, width, height);
+        let max_card_x = (width - ONBOARDING_CARD_WIDTH - 12.0).max(12.0);
+        let max_card_y = (height - ONBOARDING_CARD_HEIGHT - 12.0).max(12.0);
+        let right_side = |x: f32, y: f32| {
+            (
+                x.clamp(12.0, max_card_x),
+                y.clamp(12.0, max_card_y),
+                OnboardingSide::Left,
+            )
+        };
+        let below = |x: f32, y: f32| {
+            (
+                x.clamp(12.0, max_card_x),
+                y.clamp(12.0, max_card_y),
+                OnboardingSide::Top,
+            )
+        };
+        let (card_x, card_y, side) = match step {
+            OnboardingStep::Welcome | OnboardingStep::OpenLap | OnboardingStep::ComparePick => {
+                below(
+                    target.center_x() - ONBOARDING_CARD_WIDTH / 2.0,
+                    target.bottom() + 26.0,
                 )
             }
-        }
+            OnboardingStep::Player => below(target.x - 24.0, target.bottom() + 26.0),
+            OnboardingStep::Compare => right_side(target.right() + 18.0, target.center_y() - 40.0),
+            OnboardingStep::Record | OnboardingStep::Community | OnboardingStep::Settings => {
+                right_side(target.right() + 36.0, target.center_y() - 64.0)
+            }
+            OnboardingStep::CommandPalette => {
+                right_side(target.right() + 34.0, target.center_y() - 100.0)
+            }
+        };
+        (target, card_x, card_y, side)
     }
 
     fn render_onboarding(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -10754,53 +10854,122 @@ impl AppState {
             return div();
         };
         let viewport = window.viewport_size();
-        let height = viewport.height.as_f32();
         let width = viewport.width.as_f32();
-        let (card_left, card_top, target_x, target_y) = self.onboarding_placement(step, height);
-        let card_left = card_left.min((width - 432.0).max(12.0));
-        let card_width = 412.0f32;
-        let card_estimate = 164.0f32;
-        let pointer_start = (
-            target_x.clamp(card_left, card_left + card_width),
-            target_y.clamp(card_top, card_top + card_estimate),
-        );
+        let height = viewport.height.as_f32();
+        let (target, card_left, card_top, side) = self.onboarding_layout(step, width, height);
+        let spot = target.expand(4.0);
+        let card_right = card_left + ONBOARDING_CARD_WIDTH;
+        let scrim_color = theme::tint(0x05080a, 0xa6);
+        let scrim = |x: f32, y: f32, w: f32, h: f32| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w.max(0.0)))
+                .h(px(h.max(0.0)))
+                .bg(scrim_color)
+                .occlude()
+        };
+        let scrim_parts = div()
+            .absolute()
+            .inset_0()
+            .child(scrim(0.0, 0.0, width, spot.y))
+            .child(scrim(0.0, spot.bottom(), width, height - spot.bottom()))
+            .child(scrim(0.0, spot.y, spot.x, spot.h))
+            .child(scrim(spot.right(), spot.y, width - spot.right(), spot.h));
+        let ring = div()
+            .absolute()
+            .left(px(spot.x))
+            .top(px(spot.y))
+            .w(px(spot.w))
+            .h(px(spot.h))
+            .rounded_lg()
+            .border_2()
+            .border_color(rgb(theme::MINT))
+            .shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(0.), theme::tint(theme::MINT, 0x66).into())
+                    .blur_radius(px(24.))
+                    .spread_radius(px(1.)),
+            ]);
+        let (tail_anchor, tail_tip, target_point) = match side {
+            OnboardingSide::Left => {
+                let tail_y = target
+                    .center_y()
+                    .clamp(card_top + 32.0, card_top + ONBOARDING_CARD_HEIGHT - 32.0);
+                (
+                    (card_left, tail_y),
+                    (card_left - 10.0, tail_y),
+                    (
+                        spot.right(),
+                        tail_y.clamp(spot.y + 6.0, spot.bottom() - 6.0),
+                    ),
+                )
+            }
+            OnboardingSide::Top => {
+                let tail_x = target.center_x().clamp(card_left + 28.0, card_right - 28.0);
+                (
+                    (tail_x, card_top),
+                    (tail_x, card_top - 10.0),
+                    (
+                        tail_x.clamp(spot.x + 8.0, spot.right() - 8.0),
+                        spot.bottom(),
+                    ),
+                )
+            }
+        };
         let arrow = div().absolute().inset_0().child(
             canvas(
-                move |bounds, _window, _cx| (bounds, pointer_start, (target_x, target_y)),
+                move |bounds, _window, _cx| (bounds, side, tail_anchor, tail_tip, target_point),
                 |_bounds, data, window, _cx| {
-                    let (bounds, start, target) = data;
-                    let start_point =
-                        point(bounds.left() + px(start.0), bounds.top() + px(start.1));
-                    let target_point =
-                        point(bounds.left() + px(target.0), bounds.top() + px(target.1));
+                    let (bounds, side, anchor, tip, target) = data;
+                    let to_point =
+                        |x: f32, y: f32| point(bounds.left() + px(x), bounds.top() + px(y));
+                    let base_a = match side {
+                        OnboardingSide::Left => (anchor.0, anchor.1 - 7.0),
+                        OnboardingSide::Top => (anchor.0 - 7.0, anchor.1),
+                    };
+                    let base_b = match side {
+                        OnboardingSide::Left => (anchor.0, anchor.1 + 7.0),
+                        OnboardingSide::Top => (anchor.0 + 7.0, anchor.1),
+                    };
+                    let mut tail = PathBuilder::fill();
+                    tail.move_to(to_point(base_a.0, base_a.1));
+                    tail.line_to(to_point(tip.0, tip.1));
+                    tail.line_to(to_point(base_b.0, base_b.1));
+                    tail.close();
+                    if let Ok(path) = tail.build() {
+                        window.paint_path(path, rgb(theme::PANEL_RAISED));
+                    }
+                    let mut tail_edge = PathBuilder::stroke(px(1.5));
+                    tail_edge.move_to(to_point(base_a.0, base_a.1));
+                    tail_edge.line_to(to_point(tip.0, tip.1));
+                    tail_edge.line_to(to_point(base_b.0, base_b.1));
+                    if let Ok(path) = tail_edge.build() {
+                        window.paint_path(path, theme::tint(theme::MINT, 0xaa));
+                    }
+                    let dx = target.0 - tip.0;
+                    let dy = target.1 - tip.1;
+                    let length = dx.hypot(dy);
+                    if length < 6.0 {
+                        return;
+                    }
+                    let ux = dx / length;
+                    let uy = dy / length;
+                    let line_start = (tip.0 + ux * 8.0, tip.1 + uy * 8.0);
                     let mut line = PathBuilder::stroke(px(2.));
-                    line.move_to(start_point);
-                    line.line_to(target_point);
+                    line.move_to(to_point(line_start.0, line_start.1));
+                    line.line_to(to_point(target.0, target.1));
                     if let Ok(path) = line.build() {
                         window.paint_path(path, rgb(theme::MINT));
                     }
-                    let dx = target.0 - start.0;
-                    let dy = target.1 - start.1;
-                    let length = dx.hypot(dy).max(1.0);
-                    let ux = dx / length;
-                    let uy = dy / length;
-                    let base_x = target.0 - ux * 12.0;
-                    let base_y = target.1 - uy * 12.0;
-                    let px_offset = -uy * 6.0;
-                    let py_offset = ux * 6.0;
+                    let base_x = target.0 - ux * 11.0;
+                    let base_y = target.1 - uy * 11.0;
+                    let perp_x = -uy * 5.5;
+                    let perp_y = ux * 5.5;
                     let mut head = PathBuilder::fill();
-                    head.move_to(point(
-                        bounds.left() + px(target.0),
-                        bounds.top() + px(target.1),
-                    ));
-                    head.line_to(point(
-                        bounds.left() + px(base_x + px_offset),
-                        bounds.top() + px(base_y + py_offset),
-                    ));
-                    head.line_to(point(
-                        bounds.left() + px(base_x - px_offset),
-                        bounds.top() + px(base_y - py_offset),
-                    ));
+                    head.move_to(to_point(target.0, target.1));
+                    head.line_to(to_point(base_x + perp_x, base_y + perp_y));
+                    head.line_to(to_point(base_x - perp_x, base_y - perp_y));
                     head.close();
                     if let Ok(path) = head.build() {
                         window.paint_path(path, rgb(theme::MINT));
@@ -10809,15 +10978,75 @@ impl AppState {
             )
             .size_full(),
         );
+        let (hint_text, hint_keys) = self.onboarding_hint(step);
+        let progress = div().flex().items_center().gap(px(4.)).children(
+            OnboardingStep::ORDER
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let active = *item == step;
+                    let done = index < step.index();
+                    div().w(px(12.)).h(px(3.)).rounded_full().bg(if active {
+                        rgb(theme::MINT)
+                    } else if done {
+                        theme::tint(theme::MINT, 0x66)
+                    } else {
+                        rgb(theme::HAIRLINE)
+                    })
+                }),
+        );
+        let keycap = hint_keys.map(|keys| {
+            div()
+                .flex()
+                .items_center()
+                .h(px(22.))
+                .px(px(7.))
+                .rounded_md()
+                .border_1()
+                .border_color(theme::tint(theme::MINT, 0x55))
+                .bg(rgb(theme::PANEL))
+                .font_family(theme::MONO)
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::MINT))
+                .child(keys)
+        });
+        let hint = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded_md()
+            .bg(theme::tint(0x34d399, 0x16))
+            .children(keycap)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(rgb(theme::TEXT))
+                    .child(hint_text),
+            );
+        let skip = div()
+            .id("onboarding-skip")
+            .flex()
+            .items_center()
+            .h(px(32.))
+            .px(px(10.))
+            .rounded_md()
+            .cursor_pointer()
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(12.))
+            .text_color(rgb(theme::MUTED_DIM))
+            .hover(|style| style.bg(rgb(theme::PANEL)).text_color(rgb(theme::TEXT)))
+            .on_click(cx.listener(|this, _, window, cx| this.skip_onboarding(window, cx)))
+            .child("Skip tour");
         let controls = div()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(
-                action_button("onboarding-skip", "Skip tour", "", false)
-                    .on_click(cx.listener(|this, _, window, cx| this.skip_onboarding(window, cx))),
-            )
+            .child(skip)
             .child(
                 div()
                     .flex()
@@ -10840,57 +11069,48 @@ impl AppState {
             .absolute()
             .left(px(card_left))
             .top(px(card_top))
-            .w(px(card_width))
+            .w(px(ONBOARDING_CARD_WIDTH))
             .occlude()
-            .p(px(14.))
-            .rounded_lg()
-            .bg(rgb(theme::PANEL))
+            .p(px(18.))
+            .rounded(px(16.))
+            .bg(rgb(theme::PANEL_RAISED))
             .border_1()
             .border_color(theme::tint(theme::MINT, 0x66))
+            .shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(20.), theme::tint(0x000000, 0xb3).into())
+                    .blur_radius(px(48.))
+                    .spread_radius(px(0.)),
+            ])
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
-                            .text_size(px(16.))
+                            .text_size(px(18.))
+                            .line_height(px(22.))
                             .child(step.title()),
                     )
-                    .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .text_size(px(10.))
-                            .text_color(rgb(theme::MUTED_DIM))
-                            .child(format!(
-                                "{} of {}",
-                                step.index() + 1,
-                                OnboardingStep::ORDER.len()
-                            )),
-                    ),
+                    .child(progress),
             )
             .child(
                 div()
                     .text_size(px(13.))
-                    .line_height(px(19.))
+                    .line_height(px(20.))
                     .text_color(rgb(theme::MUTED))
                     .child(step.body()),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(rgb(theme::TEXT))
-                    .child(self.onboarding_hint(step)),
-            )
+            .child(hint)
             .child(controls);
         let blocker =
             (!step.requires_action()).then(|| div().absolute().inset_0().occlude().child(div()));
-        let mut layer = div().absolute().inset_0();
+        let mut layer = div().absolute().inset_0().child(scrim_parts).child(ring);
         if let Some(blocker) = blocker {
             layer = layer.child(blocker);
         }
