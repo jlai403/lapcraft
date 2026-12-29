@@ -215,8 +215,14 @@ jobs:
           security import "$RUNNER_TEMP/lapcraft-certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
           security list-keychains -d user -s "$keychain" login.keychain-db
-          identity=$(security find-identity -p codesigning "$keychain" | sed -n 's/^[[:space:]]*[0-9][0-9]*) \([0-9A-F]*\) ".*"/\1/p' | head -1)
-          test -n "$identity"
+          security find-certificate -a -p "$keychain" > "$RUNNER_TEMP/lapcraft-signing.pem"
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/lapcraft-signing.pem"
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^[[:space:]]*[0-9][0-9]*) \([0-9A-F][0-9A-F]*\).*/\1/p' | head -1)
+          if [ -z "$identity" ]; then
+            security find-identity -p codesigning "$keychain" >&2
+            echo "no trusted code signing identity was imported" >&2
+            exit 1
+          fi
           echo "MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "MACOS_KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
           rm -f "$RUNNER_TEMP/lapcraft-certificate.p12"
@@ -254,7 +260,7 @@ jobs:
           if [ -n "${MACOS_KEYCHAIN_PATH:-}" ]; then
             security delete-keychain "$MACOS_KEYCHAIN_PATH" || true
           fi
-          rm -f "$RUNNER_TEMP/lapcraft-certificate.p12"
+          rm -f "$RUNNER_TEMP/lapcraft-certificate.p12" "$RUNNER_TEMP/lapcraft-signing.pem"
 
       - name: Upload stable DMG
         uses: actions/upload-artifact@v7
