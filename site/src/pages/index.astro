@@ -2,38 +2,70 @@
 import Base from '../layouts/Base.astro'
 import Connector from '../components/Connector.astro'
 import { Image } from 'astro:assets'
-import { latestRelease } from '../lib/releases'
+import { downloadFor } from '../lib/downloads'
 import { softwareApplication, toJsonLd } from '../lib/seo'
 import ScrollVideo from '../islands/ScrollVideo.svelte'
 import capture from '../assets/capture.png'
 import compareVideo from '../assets/compare-video.png'
 import compareTelemetry from '../assets/compare-telemetry.png'
+import desktopLibrary from '../assets/desktop-library.png'
+import desktopCommunity from '../assets/desktop-community.png'
+import desktopRecord from '../assets/desktop-record.png'
+import desktopSettings from '../assets/desktop-settings.png'
 import { speedPath, speedAreaPath } from '../lib/telemetry-art'
 
 const speedLine = speedPath(1120, 180)
 const speedArea = speedAreaPath(1120, 180)
 
 const title = 'LapCraft · GT7 telemetry and replay sync'
-const description = 'LapCraft records Gran Turismo 7 telemetry at 60 Hz, syncs it to your PS5 replay, and keeps the charts on the same frame. Free on Android.'
+const macos = downloadFor('macos')
+const linux = downloadFor('linux')
+const android = downloadFor('android')
+
+const desktopTabs = [
+  {
+    label: 'Library',
+    description: 'Group and filter laps by event, track or car, spot the fastest lap on each track, and open a replay or compare.',
+    image: desktopLibrary,
+    alt: 'LapCraft desktop Library showing two Suzuka laps, with the fastest lap marked and replay badges',
+  },
+  {
+    label: 'Community',
+    description: 'Sign in to browse and search published laps, fetch a lap into your library as a reference, and publish your own laps and replays.',
+    image: desktopCommunity,
+    alt: 'LapCraft desktop Community sign-in screen with an email field and Send code button',
+  },
+  {
+    label: 'Record',
+    description: 'Connect to GT7 on your network and capture the current lap. The PS5 address lives in Settings.',
+    image: desktopRecord,
+    alt: 'LapCraft desktop Record screen with a PS5 address warning, connection stats and recent laps',
+  },
+  {
+    label: 'Settings',
+    description: 'Display, playback, replay defaults, event tags, driver profiles, privacy, updates and data sources.',
+    image: desktopSettings,
+    alt: 'LapCraft desktop Settings screen with account, display and playback, and capture options',
+  },
+]
+
+const description = 'LapCraft records Gran Turismo 7 telemetry at 60 Hz, syncs it to your PS5 replay, and keeps the charts on the same frame. Free and open source on Android, macOS and Linux.'
 ---
 <Base title={title} description={description}>
-  <script is:inline type="application/ld+json" set:html={toJsonLd(softwareApplication({
-    description,
-    version: latestRelease.version,
-  }))} />
+  <script is:inline type="application/ld+json" set:html={toJsonLd(softwareApplication({ description }))} />
 
   <section class="hero">
     <div class="wrap">
       <div class="hero-grid">
         <div>
-          <p class="eyebrow reveal" style="--i:0">GT7 telemetry in your pocket</p>
+          <p class="eyebrow reveal" style="--i:0">GT7 telemetry on Android, macOS and Linux</p>
           <h1 class="display reveal" style="--i:1">Find the <span class="accent">tenth.</span></h1>
-          <p class="lead reveal" style="--i:2">LapCraft records a lap of Gran Turismo 7 telemetry at 60 Hz, syncs it to your PS5 replay, and keeps the charts on the same frame as the video.</p>
+          <p class="lead reveal" style="--i:2">LapCraft records a lap of Gran Turismo 7 telemetry at 60 Hz, syncs it to your PS5 replay, and keeps the charts on the same frame as the video. It runs on your phone or your computer.</p>
           <div class="cta reveal" style="--i:3">
-            <a class="btn primary" href="#download">Download APK</a>
+            <a class="btn primary" href="#download">Download LapCraft</a>
             <a class="btn" href="https://github.com/jlai403/lapcraft">Source on GitHub</a>
           </div>
-          <p class="hint reveal" style="--i:4">Stable release.</p>
+          <p class="hint reveal" style="--i:4">Free and open source. Local-first on every platform.</p>
         </div>
         <div class="stage reveal" style="--i:2">
           <div class="stage-panel p1"><span class="eyebrow">lap time</span><p class="display stage-value-lg">1:36.131</p></div>
@@ -203,45 +235,109 @@ const description = 'LapCraft records Gran Turismo 7 telemetry at 60 Hz, syncs i
     </div>
   </section>
 
+  <Connector color="var(--mint)" />
+
+  <section class="alt" id="community">
+    <div class="wrap">
+      <div class="head reveal">
+        <p class="eyebrow">Community</p>
+        <h2 class="display">Publish a lap. Fetch a reference.</h2>
+        <p>Sign in with an account to publish a lap and its replay, then browse laps other drivers have published. Fetch one into your library and compare it on the same clock.</p>
+        <p>The community is account-gated. Only signed-in accounts can see published laps, and there are no public pages. Local stays the default: nothing leaves your device until you publish, and the library works with no account.</p>
+      </div>
+      <ul class="hosted-list reveal">
+        <li>Publish telemetry and an optional replay to the community</li>
+        <li>Browse and search published laps by track, car or driver</li>
+        <li>Fetch a lap into your library as a read-only reference</li>
+        <li>Unpublish deletes the lap from the server; a local delete leaves it published</li>
+        <li>Auto publish is opt in and applies only to laps you drove</li>
+        <li>Available in Android and desktop</li>
+      </ul>
+    </div>
+  </section>
+
   <Connector color="var(--cyan)" />
+
+  <section id="desktop">
+    <div class="wrap">
+      <div class="head reveal">
+        <p class="eyebrow">Desktop</p>
+        <h2 class="display">The same laps, on your computer.</h2>
+        <p>LapCraft desktop adapts the phone-first review flow to a keyboard-first layout on macOS and Linux. It has the same capture, library, replay sync, playback, compare and community as Android.</p>
+      </div>
+      <div class="desktop-flow">
+        <div class="desktop-steps" role="list">
+          {desktopTabs.map((tab, index) => (
+            <article class="desktop-step" data-desktop-step={index} role="listitem">
+              <h3>{tab.label}</h3>
+              <p>{tab.description}</p>
+              <figure data-desktop-inline hidden>
+                <Image src={tab.image} alt={tab.alt} width={1280} loading="lazy" decoding="async" />
+              </figure>
+            </article>
+          ))}
+        </div>
+        <div class="desktop-stage" data-desktop-stage aria-hidden="true">
+          <div class="desktop-stage-window">
+            <div class="desktop-shots">
+              {desktopTabs.map((tab, index) => (
+                <div class="desktop-shot-slide" data-desktop-shot={index}>
+                  <Image src={tab.image} alt="" width={1280} loading={index === 0 ? 'eager' : 'lazy'} decoding="async" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+      <ul class="hosted-list desktop-facts reveal">
+        <li>macOS 13 or later on Apple Silicon, or Linux x86_64 as an AppImage</li>
+        <li>Keyboard-first with a command palette, native menus and file dialogs</li>
+        <li>Drag a replay onto the window or open it from the file picker</li>
+        <li>Lap folders and library archives are the same formats as Android</li>
+        <li>Checks for a signed update and installs it after you accept</li>
+        <li>Windows has no build yet</li>
+      </ul>
+    </div>
+  </section>
+
+  <Connector color="var(--mint)" />
 
   <section class="alt" id="download">
     <div class="wrap">
       <div class="head reveal">
         <p class="eyebrow">Download</p>
-        <h2 class="display">Your laps stay on your phone.</h2>
+        <h2 class="display">Download LapCraft.</h2>
+        <p>Free and open source. Laps stay on your device, with no account needed to capture, review or compare. An account is only for the community.</p>
       </div>
-      <div class="download-grid">
-        <div class="reveal">
-          <p style="margin:0;color:var(--subtext);max-width:34em">No account required to get started. Anonymous usage is optional and off by default.</p>
-        </div>
-        <div class="window reveal">
-          <div class="window-bar"><span class="dots"><i></i><i></i><i></i></span>stable release · v{latestRelease.version}</div>
-          <div style="padding:24px">
-            <p style="margin:0 0 12px;font-weight:600">LapCraft</p>
-            <p style="margin:0 0 16px;color:var(--subtext);font-size:0.9rem">Android 10 or later. The latest stable build from GitHub.</p>
-            <a class="btn primary" href="https://github.com/jlai403/lapcraft/releases/latest">Download latest stable</a>
-            <a class="btn" href="/releases/" style="margin-top:10px">What changed</a>
+      <div class="download-options reveal">
+        {[macos, linux, android].map((download) => (
+          <div class="download-option" data-download-option data-platform={download.id} data-primary={download.id === 'android' ? '' : undefined}>
+            <div class="download-option-copy">
+              <b class="download-name">{download.platform}</b>
+              <span class="download-requirement">{download.requirement}</span>
+              <span class="download-detail">{download.detail}</span>
+            </div>
+            <a class="download-action" href={download.href}>Download for {download.platform}</a>
           </div>
-        </div>
+        ))}
       </div>
-    </div>
-  </section>
-
-  <Connector color="var(--amber)" />
-
-  <section id="hosted">
-    <div class="wrap">
-      <div class="head reveal">
-        <p class="eyebrow">Coming soon</p>
-        <h2 class="display">Upload a lap. Compare against the field.</h2>
-        <p>A hosted library is next. Upload a lap, pick a reference from another driver on the same track, and compare on the same clock. Local stays the default, and the app keeps working without an account.</p>
-      </div>
-      <ul class="hosted-list reveal">
-        <li>Upload a lap to the shared library</li>
-        <li>Pick a reference from another driver on the same track</li>
-        <li>Compare on the same clock, frame exact</li>
-      </ul>
+      <script is:inline>
+        (() => {
+          const options = document.querySelectorAll('[data-download-option]')
+          if (!options.length) return
+          const ua = navigator.userAgent || ''
+          let platform = 'android'
+          if (/android/i.test(ua)) platform = 'android'
+          else if (/iphone|ipad|ipod/i.test(ua)) platform = 'android'
+          else if (/macintosh|mac os x/i.test(ua)) platform = 'macos'
+          else if (/linux|x11/i.test(ua)) platform = 'linux'
+          options.forEach((option) => {
+            if (option.getAttribute('data-platform') === platform) option.setAttribute('data-primary', '')
+            else option.removeAttribute('data-primary')
+          })
+        })()
+      </script>
+      <p class="download-more reveal"><a href="/releases/">What changed</a></p>
     </div>
   </section>
 
@@ -251,9 +347,9 @@ const description = 'LapCraft records Gran Turismo 7 telemetry at 60 Hz, syncs i
     <div class="wrap">
       <img src="/icon-512.png" width="120" height="120" alt="" loading="lazy" decoding="async" style="margin:0 auto 28px;border-radius:24px;display:block" />
       <h2 class="display reveal">Ready to find the tenth?</h2>
-      <p class="reveal">Download the app, connect to GT7, and capture your next lap.</p>
+      <p class="reveal">Download the app for Android, macOS or Linux, connect to GT7, and capture your next lap.</p>
       <div class="cta reveal">
-        <a class="btn primary" href="#download">Download APK</a>
+        <a class="btn primary" href="#download">Download LapCraft</a>
         <a class="btn" href="https://github.com/jlai403/lapcraft">Source on GitHub</a>
       </div>
     </div>

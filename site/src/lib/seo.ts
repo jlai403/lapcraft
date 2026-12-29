@@ -7,7 +7,7 @@ export function toJsonLd(data: JsonLd): string {
   return JSON.stringify(data).replace(/</g, '\\u003c')
 }
 
-export function softwareApplication(input: { description: string; version: string }): JsonLd {
+export function softwareApplication(input: { description: string; version?: string }): JsonLd {
   return {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
@@ -16,9 +16,9 @@ export function softwareApplication(input: { description: string; version: strin
     image: `${SITE}/og.png`,
     screenshot: `${SITE}/media/replay-poster.jpg`,
     url: `${SITE}/`,
-    operatingSystem: 'Android 10 or later',
+    operatingSystem: 'Android 10 or later, macOS 13 or later (Apple Silicon), Linux x86_64',
     applicationCategory: 'UtilitiesApplication',
-    softwareVersion: input.version,
+    ...(input.version ? { softwareVersion: input.version } : {}),
     releaseNotes: `${SITE}/releases/`,
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     downloadUrl: `${GITHUB}/releases/latest`,

@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 5 ] && [ "$#" -ne 7 ]; then
-  echo "usage: $0 <binary> <version> <build> <output-dir> <icon> [channel] [update-public-key-b64]" >&2
+if [ "$#" -lt 5 ] || [ "$#" -gt 7 ]; then
+  echo "usage: $0 <binary> <version> <build> <output-dir> <icon> [preview|stable] [update-public-key-b64]" >&2
   exit 2
 fi
 
@@ -13,6 +13,7 @@ output_dir=$4
 icon_src=$5
 channel=${6:-${LAPCRAFT_CHANNEL:-preview}}
 public_key=${7:-${LAPCRAFT_UPDATE_PUBLIC_KEY:-}}
+sign_identity=${MACOS_SIGNING_IDENTITY:--}
 
 case "$version" in
   "" | *[!0-9A-Za-z.+_-]*)
@@ -32,7 +33,7 @@ case "$channel" in
   preview)
     app_name="LapCraft Preview"
     app_id="io.github.jlai403.lapcraft.preview"
-    dmg_name="LapCraft-Preview.dmg"
+    dmg_name="LapCraft-Preview-unsigned.dmg"
     feed_url="https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json"
     ;;
   stable)
@@ -259,7 +260,7 @@ if [ -n "${FFMPEG_PREFIX:-}" ]; then
   for dylib in "$frameworks"/*.dylib; do
     [ -e "$dylib" ] || continue
     [ -L "$dylib" ] && continue
-    codesign --force --sign - "$dylib"
+    codesign --force --sign "$sign_identity" "$dylib"
   done
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$macos_dir/lapcraft" 2>/dev/null || true
   otool -L "$macos_dir/lapcraft" | tail -n +2 | awk '{print $1}' | while read -r dep; do
@@ -309,14 +310,28 @@ Update feed: $feed_url
 Update key: $update_state
 EOF
 
-codesign --force --deep --sign - "$app"
+codesign --force --deep --sign "$sign_identity" "$app"
 codesign --verify --deep --strict "$app"
 
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 
-cat > "$stage/FIRST-RUN.txt" <<EOF
+if [ "$channel" = "stable" ]; then
+  cat > "$stage/FIRST-RUN.txt" <<EOF
+LapCraft is not notarized.
+
+1. Open the DMG and drag LapCraft to Applications.
+2. Open LapCraft once. macOS blocks the first launch.
+3. Open System Settings, go to Privacy and Security, and choose Open Anyway for LapCraft.
+4. Open LapCraft again.
+
+LapCraft keeps laps, telemetry and replay clips on this device. No account is required.
+Data folder: ~/Library/Application Support/$app_id
+$update_summary
+EOF
+else
+  cat > "$stage/FIRST-RUN.txt" <<EOF
 $app_name is unsigned and not notarized.
 
 1. Open the DMG and drag $app_name to Applications.
@@ -330,6 +345,7 @@ LapCraft keeps laps, telemetry and replay clips on this device. No account is re
 Data folder: ~/Library/Application Support/$app_id
 $update_summary
 EOF
+fi
 
 dmg="$output_dir/$dmg_name"
 rm -f "$dmg"

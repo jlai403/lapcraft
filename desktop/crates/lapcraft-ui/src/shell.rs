@@ -891,8 +891,11 @@ mod tests {
 
     fn temp_paths(name: &str) -> AppPaths {
         let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let root =
-            std::env::temp_dir().join(format!("lapcraft-shell-{name}-{}-{id}", std::process::id()));
+        let root = if cfg!(unix) {
+            std::path::PathBuf::from("/tmp").join(format!("lc-{}-{id}", std::process::id()))
+        } else {
+            std::env::temp_dir().join(format!("lapcraft-shell-{name}-{}-{id}", std::process::id()))
+        };
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data")).unwrap();
         fs::create_dir_all(root.join("config")).unwrap();

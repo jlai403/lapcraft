@@ -14,9 +14,10 @@ on:
       - 'web/**'
       - '.github/workflows/api.yml'
   workflow_dispatch:
+  workflow_call:
     inputs:
-      sha:
-        description: 'Commit to deploy to production'
+      ref:
+        description: 'Commit or tag to deploy to production'
         required: true
         type: string
 
@@ -33,6 +34,8 @@ jobs:
         working-directory: api
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -65,6 +68,8 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -139,7 +144,7 @@ jobs:
 
   deploy-production:
     name: api-deploy-production
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_call'
     needs: [verify, verify-web]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -165,7 +170,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - uses: oven-sh/setup-bun@v2
         with:

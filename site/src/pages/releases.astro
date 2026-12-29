@@ -1,11 +1,12 @@
 ---
 import Base from '../layouts/Base.astro'
 import Connector from '../components/Connector.astro'
-import { formatDate, latestRelease, releases } from '../lib/releases'
+import { latestRelease, releases } from '../lib/releases'
+import { renderReleaseList } from '../lib/release-markup'
 import { article, breadcrumbs, toJsonLd } from '../lib/seo'
 
 const title = 'Release notes · LapCraft'
-const description = 'What changed in each stable LapCraft build, newest first, with the full feature list at the bottom.'
+const description = 'What changed in each stable LapCraft build for Android and desktop, newest first, with the full Android feature list at the bottom.'
 const published = releases.at(-1)?.date ?? latestRelease.date
 ---
 
@@ -15,9 +16,9 @@ const published = releases.at(-1)?.date ?? latestRelease.date
   path="/releases/"
   type="article"
   rss="/releases.xml"
-  imageAlt="LapCraft release notes. The 0.2.407 build reads the replay lap timer to sync clips."
+  imageAlt="LapCraft release notes for Android and desktop."
 >
-  <script is:inline type="application/ld+json" set:html={toJsonLd(article({
+  <script is:inline id="release-article-jsonld" type="application/ld+json" set:html={toJsonLd(article({
     headline: 'LapCraft release notes',
     description,
     datePublished: published,
@@ -33,36 +34,16 @@ const published = releases.at(-1)?.date ?? latestRelease.date
     <div class="wrap">
       <p class="eyebrow reveal" style="--i:0">Release notes</p>
       <h1 class="display reveal" style="--i:1">Release <span class="accent">notes.</span></h1>
-      <p class="lead reveal" style="--i:2">What changed in each stable build, newest first. The last entry lists everything the app does.</p>
+      <p class="lead reveal" style="--i:2">What changed in each stable build for Android and desktop, newest first. The last entry lists everything the Android app does.</p>
       <div class="cta reveal" style="--i:3">
-        <a class="btn" href="https://github.com/jlai403/lapcraft/releases/latest">Download latest stable</a>
+        <a class="btn" href="/#download">Download LapCraft</a>
       </div>
     </div>
   </section>
 
   <section>
     <div class="wrap">
-      <ol class="notes">
-        {releases.map((release) => (
-          <li class="release" id={`v${release.version.replace(/\./g, '-')}`}>
-            <div class="release-meta">
-              <a class="version" href={`#v${release.version.replace(/\./g, '-')}`}>{release.version}</a>
-              <time datetime={release.date}>{formatDate(release.date)}</time>
-              {release === latestRelease && <span class="latest">Latest</span>}
-            </div>
-            <div class="release-body">
-              <h2 class="release-title">{release.title}</h2>
-              <ul class="release-items">
-                {release.items.map((item) => (
-                  <li>
-                    {item.split('`').map((part, index) => (index % 2 === 1 ? <code>{part}</code> : part))}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </li>
-        ))}
-      </ol>
+      <ol class="notes" id="release-list" set:html={renderReleaseList(releases)}></ol>
       <p class="previews">
         Preview builds land on every merge to main and are not listed here.
         They are on <a href="https://github.com/jlai403/lapcraft/releases">GitHub</a>.
@@ -78,7 +59,7 @@ const published = releases.at(-1)?.date ?? latestRelease.date
       <h2 class="display reveal">Ready for the first lap?</h2>
       <p class="reveal">Install the app, connect to the PS5, and capture one lap.</p>
       <div class="cta reveal">
-        <a class="btn primary" href="https://github.com/jlai403/lapcraft/releases/latest">Download latest stable</a>
+        <a class="btn primary" href="/#download">Download LapCraft</a>
         <a class="btn" href="/">Back to LapCraft</a>
       </div>
     </div>
@@ -99,6 +80,19 @@ const published = releases.at(-1)?.date ?? latestRelease.date
   .release-meta { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
   .version { font: 600 1.05rem var(--mono); color: var(--text); }
   .version:hover { text-decoration: none; color: var(--mint); }
+  .product {
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--surface1);
+    color: var(--subtext);
+    font: 600 0.68rem var(--mono);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .product.desktop {
+    border-color: color-mix(in srgb, var(--cyan) 45%, transparent);
+    color: var(--cyan);
+  }
   .release-meta time { color: var(--muted); font-size: 0.85rem; }
   .latest {
     margin-top: 4px;
@@ -119,7 +113,7 @@ const published = releases.at(-1)?.date ?? latestRelease.date
   .hero .cta .btn { width: auto; }
   @media (max-width: 760px) {
     .release { grid-template-columns: 1fr; gap: 10px; padding: 32px 0; }
-    .release-meta { flex-direction: row; align-items: baseline; gap: 12px; }
+    .release-meta { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 12px; }
     .latest { margin-top: 0; }
   }
 </style>

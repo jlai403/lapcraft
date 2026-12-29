@@ -25,8 +25,9 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
         <p class="eyebrow reveal" style="--i:0">Guide</p>
         <h1 class="display reveal" style="--i:1">How to <span class="accent">capture</span> a lap.</h1>
         <p class="lead reveal" style="--i:2">Connect LapCraft to GT7, save a lap's telemetry, attach the PS5 replay, and sync the first frame. LapCraft records telemetry only; the PS5 records the video.</p>
-        <div class="cta reveal" style="--i:3">
-          <a class="btn" href="https://github.com/jlai403/lapcraft/releases/latest">Download APK</a>
+        <p class="guide-note reveal" style="--i:3">LapCraft is built for reviewing laps on your phone. On desktop, the same flow uses a file picker or drag and drop instead of PS App sharing.</p>
+        <div class="cta reveal" style="--i:4">
+          <a class="btn" href="/#download">Download LapCraft</a>
         </div>
       </div>
     </div>
@@ -41,10 +42,10 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
         <h2 class="display">What you need</h2>
       </div>
       <ul class="hosted-list">
-        <li>A PS5 and an Android phone on the same network</li>
+        <li>A PS5 and an Android phone or a computer on the same network</li>
         <li>Gran Turismo 7 open, with a replay you can play</li>
-        <li>The PlayStation App on the phone, signed in to the same account</li>
-        <li>LapCraft installed on the phone</li>
+        <li>The PlayStation App on an Android phone to send the clip to LapCraft, or a saved clip file on desktop</li>
+        <li>LapCraft installed on the phone or computer</li>
       </ul>
       <p class="guide-note">LapCraft records telemetry only. It does not capture the screen, audio, or the console's video.</p>
     </div>
@@ -68,7 +69,7 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
         <li class="guide-step reveal">
           <div class="guide-copy">
             <h3>Connect to GT7</h3>
-            <p>Open Record and tap Connect. Wait for Streaming, 60.0 packets/s, and a live speed.</p>
+            <p>Open Record and select Connect. Wait for Streaming, 60.0 packets/s, and a live speed.</p>
             <p>If it stays on Waiting for telemetry, check the address and that the console is on the same network.</p>
           </div>
           <figure class="guide-media">
@@ -86,7 +87,7 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
         <li class="guide-step reveal">
           <div class="guide-copy">
             <h3>Capture the lap</h3>
-            <p>Unpause the replay. When the car crosses the line, the lap counter ticks and Capture this lap becomes active. Tap it.</p>
+            <p>Unpause the replay. When the car crosses the line, the lap counter ticks and Capture this lap becomes active. Select it.</p>
             <p>LapCraft captures until the car crosses the line again, then saves the lap. Let the replay run a few seconds past the finish, then stop the recording.</p>
           </div>
           <figure class="guide-media">
@@ -109,8 +110,9 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
           <div class="guide-copy">
             <h3>Share the clip with LapCraft</h3>
             <p>Open the clip, tap Share, and choose LapCraft. LapCraft opens Choose a lap.</p>
+            <p>On desktop, save the clip file and open it in LapCraft or drop it on the window. LapCraft opens Choose a lap.</p>
             <p>Pick the lap from the list. Use Attach if it has no replay, or Replace if it already has one.</p>
-            <p>LapCraft does not upload the clip anywhere. It copies the clip into the app's private storage on your phone.</p>
+            <p>LapCraft does not upload the clip anywhere. It copies the clip into the app's storage on your device.</p>
           </div>
           <figure class="guide-media">
             <Image src={chooseLap} alt="Choose a lap screen listing two Suzuka laps with Attach and Replace actions" width={720} loading="lazy" decoding="async" />
@@ -122,7 +124,7 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
             <h3>Sync the clip</h3>
             <p>Sync clip reads the lap timer off the replay and finds the first frame after the line. It shows that frame, the frame one lap later, and the strip that runs between them.</p>
             <p>Drag the strip or step a frame with -1 and +1 if the start needs a nudge. If the read fails, set the start by hand on the frame where the car crosses; the end stays derived from the lap time.</p>
-            <p>Pick a replay quality, then tap Save clip.</p>
+            <p>Pick a replay quality, then select Save clip.</p>
           </div>
           <figure class="guide-media">
             <img class="sync-live" src="/media/sync.gif" alt="Sync clip reading the lap timer off the replay, filling the probe grid, then landing on the start and end frames" width="540" height="1152" loading="lazy" decoding="async" />
@@ -163,7 +165,7 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
       <div class="grid">
         <div class="card reveal">
           <h3>Record stays on Waiting for telemetry</h3>
-          <p>Check the PS5 address, that the console is on the same network, and that no other app on the phone is using UDP 33740.</p>
+          <p>Check the PS5 address, that the console is on the same network, and that no other app on the device is using UDP 33740.</p>
         </div>
         <div class="card reveal">
           <h3>Capture this lap stays dim</h3>
@@ -189,7 +191,7 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
       <h2 class="display reveal">Ready for the first lap?</h2>
       <p class="reveal">Install the app, connect to the PS5, and capture one lap.</p>
       <div class="cta reveal">
-        <a class="btn primary" href="https://github.com/jlai403/lapcraft/releases/latest">Download latest stable</a>
+        <a class="btn primary" href="/#download">Download LapCraft</a>
         <a class="btn" href="/">Back to LapCraft</a>
       </div>
     </div>
@@ -199,6 +201,7 @@ const description = 'Connect LapCraft to Gran Turismo 7, capture a lap of teleme
 <style>
   .guide-before { padding: 24px; }
   .guide-note { color: var(--subtext); font-size: 0.95rem; max-width: 46em; margin-top: 16px; }
+  .hero .guide-note { margin: -12px 0 24px; }
   .guide-steps { counter-reset: guide-step; list-style: none; padding: 0; margin: 0; display: grid; gap: clamp(32px, 6vw, 64px); }
   .guide-step { counter-increment: guide-step; border-top: 1px solid var(--surface0); padding-top: 28px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 380px); gap: 40px; align-items: start; }
   .guide-copy::before {

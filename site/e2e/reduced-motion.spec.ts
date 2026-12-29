@@ -9,3 +9,9 @@ test('reduced motion shows posters and hides the stage', async ({ page }) => {
   const sticky = await page.locator('.showcase-copy').evaluate((e) => getComputedStyle(e).position)
   expect(sticky).not.toBe('sticky')
 })
+test('reduced motion stacks the desktop screenshots inline', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.locator('[data-desktop-stage]')).toBeHidden()
+  await expect(page.locator('[data-desktop-inline]').first()).toBeVisible()
+  await expect(page.locator('.desktop-step')).toHaveCount(4)
+})

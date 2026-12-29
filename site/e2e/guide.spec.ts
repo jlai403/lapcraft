@@ -43,9 +43,10 @@ test('guide images all have alt text', async ({ page }) => {
   }
 })
 
-test('guide links to the latest stable release', async ({ page }) => {
+test('guide links to the download section', async ({ page }) => {
   await page.goto('/guide')
-  await expect(page.locator('a[href*="releases/latest"]').first()).toBeVisible()
+  await expect(page.locator('a[href="/#download"]').first()).toBeVisible()
+  await expect(page.getByText(/On desktop, save the clip file/i)).toBeVisible()
 })
 
 test('nav links home and guide', async ({ page }) => {

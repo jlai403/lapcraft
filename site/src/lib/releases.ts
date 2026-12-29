@@ -1,89 +1,82 @@
+import releaseData from './releases.json'
+
+export type Product = 'android' | 'desktop'
+
 export interface ReleaseNote {
+  product: Product
   version: string
   date: string
   title: string
   items: string[]
 }
 
-export const releases: ReleaseNote[] = [
-  {
-    version: '0.2.407',
-    date: '2026-12-06',
-    title: 'Clips sync to their laps automatically.',
-    items: [
-      'Sync clip reads the lap timer off the replay and picks the first frame after the line. No more guessing from the clip length.',
-      'Probes fill in as they decode, each with its timer read. `Review frames` shows the crop it used and the start it implies.',
-      'If the read fails, the start stays empty and `Save clip` stays off until you pick a frame.',
-      'The ruler and trim strip still work if you want to set the start by hand.',
-    ],
-  },
-  {
-    version: '0.2.392',
-    date: '2026-11-28',
-    title: 'Edit a lap as soon as it saves.',
-    items: [
-      'The edit sheet opens over Record right after a save, so you can tag the event while it is still fresh.',
-      'The telemetry notification has a `Capture lap` action while you are connected.',
-      'You can group the library by track instead of event.',
-      'The player header shows the track, car and driver.',
-      'Library rows are three lines now, with sticky group headers.',
-    ],
-  },
-  {
-    version: '0.2.368',
-    date: '2026-11-24',
-    title: 'Usage sharing is opt in.',
-    items: ['Anonymous usage sharing sits off until you turn it on.'],
-  },
-  {
-    version: '0.2.362',
-    date: '2026-11-23',
-    title: 'Tyre, TCS and brake balance per lap.',
-    items: [
-      'Every lap can carry a tyre compound, TCS and brake balance. Set them when you record or later in the edit sheet.',
-      'The app ships with two Suzuka laps, so a fresh install has something to open.',
-      'The championship schedule follows your region now.',
-      'Untagged laps no longer show up under Past events.',
-      '`Remove replay` drops the clip and keeps the telemetry.',
-    ],
-  },
-  {
-    version: '0.2.345',
-    date: '2026-11-21',
-    title: 'What the app does.',
-    items: [
-      'It reads GT7 telemetry over your own network at 60 Hz: speed, gear, RPM, throttle, brake and steering angle.',
-      "Import the PS5 replay and LapCraft trims it to the lap's real span, at the quality you choose.",
-      'The library groups laps by event, with tabs, filters and sort. Tags come from GridStats and the championship schedule.',
-      'The player has the HUD, charts, tyre heatmap and track map. Share the video, a screenshot or the CSV.',
-      'Compare two laps on one clock, with a delta aligned by distance.',
-      'Add a GridStats key for DR and SR.',
-      'Export and import the library as a zip.',
-      'Update checks open the release page. Nothing installs itself.',
-    ],
-  },
-]
+function versionParts(version: string): number[] {
+  return version.split('.').map(Number)
+}
 
-export function assertReleases(list: ReleaseNote[] = releases): void {
+function compareVersions(a: string, b: string): number {
+  const left = versionParts(a)
+  const right = versionParts(b)
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+function validateVersion(release: ReleaseNote): string {
+  const where = `release notes: ${release.product} ${release.version || 'an entry without a version'}`
+  if (release.product === 'android' && !/^0\.2\.\d+$/.test(release.version)) {
+    throw new Error(`${where} is not a 0.2.N version`)
+  }
+  if (release.product === 'desktop' && !/^\d+\.\d+\.\d+$/.test(release.version)) {
+    throw new Error(`${where} is not a major.minor.patch version`)
+  }
+  return where
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseRelease(value: unknown, index: number): ReleaseNote {
+  if (!isRecord(value)) throw new Error(`release notes: entry ${index + 1} is not an object`)
+  const { product, version, date, title, items } = value
+  if (product !== 'android' && product !== 'desktop') {
+    throw new Error(`release notes: entry ${index + 1} has an unknown product`)
+  }
+  if (typeof version !== 'string' || typeof date !== 'string' || typeof title !== 'string') {
+    throw new Error(`release notes: entry ${index + 1} needs version, date and title strings`)
+  }
+  if (!Array.isArray(items) || items.some((item) => typeof item !== 'string')) {
+    throw new Error(`release notes: entry ${index + 1} needs an items string array`)
+  }
+  return { product, version, date, title, items }
+}
+
+export function assertReleases(list: ReleaseNote[]): void {
   const seen = new Set<string>()
-  let previous = Number.POSITIVE_INFINITY
+  const previousByProduct = new Map<Product, string>()
+  let previousDate = ''
   for (const release of list) {
-    const where = `release notes: ${release.version || 'an entry without a version'}`
-    if (!/^0\.2\.\d+$/.test(release.version)) {
-      throw new Error(`${where} is not a 0.2.N version`)
-    }
-    if (seen.has(release.version)) {
+    const where = validateVersion(release)
+    const key = `${release.product} ${release.version}`
+    if (seen.has(key)) {
       throw new Error(`${where} appears twice`)
     }
-    seen.add(release.version)
-    const patch = Number(release.version.split('.')[2])
-    if (patch >= previous) {
+    seen.add(key)
+    const previousVersion = previousByProduct.get(release.product)
+    if (previousVersion && compareVersions(release.version, previousVersion) >= 0) {
       throw new Error(`${where} is out of order, newest first`)
     }
-    previous = patch
+    previousByProduct.set(release.product, release.version)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(release.date) || Number.isNaN(Date.parse(release.date))) {
       throw new Error(`${where} has no usable date`)
     }
+    if (previousDate && release.date > previousDate) {
+      throw new Error(`${where} is dated after the entry above it`)
+    }
+    previousDate = release.date
     if (!release.title.trim() || release.items.length === 0) {
       throw new Error(`${where} needs a title and at least one line`)
     }
@@ -95,12 +88,39 @@ export function assertReleases(list: ReleaseNote[] = releases): void {
   }
 }
 
-assertReleases()
+export function parseReleases(value: unknown): ReleaseNote[] {
+  if (!Array.isArray(value)) throw new Error('release notes: expected an array')
+  const list = value.map(parseRelease)
+  assertReleases(list)
+  if (list.length === 0) throw new Error('release notes: at least one entry is required')
+  return list
+}
+
+export const releases: ReleaseNote[] = parseReleases(releaseData)
 
 const [firstRelease] = releases
 if (!firstRelease) throw new Error('release notes: at least one entry is required')
 
 export const latestRelease = firstRelease
+
+export function latestFor(product: Product): ReleaseNote {
+  const match = releases.find((release) => release.product === product)
+  if (!match) throw new Error(`release notes: no ${product} release`)
+  return match
+}
+
+export function isLatestForProduct(release: ReleaseNote, list: ReleaseNote[] = releases): boolean {
+  return list.find((item) => item.product === release.product) === release
+}
+
+export function releaseLabel(release: ReleaseNote): string {
+  return release.product === 'android' ? 'Android' : 'Desktop'
+}
+
+export function releaseAnchor(release: ReleaseNote): string {
+  if (release.product === 'android') return `v${release.version.replace(/\./g, '-')}`
+  return `${release.product}-${release.version.replace(/\./g, '-')}`
+}
 
 export function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString('en-GB', {

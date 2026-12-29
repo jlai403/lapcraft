@@ -81,6 +81,7 @@ import io.github.jlai403.lapcraft.app.publish.PublishRuntime
 import io.github.jlai403.lapcraft.app.publish.PublishStatus
 import io.github.jlai403.lapcraft.app.publish.statusLabel
 import io.github.jlai403.lapcraft.app.settings.SettingsStore
+import io.github.jlai403.lapcraft.community.api.CommunityApi
 import io.github.jlai403.lapcraft.community.api.CommunityOutcome
 import io.github.jlai403.lapcraft.community.api.HttpCommunityApi
 import io.github.jlai403.lapcraft.community.api.displayMessage
@@ -114,6 +115,13 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+private sealed interface ReplayAvailability {
+    data object Checking : ReplayAvailability
+    data object Available : ReplayAvailability
+    data object Missing : ReplayAvailability
+    data class Unavailable(val message: String) : ReplayAvailability
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun LapPlayerScreen(
@@ -121,12 +129,13 @@ fun LapPlayerScreen(
     onBack: () -> Unit,
     onImportSync: (String?) -> Unit,
     onCompare: (LapId, LapId) -> Unit = { _, _ -> },
+    api: CommunityApi? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { lapStore(context) }
     val tokens = remember { AccountTokenStore(context) }
-    val communityApi = remember {
+    val communityApi = api ?: remember {
         HttpCommunityApi(io.github.jlai403.lapcraft.BuildConfig.COMMUNITY_API_URL) { tokens.token() }
     }
     val settings = remember { SettingsStore(context) }
@@ -218,6 +227,36 @@ fun LapPlayerScreen(
     val lapDir = store.lapDir(lapId)
     val videoFile = File(lapDir, "replay.mp4").takeIf { it.isFile }
     val hasClip = videoFile != null
+    val pendingSource = File(lapDir, "source.mp4").isFile
+    val serverLapId = summary?.let { current ->
+        when {
+            current.origin == LapOrigin.Fetched -> lapId.value
+            current.publishedHere -> current.published?.id ?: lapId.value
+            else -> null
+        }
+    }
+    var replayAvailability by remember(lapId) { mutableStateOf<ReplayAvailability?>(null) }
+    var replayCheck by remember(lapId) { mutableIntStateOf(0) }
+    LaunchedEffect(hasClip, serverLapId, replayCheck) {
+        if (hasClip || serverLapId == null) {
+            replayAvailability = null
+            return@LaunchedEffect
+        }
+        replayAvailability = ReplayAvailability.Checking
+        replayAvailability = when (val result = communityApi.publishStatus(serverLapId)) {
+            is CommunityOutcome.Ok ->
+                if (result.value.hasClip) ReplayAvailability.Available else ReplayAvailability.Missing
+            is CommunityOutcome.Refused ->
+                if (result.code == "not_found") {
+                    ReplayAvailability.Missing
+                } else {
+                    ReplayAvailability.Unavailable(result.displayMessage)
+                }
+            is CommunityOutcome.Failed -> ReplayAvailability.Unavailable(result.message)
+        }
+    }
+    val showDownload = !hasClip && !pendingSource && serverLapId != null &&
+        replayAvailability == ReplayAvailability.Available
     val player = remember(lapId) {
         ExoPlayer.Builder(context).build().apply {
             setSeekParameters(SeekParameters.EXACT)
@@ -692,7 +731,7 @@ fun LapPlayerScreen(
                 Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
 
-            if (!hasClip && (summary?.origin == LapOrigin.Fetched || summary?.publishedHere == true)) {
+            if (showDownload) {
                 SectionCard(title = "Replay") {
                     var downloading by remember { mutableStateOf(false) }
                     var downloadMessage by remember { mutableStateOf<String?>(null) }
@@ -730,12 +769,13 @@ fun LapPlayerScreen(
                                         downloadMessage = "Replay downloaded."
                                         contentScroll.animateScrollTo(0)
                                     }
-                                    is CommunityOutcome.Refused ->
-                                        downloadMessage = if (result.code == "not_found") {
-                                            "This lap has no replay on the server."
+                                    is CommunityOutcome.Refused -> {
+                                        if (result.code == "not_found") {
+                                            replayAvailability = ReplayAvailability.Missing
                                         } else {
-                                            result.displayMessage
+                                            downloadMessage = result.displayMessage
                                         }
+                                    }
                                     is CommunityOutcome.Failed -> downloadMessage = result.message
                                 }
                                 downloading = false
@@ -803,9 +843,11 @@ fun LapPlayerScreen(
                 )
             }
 
-            if (!hasClip) {
-                SectionCard(title = "Replay") {
-                    if (File(store.lapDir(lapId), "source.mp4").isFile) {
+            if (!hasClip && !showDownload) {
+                val currentSummary = summary
+                val availability = replayAvailability
+                when {
+                    pendingSource -> SectionCard(title = "Replay") {
                         Text(
                             "Clip imported. Sync not finished.",
                             style = MaterialTheme.typography.titleMedium,
@@ -815,22 +857,54 @@ fun LapPlayerScreen(
                             onClick = { onImportSync(null) },
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    } else {
-                        Text("No replay attached", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "Telemetry plays without one. Record the single-lap replay on the " +
-                                "PS5, upload it to the PS App, then add it here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        ReplaySourcePill(
-                            text = "Add replay",
-                            primary = true,
-                            onFiles = { importLauncher.launch(arrayOf("video/*")) },
-                            onPlayStation = { openPlayStationApp() },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
+                    currentSummary == null -> Unit
+                    currentSummary.origin == LapOrigin.Captured &&
+                        (!currentSummary.publishedHere || availability == ReplayAvailability.Missing) ->
+                        SectionCard(title = "Replay") {
+                            Text("No replay attached", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                "Telemetry plays without one. Record the single-lap replay on the " +
+                                    "PS5, upload it to the PS App, then add it here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            ReplaySourcePill(
+                                text = "Add replay",
+                                primary = true,
+                                onFiles = { importLauncher.launch(arrayOf("video/*")) },
+                                onPlayStation = { openPlayStationApp() },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    availability == null || availability == ReplayAvailability.Checking ->
+                        SectionCard(title = "Replay") {
+                            Text("Checking replay…", style = MaterialTheme.typography.titleLarge)
+                        }
+                    availability is ReplayAvailability.Unavailable ->
+                        SectionCard(title = "Replay") {
+                            Text("Could not check the replay", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                availability.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            PrimaryPill(
+                                text = "Retry",
+                                onClick = { replayCheck++ },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    currentSummary.origin == LapOrigin.Fetched &&
+                        availability == ReplayAvailability.Missing ->
+                        SectionCard(title = "Replay") {
+                            Text("No replay on the server", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                "This lap was published without one.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                 }
             }
 

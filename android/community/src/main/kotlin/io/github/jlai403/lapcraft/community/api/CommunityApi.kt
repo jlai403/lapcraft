@@ -40,6 +40,7 @@ data class RemoteLap(
     val id: String,
     val state: String,
     val publishedAt: String?,
+    val hasClip: Boolean = false,
 )
 
 val RemoteLap.isPublished: Boolean get() = state == "published"
