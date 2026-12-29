@@ -10868,15 +10868,6 @@ impl AppState {
             .child(scrim(0.0, spot.bottom(), width, height - spot.bottom()))
             .child(scrim(0.0, spot.y, spot.x, spot.h))
             .child(scrim(spot.right(), spot.y, width - spot.right(), spot.h));
-        let ring = div()
-            .absolute()
-            .left(px(spot.x))
-            .top(px(spot.y))
-            .w(px(spot.w))
-            .h(px(spot.h))
-            .rounded_lg()
-            .border_2()
-            .border_color(theme::tint(theme::MINT, 0xb8));
         let (arrow_start, target_point) = match side {
             OnboardingSide::Left => {
                 let tail_y = target
@@ -10901,37 +10892,29 @@ impl AppState {
                 )
             }
         };
-        let arrow_seed = step.index() as u32;
+        let arrow_direction = if step.index() % 2 == 0 { 1.0 } else { -1.0 };
         let arrow = div().absolute().inset_0().child(
             canvas(
-                move |bounds, _window, _cx| (bounds, arrow_start, target_point, arrow_seed),
+                move |bounds, _window, _cx| (bounds, arrow_start, target_point, arrow_direction),
                 |_bounds, data, window, _cx| {
-                    let (bounds, start, target, seed) = data;
+                    let (bounds, start, target, direction) = data;
                     let to_point =
                         |x: f32, y: f32| point(bounds.left() + px(x), bounds.top() + px(y));
-                    let jitter = |salt: u32| -> f32 {
-                        let mut value = seed
-                            .wrapping_mul(1_664_525)
-                            .wrapping_add(salt.wrapping_mul(1_013_904_223))
-                            .wrapping_add(0x9e37_79b9);
-                        value ^= value >> 16;
-                        value = value.wrapping_mul(0x7feb_352d);
-                        value ^= value >> 15;
-                        ((value & 0xffff) as f32 / 65_535.0) * 2.0 - 1.0
-                    };
                     let draw_stroke = |window: &mut Window,
-                                       points: &[(f32, f32)],
+                                       build: &dyn Fn(&mut PathBuilder),
                                        width: Pixels,
                                        color: gpui::Rgba| {
-                        let mut path = PathBuilder::stroke(width);
-                        if let Some(first) = points.first() {
-                            path.move_to(to_point(first.0, first.1));
-                            for point in points.iter().skip(1) {
-                                path.line_to(to_point(point.0, point.1));
-                            }
-                            if let Ok(path) = path.build() {
-                                window.paint_path(path, color);
-                            }
+                        let mut path = PathBuilder::stroke(px(0.)).with_style(
+                            gpui::PathStyle::Stroke(gpui::StrokeOptions {
+                                line_width: width.as_f32(),
+                                line_cap: gpui::LineCap::Round,
+                                line_join: gpui::LineJoin::Round,
+                                miter_limit: 4.0,
+                            }),
+                        );
+                        build(&mut path);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color);
                         }
                     };
                     let dx = target.0 - start.0;
@@ -10943,66 +10926,43 @@ impl AppState {
                     let ux = dx / length;
                     let uy = dy / length;
                     let perp = (-uy, ux);
-                    let bow_direction = if seed % 2 == 0 { 1.0 } else { -1.0 };
-                    let bow = (length * 0.045).clamp(2.0, 8.0) * bow_direction;
+                    let bow = (length * 0.035).clamp(1.5, 5.0) * direction;
                     let control = (
                         (start.0 + target.0) / 2.0 + perp.0 * bow,
                         (start.1 + target.1) / 2.0 + perp.1 * bow,
                     );
-                    let shaft = |offset: f32, salt_base: u32| -> Vec<(f32, f32)> {
-                        let samples = 10;
-                        let mut points = Vec::with_capacity(samples + 1);
-                        for index in 0..=samples {
-                            let t = index as f32 / samples as f32;
-                            let mt = 1.0 - t;
-                            let mut x =
-                                mt * mt * start.0 + 2.0 * mt * t * control.0 + t * t * target.0;
-                            let mut y =
-                                mt * mt * start.1 + 2.0 * mt * t * control.1 + t * t * target.1;
-                            if index > 0 && index < samples {
-                                let wobble = jitter(salt_base + index as u32) * 1.4 + offset;
-                                x += perp.0 * wobble;
-                                y += perp.1 * wobble;
-                            }
-                            points.push((x, y));
-                        }
-                        points
-                    };
-                    let ink = theme::tint(0xe8edf2, 0xf2);
-                    draw_stroke(window, &shaft(0.0, 10), px(2.0), ink);
+                    let ink = theme::tint(0xe8edf2, 0xe6);
                     draw_stroke(
                         window,
-                        &shaft(1.4, 50),
-                        px(1.0),
-                        theme::tint(0xe8edf2, 0x66),
+                        &|path| {
+                            path.move_to(to_point(start.0, start.1));
+                            path.curve_to(
+                                to_point(target.0, target.1),
+                                to_point(control.0, control.1),
+                            );
+                        },
+                        px(1.5),
+                        ink,
                     );
-                    let wing = |side: f32, salt: u32| -> Vec<(f32, f32)> {
-                        let wing_length = 12.0 + jitter(salt) * 1.2;
-                        let spread = 5.5 + jitter(salt + 7) * 0.8;
-                        let tip = target;
-                        let end = (
-                            target.0 - ux * wing_length + perp.0 * side * spread,
-                            target.1 - uy * wing_length + perp.1 * side * spread,
-                        );
-                        let mid = (
-                            (tip.0 + end.0) / 2.0 + perp.0 * side * 0.7,
-                            (tip.1 + end.1) / 2.0 + perp.1 * side * 0.7,
-                        );
-                        vec![tip, mid, end]
-                    };
-                    draw_stroke(window, &wing(1.0, 91), px(2.0), ink);
-                    draw_stroke(window, &wing(-1.0, 131), px(2.0), ink);
-                    draw_stroke(
-                        window,
-                        &wing(1.0, 181),
-                        px(1.0),
-                        theme::tint(0xe8edf2, 0x66),
+                    let wing_length = 11.0;
+                    let spread = 4.8;
+                    let left = (
+                        target.0 - ux * wing_length + perp.0 * spread,
+                        target.1 - uy * wing_length + perp.1 * spread,
+                    );
+                    let right = (
+                        target.0 - ux * wing_length - perp.0 * spread,
+                        target.1 - uy * wing_length - perp.1 * spread,
                     );
                     draw_stroke(
                         window,
-                        &wing(-1.0, 221),
-                        px(1.0),
-                        theme::tint(0xe8edf2, 0x66),
+                        &|path| {
+                            path.move_to(to_point(left.0, left.1));
+                            path.line_to(to_point(target.0, target.1));
+                            path.line_to(to_point(right.0, right.1));
+                        },
+                        px(1.5),
+                        ink,
                     );
                 },
             )
@@ -11140,7 +11100,7 @@ impl AppState {
             .child(controls);
         let blocker =
             (!step.requires_action()).then(|| div().absolute().inset_0().occlude().child(div()));
-        let mut layer = div().absolute().inset_0().child(scrim_parts).child(ring);
+        let mut layer = div().absolute().inset_0().child(scrim_parts);
         if let Some(blocker) = blocker {
             layer = layer.child(blocker);
         }
