@@ -44,8 +44,9 @@ adapted to a keyboard-first desktop:
   overrides, HUD auto-sync, manual start selection, review frames, trimming,
   compaction and re-encoding, replacement, removal and recovery.
 - Playback: a primary player with audio, exact frame seeks, speed, loop,
-  brake-point skips, frame steps, a zoomable ruler, charts, track map, HUD
-  overlay, readouts, ghost and a synthetic clock when there is no replay.
+  brake-point skips, frame steps, a zoomable ruler, charts, a driver-perspective
+  track map with Follow on by default, HUD overlay, readouts, ghost and a
+  synthetic clock when there is no replay.
 - Comparison: selection under the track and event scope, place alignment,
   frame-exact reference seeking, shared transport, aligned charts, map dots
   and deltas.

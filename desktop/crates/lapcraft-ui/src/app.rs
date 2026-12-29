@@ -686,6 +686,13 @@ struct GhostLap {
     track: Vec<(f32, f32)>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct MapCursor {
+    point: (f32, f32),
+    heading: f32,
+    speed_mps: f32,
+}
+
 struct LibraryGroup {
     key: String,
     label: String,
@@ -851,7 +858,7 @@ impl PlayerState {
             header_expanded: true,
             show_ghost: true,
             ruler_zoom: 0,
-            map_follow: false,
+            map_follow: true,
         }
     }
 
@@ -996,9 +1003,23 @@ impl PlayerState {
         (self.telemetry_ms() as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
     }
 
-    fn current_track_point(&self) -> Option<(f32, f32)> {
-        let sample = self.current_sample()?;
-        Some(self.track_point_of(&sample))
+    fn map_cursor_at(&self, time_ms: i32) -> Option<MapCursor> {
+        let anchor = self.sample_at(time_ms)?;
+        let ahead = self
+            .sample_at(time_ms.saturating_add(MAP_FOLLOW_AHEAD_MS))
+            .unwrap_or_else(|| anchor.clone());
+        let dx = ahead.position_x - anchor.position_x;
+        let depth = -(ahead.position_z - anchor.position_z);
+        let heading = if dx == 0.0 && depth == 0.0 {
+            0.0
+        } else {
+            depth.atan2(dx)
+        };
+        Some(MapCursor {
+            point: self.track_point_of(&anchor),
+            heading,
+            speed_mps: anchor.speed_mps,
+        })
     }
 
     fn has_steering(&self) -> bool {
@@ -1271,6 +1292,10 @@ struct ProfileFetchOutcome {
 const DEFAULT_PLAYBACK_SPEEDS: [f32; 4] = [0.5, 1.0, 1.5, 2.0];
 const RULER_FRAME_MS: i32 = 33;
 const CHART_WINDOW_OPTIONS: [i32; 4] = [2, 3, 5, 10];
+const MAP_FOLLOW_AHEAD_MS: i32 = 250;
+const MAP_DEPTH_SCALE: f32 = 0.35;
+const MAP_FOLLOW_ANCHOR_Y: f32 = 0.78;
+const MAP_FOLLOW_ZOOM: f32 = 8.0;
 
 #[derive(Clone, Copy)]
 struct RulerDragState {
@@ -9124,9 +9149,13 @@ impl AppState {
                         primary.visuals.track.clone(),
                         primary.visuals.track_pedal.clone(),
                         compare.reference_track.clone(),
-                        primary.current_track_point(),
+                        primary.map_cursor_at(primary_ms),
                         reference_cursor_point,
-                        false,
+                        MapOptions {
+                            follow: true,
+                            centered_follow: true,
+                            track_span: primary.visuals.track_span,
+                        },
                         theme::AMBER,
                     )))
                     .child(
@@ -9478,7 +9507,7 @@ impl AppState {
         let record = &player.record;
         let current = player.current_sample();
         let imperial = self.settings.imperial_units;
-        let track_cursor = player.current_track_point();
+        let track_cursor = player.map_cursor_at(player.telemetry_ms());
         let speed_text = current
             .as_ref()
             .map(|sample| format!("{:.0}", speed_value(sample.speed_mps, imperial)))
@@ -10040,7 +10069,11 @@ impl AppState {
                             ghost_path,
                             track_cursor,
                             None,
-                            player.map_follow,
+                            MapOptions {
+                                follow: player.map_follow,
+                                centered_follow: false,
+                                track_span: player.visuals.track_span,
+                            },
                             theme::MUTED,
                         )))
                         .child(
@@ -12591,13 +12624,123 @@ fn map_anchor(follow: bool, cursor_point: Option<(f32, f32)>) -> (f32, f32) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MapOptions {
+    follow: bool,
+    centered_follow: bool,
+    track_span: f32,
+}
+
+struct MapProjection {
+    follow: bool,
+    anchor: (f32, f32),
+    anchor_px: (f32, f32),
+    scale: f32,
+    cos_r: f32,
+    sin_r: f32,
+    height: f32,
+    pad: f32,
+    draw_width: f32,
+    draw_height: f32,
+}
+
+impl MapProjection {
+    fn new(
+        width: f32,
+        height: f32,
+        pad: f32,
+        series: &[(f32, f32)],
+        cursor: Option<MapCursor>,
+        options: MapOptions,
+    ) -> Self {
+        let draw_width = (width - pad * 2.0).max(1.0);
+        let draw_height = (height - pad * 2.0).max(1.0);
+        let anchor = map_anchor(options.follow, cursor.map(|cursor| cursor.point));
+        if options.follow
+            && let Some(cursor) = cursor
+        {
+            let (min_x, max_x, min_y, max_y) = if series.is_empty() {
+                (0.0, 1.0, 0.0, 1.0)
+            } else {
+                (
+                    series.iter().map(|p| p.0).fold(f32::MAX, f32::min),
+                    series.iter().map(|p| p.0).fold(f32::MIN, f32::max),
+                    series.iter().map(|p| p.1).fold(f32::MAX, f32::min),
+                    series.iter().map(|p| p.1).fold(f32::MIN, f32::max),
+                )
+            };
+            let span_x = (max_x - min_x).max(0.001);
+            let span_y = (max_y - min_y).max(0.001);
+            let fit_scale = (draw_width / span_x).min(draw_height / span_y) * 0.9;
+            let distance = cursor.speed_mps.max(0.0) * 2.0 + 10.0;
+            let follow_scale =
+                (draw_width.min(draw_height) / distance * 0.9) * options.track_span.max(1.0);
+            let scale = follow_scale.clamp(fit_scale * 1.5, fit_scale * 6.0) * MAP_FOLLOW_ZOOM;
+            let rotation = -cursor.heading - std::f32::consts::FRAC_PI_2;
+            let anchor_px = (
+                width * 0.5,
+                height
+                    * if options.centered_follow {
+                        0.5
+                    } else {
+                        MAP_FOLLOW_ANCHOR_Y
+                    },
+            );
+            return Self {
+                follow: true,
+                anchor,
+                anchor_px,
+                scale,
+                cos_r: rotation.cos(),
+                sin_r: rotation.sin(),
+                height,
+                pad,
+                draw_width,
+                draw_height,
+            };
+        }
+        Self {
+            follow: false,
+            anchor,
+            anchor_px: (0.0, 0.0),
+            scale: 1.0,
+            cos_r: 1.0,
+            sin_r: 0.0,
+            height,
+            pad,
+            draw_width,
+            draw_height,
+        }
+    }
+
+    fn point(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.follow {
+            let dx = x - self.anchor.0;
+            let depth = -(y - self.anchor.1);
+            let rotated_x = dx * self.cos_r - depth * self.sin_r;
+            let rotated_y = dx * self.sin_r + depth * self.cos_r;
+            (
+                self.anchor_px.0 + rotated_x * self.scale,
+                self.anchor_px.1 + rotated_y * self.scale * MAP_DEPTH_SCALE,
+            )
+        } else {
+            let tx = 0.5 + (x - self.anchor.0) * self.scale;
+            let ty = 0.5 + (y - self.anchor.1) * self.scale;
+            (
+                self.pad + tx * self.draw_width,
+                self.height - self.pad - ty * self.draw_height,
+            )
+        }
+    }
+}
+
 fn track_map_view(
     series: Vec<(f32, f32)>,
     colors: Vec<u32>,
     ghost: Vec<(f32, f32)>,
-    cursor_point: Option<(f32, f32)>,
+    cursor: Option<MapCursor>,
     second_cursor: Option<(f32, f32)>,
-    follow: bool,
+    options: MapOptions,
     ghost_color: u32,
 ) -> Div {
     div()
@@ -12616,9 +12759,9 @@ fn track_map_view(
                         series,
                         colors,
                         ghost,
-                        cursor_point,
+                        cursor,
                         second_cursor,
-                        follow,
+                        options,
                         ghost_color,
                     )
                 },
@@ -12628,29 +12771,19 @@ fn track_map_view(
                         series,
                         colors,
                         ghost,
-                        cursor_point,
+                        cursor,
                         second_cursor,
-                        follow,
+                        options,
                         ghost_color,
                     ) = data;
                     let width = bounds.size.width.as_f32();
                     let height = bounds.size.height.as_f32();
                     let pad = 14.0f32;
-                    let draw_width = (width - pad * 2.0).max(1.0);
-                    let draw_height = (height - pad * 2.0).max(1.0);
-                    let zoom = if follow && cursor_point.is_some() {
-                        2.0
-                    } else {
-                        1.0
-                    };
-                    let anchor = map_anchor(follow, cursor_point);
+                    let projection =
+                        MapProjection::new(width, height, pad, &series, cursor, options);
                     let map_point = |x: f32, y: f32| {
-                        let tx = 0.5 + (x - anchor.0) * zoom;
-                        let ty = 0.5 + (y - anchor.1) * zoom;
-                        point(
-                            bounds.left() + px(pad + tx * draw_width),
-                            bounds.bottom() - px(pad + ty * draw_height),
-                        )
+                        let (local_x, local_y) = projection.point(x, y);
+                        point(bounds.left() + px(local_x), bounds.top() + px(local_y))
                     };
                     if ghost.len() >= 2 {
                         let mut dashes = PathBuilder::stroke(px(1.5));
@@ -12702,8 +12835,8 @@ fn track_map_view(
                             window.paint_path(path, rgb(theme::RED));
                         }
                     }
-                    if let Some((x, y)) = cursor_point {
-                        let center = map_point(x, y);
+                    if let Some(cursor) = cursor {
+                        let center = map_point(cursor.point.0, cursor.point.1);
                         let cx = center.x;
                         let cy = center.y;
                         let mut dot = PathBuilder::fill();
@@ -14791,6 +14924,83 @@ mod tests {
         assert_eq!(map_anchor(false, Some((0.1, 0.9))), (0.5, 0.5));
         assert_eq!(map_anchor(true, Some((0.1, 0.9))), (0.1, 0.9));
         assert_eq!(map_anchor(true, None), (0.5, 0.5));
+    }
+
+    #[test]
+    fn follow_map_shows_driver_perspective_ahead() {
+        let series = vec![(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)];
+        let cursor = MapCursor {
+            point: (0.5, 0.5),
+            heading: 0.0,
+            speed_mps: 30.0,
+        };
+        let projection = MapProjection::new(
+            320.0,
+            210.0,
+            14.0,
+            &series,
+            Some(cursor),
+            MapOptions {
+                follow: true,
+                centered_follow: false,
+                track_span: 500.0,
+            },
+        );
+        let anchor = projection.point(cursor.point.0, cursor.point.1);
+        assert!((anchor.0 - 160.0).abs() < 0.001);
+        assert!((anchor.1 - 210.0 * MAP_FOLLOW_ANCHOR_Y).abs() < 0.001);
+        let ahead = projection.point(cursor.point.0 + 0.1, cursor.point.1);
+        assert!((ahead.0 - anchor.0).abs() < 0.001);
+        assert!(ahead.1 < anchor.1);
+        let right = projection.point(cursor.point.0, cursor.point.1 - 0.1);
+        assert!(right.0 > anchor.0);
+        assert!((right.1 - anchor.1).abs() < 0.001);
+        let ahead_depth = anchor.1 - ahead.1;
+        let right_width = right.0 - anchor.0;
+        assert!((ahead_depth / right_width - MAP_DEPTH_SCALE).abs() < 0.001);
+    }
+
+    #[test]
+    fn follow_map_centres_in_compare_mode() {
+        let series = vec![(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)];
+        let cursor = MapCursor {
+            point: (0.5, 0.5),
+            heading: 0.0,
+            speed_mps: 30.0,
+        };
+        let projection = MapProjection::new(
+            320.0,
+            210.0,
+            14.0,
+            &series,
+            Some(cursor),
+            MapOptions {
+                follow: true,
+                centered_follow: true,
+                track_span: 500.0,
+            },
+        );
+        let anchor = projection.point(cursor.point.0, cursor.point.1);
+        assert!((anchor.0 - 160.0).abs() < 0.001);
+        assert!((anchor.1 - 105.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn player_map_cursor_uses_travel_heading() {
+        let mut record = LapRecord::new("2026-11-22T10:00:00Z", 1000);
+        record.start_tick_nanos = 0;
+        record.end_tick_nanos = 1_000_000_000;
+        let mut first = sample_at(0, 30.0);
+        first.position_x = 0.0;
+        first.position_z = 0.0;
+        let mut second = sample_at(1000, 30.0);
+        second.position_x = 100.0;
+        second.position_z = -50.0;
+        let player = PlayerState::load("lap-1", record, vec![first, second], false);
+        assert!(player.map_follow);
+        let cursor = player.map_cursor_at(0).unwrap();
+        let expected = 0.5f32.atan2(1.0);
+        assert!((cursor.heading - expected).abs() < 0.001);
     }
 
     #[test]
