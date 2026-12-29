@@ -12583,6 +12583,14 @@ fn map_legend(label: &'static str, color: u32) -> Div {
         )
 }
 
+fn map_anchor(follow: bool, cursor_point: Option<(f32, f32)>) -> (f32, f32) {
+    if follow {
+        cursor_point.unwrap_or((0.5, 0.5))
+    } else {
+        (0.5, 0.5)
+    }
+}
+
 fn track_map_view(
     series: Vec<(f32, f32)>,
     colors: Vec<u32>,
@@ -12596,6 +12604,7 @@ fn track_map_view(
         .w_full()
         .h(px(210.))
         .rounded_md()
+        .overflow_hidden()
         .bg(rgb(theme::BACKGROUND))
         .border_1()
         .border_color(rgb(theme::BORDER_SOFT))
@@ -12634,7 +12643,7 @@ fn track_map_view(
                     } else {
                         1.0
                     };
-                    let anchor = cursor_point.unwrap_or((0.5, 0.5));
+                    let anchor = map_anchor(follow, cursor_point);
                     let map_point = |x: f32, y: f32| {
                         let tx = 0.5 + (x - anchor.0) * zoom;
                         let ty = 0.5 + (y - anchor.1) * zoom;
@@ -14775,6 +14784,27 @@ mod tests {
         assert_eq!(playback_speed_index(1.0), 1);
         assert_eq!(playback_speed_index(1.5), 2);
         assert_eq!(playback_speed_index(2.0), 3);
+    }
+
+    #[test]
+    fn map_stays_centered_without_follow() {
+        assert_eq!(map_anchor(false, Some((0.1, 0.9))), (0.5, 0.5));
+        assert_eq!(map_anchor(true, Some((0.1, 0.9))), (0.1, 0.9));
+        assert_eq!(map_anchor(true, None), (0.5, 0.5));
+    }
+
+    #[test]
+    fn track_points_clamp_outside_the_map_bounds() {
+        let mut record = LapRecord::new("2026-11-22T10:00:00Z", 1000);
+        record.start_tick_nanos = 0;
+        record.end_tick_nanos = 1_000_000_000;
+        let mut sample = sample_at(0, 10.0);
+        sample.position_x = 100.0;
+        sample.position_z = -100.0;
+        let player = PlayerState::load("lap-1", record, vec![sample.clone()], false);
+        let (x, y) = player.track_point_of(&sample);
+        assert!((0.0..=1.0).contains(&x));
+        assert!((0.0..=1.0).contains(&y));
     }
 
     #[test]
