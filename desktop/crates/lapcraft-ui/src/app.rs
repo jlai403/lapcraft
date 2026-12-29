@@ -10892,31 +10892,13 @@ impl AppState {
                 )
             }
         };
-        let arrow_direction = if step.index() % 2 == 0 { 1.0 } else { -1.0 };
         let arrow = div().absolute().inset_0().child(
             canvas(
-                move |bounds, _window, _cx| (bounds, arrow_start, target_point, arrow_direction),
+                move |bounds, _window, _cx| (bounds, arrow_start, target_point),
                 |_bounds, data, window, _cx| {
-                    let (bounds, start, target, direction) = data;
+                    let (bounds, start, target) = data;
                     let to_point =
                         |x: f32, y: f32| point(bounds.left() + px(x), bounds.top() + px(y));
-                    let draw_stroke = |window: &mut Window,
-                                       build: &dyn Fn(&mut PathBuilder),
-                                       width: Pixels,
-                                       color: gpui::Rgba| {
-                        let mut path = PathBuilder::stroke(px(0.)).with_style(
-                            gpui::PathStyle::Stroke(gpui::StrokeOptions {
-                                line_width: width.as_f32(),
-                                line_cap: gpui::LineCap::Round,
-                                line_join: gpui::LineJoin::Round,
-                                miter_limit: 4.0,
-                            }),
-                        );
-                        build(&mut path);
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
-                        }
-                    };
                     let dx = target.0 - start.0;
                     let dy = target.1 - start.1;
                     let length = dx.hypot(dy);
@@ -10926,44 +10908,41 @@ impl AppState {
                     let ux = dx / length;
                     let uy = dy / length;
                     let perp = (-uy, ux);
-                    let bow = (length * 0.035).clamp(1.5, 5.0) * direction;
-                    let control = (
-                        (start.0 + target.0) / 2.0 + perp.0 * bow,
-                        (start.1 + target.1) / 2.0 + perp.1 * bow,
+                    let head_length = 12.0;
+                    let head_half_width = 6.0;
+                    let shaft_end = (
+                        target.0 - ux * (head_length * 0.65),
+                        target.1 - uy * (head_length * 0.65),
                     );
-                    let ink = theme::tint(0xe8edf2, 0xe6);
-                    draw_stroke(
-                        window,
-                        &|path| {
-                            path.move_to(to_point(start.0, start.1));
-                            path.curve_to(
-                                to_point(target.0, target.1),
-                                to_point(control.0, control.1),
-                            );
-                        },
-                        px(1.5),
-                        ink,
+                    let ink = theme::tint(0xe8edf2, 0xf2);
+                    let mut shaft = PathBuilder::stroke(px(0.)).with_style(
+                        gpui::PathStyle::Stroke(gpui::StrokeOptions {
+                            line_width: 2.5,
+                            line_cap: gpui::LineCap::Round,
+                            line_join: gpui::LineJoin::Round,
+                            miter_limit: 4.0,
+                        }),
                     );
-                    let wing_length = 11.0;
-                    let spread = 4.8;
-                    let left = (
-                        target.0 - ux * wing_length + perp.0 * spread,
-                        target.1 - uy * wing_length + perp.1 * spread,
-                    );
-                    let right = (
-                        target.0 - ux * wing_length - perp.0 * spread,
-                        target.1 - uy * wing_length - perp.1 * spread,
-                    );
-                    draw_stroke(
-                        window,
-                        &|path| {
-                            path.move_to(to_point(left.0, left.1));
-                            path.line_to(to_point(target.0, target.1));
-                            path.line_to(to_point(right.0, right.1));
-                        },
-                        px(1.5),
-                        ink,
-                    );
+                    shaft.move_to(to_point(start.0, start.1));
+                    shaft.line_to(to_point(shaft_end.0, shaft_end.1));
+                    if let Ok(path) = shaft.build() {
+                        window.paint_path(path, ink);
+                    }
+                    let base = (target.0 - ux * head_length, target.1 - uy * head_length);
+                    let mut head = PathBuilder::fill();
+                    head.move_to(to_point(target.0, target.1));
+                    head.line_to(to_point(
+                        base.0 + perp.0 * head_half_width,
+                        base.1 + perp.1 * head_half_width,
+                    ));
+                    head.line_to(to_point(
+                        base.0 - perp.0 * head_half_width,
+                        base.1 - perp.1 * head_half_width,
+                    ));
+                    head.close();
+                    if let Ok(path) = head.build() {
+                        window.paint_path(path, ink);
+                    }
                 },
             )
             .size_full(),
