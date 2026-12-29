@@ -1167,11 +1167,14 @@ impl AppState {
                 })
                 .unwrap_or(0);
             if compare_candidates > 0 {
-                row = row.child(
-                    action_button("compare-player", "Compare with", "", false).on_click(
-                        cx.listener(|this, _, _window, cx| this.start_compare_from_player(cx)),
-                    ),
+                let button = action_button("compare-player", "Compare with", "", false).on_click(
+                    cx.listener(|this, _, _window, cx| this.start_compare_from_player(cx)),
                 );
+                row = row.child(if self.onboarding_step == Some(OnboardingStep::Player) {
+                    button.border_color(rgb(theme::MINT))
+                } else {
+                    button
+                });
             }
             let _ = window;
             return row;
@@ -1292,11 +1295,13 @@ impl AppState {
             })
             .unwrap_or(0);
         if compare_candidates > 0 {
-            row = row.child(
-                action_button("compare-player", "Compare with", "", false).on_click(
-                    cx.listener(|this, _, _window, cx| this.start_compare_from_player(cx)),
-                ),
-            );
+            let button = action_button("compare-player", "Compare with", "", false)
+                .on_click(cx.listener(|this, _, _window, cx| this.start_compare_from_player(cx)));
+            row = row.child(if self.onboarding_step == Some(OnboardingStep::Player) {
+                button.border_color(rgb(theme::MINT))
+            } else {
+                button
+            });
         }
         if player.has_replay {
             let remove_id = lap_id.clone();
@@ -1361,15 +1366,7 @@ impl AppState {
                             .text_color(rgb(theme::MUTED))
                             .text_size(px(12.))
                             .on_click(cx.listener(|this, _, _window, cx| this.close_replay_top(cx)))
-                            .child("← Back")
-                            .child(
-                                div()
-                                    .ml_auto()
-                                    .text_size(px(11.))
-                                    .font_family(theme::MONO)
-                                    .text_color(rgb(theme::MUTED_DIM))
-                                    .child("Esc"),
-                            ),
+                            .child("← Back"),
                     )
                     .child(
                         div()
@@ -1748,16 +1745,6 @@ impl AppState {
             .gap(px(14.))
             .child(header)
             .child(body)
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(theme::MUTED_DIM))
-                    .child(format!(
-                        "←→ frame step · {shift}←→ 1 s · T retry · M manual · F review frames · A quality · P preset · {save} save · Esc back",
-                        shift = shift_modifier(),
-                        save = mod_shortcut("S")
-                    )),
-            )
     }
 
     fn render_probe_grid(&self, cx: &mut Context<Self>) -> Div {

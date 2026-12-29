@@ -125,7 +125,7 @@ exposed there. Admin tools are web-only.
 
 | ID | Requirement | Proof |
 | --- | --- | --- |
-| DESK-1 | First run explains local-first use, asks for the PS5 address only when needed, and never enables analytics or signs in on its own. | UI, Domain |
+| DESK-1 | First run imports two sample laps, explains local-first use with an annotation tour through Library, a lap, Compare, Record, Community, Settings and the command palette, asks for the PS5 address only when needed, and never enables analytics or signs in on its own. | UI, Domain |
 | DESK-2 | Keyboard-only operation from first run through every matrix row, including native dialogs, sheets, frame ruler, trim strip and community flows. | UI, Keyboard pass |
 | DESK-3 | Command palette and shortcut help cover every command with a visible path, and shortcuts do not fire while typing. | Domain, UI |
 | DESK-4 | Preview and stable install and update side by side without sharing app data, accounts, feed or library. | OS, Domain |
@@ -143,7 +143,6 @@ exposed there. Admin tools are web-only.
 | Touch swipe gestures | Not applicable. The same actions are visible, keyboard-accessible controls; the frame ruler also emits a macOS trackpad haptic per frame step. |
 | Android APK update manager and browser release page | Replaced by desktop self-update channels. |
 | Android package signing, installer, Play Protect and store metadata | Not applicable to desktop packages. |
-| Android preview seed-lap auto-import | Desktop starts empty and can import the sample archive explicitly. |
 | Android share targets, `FileProvider` roots and scoped-storage plumbing | Replaced by desktop files, dialogs and portals. |
 | Old Android `sessions/` layout migration | Not applicable to a new desktop install. Current archives and lap records are imported. |
 

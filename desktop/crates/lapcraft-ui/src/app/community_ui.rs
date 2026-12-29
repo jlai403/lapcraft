@@ -23,8 +23,8 @@ use lapcraft_storage::{LapStore, LapSummary, LibraryGrouping, PublishedAction, P
 
 use super::{
     AppState, NoticeKind, Overlay, PaletteCommand, Section, action_button, format_bytes,
-    format_date, format_lap_time, mod_shortcut, overlay_shell, panel, pill, segment_button,
-    settings_panel, settings_row,
+    format_date, format_lap_time, overlay_shell, panel, pill, segment_button, settings_panel,
+    settings_row,
 };
 use crate::theme;
 
@@ -2773,13 +2773,6 @@ impl AppState {
             );
             header = header.child(account_header);
         }
-        let header = header.child(
-            div()
-                .text_size(px(11.))
-                .font_family(theme::MONO)
-                .text_color(rgb(theme::MUTED_DIM))
-                .child(mod_shortcut("2")),
-        );
         let status_view = div()
             .flex()
             .flex_col()
@@ -2953,15 +2946,6 @@ impl AppState {
             .child(status_view)
             .children(publish_strip)
             .child(body)
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(theme::tint(theme::MUTED_DIM, 0x99))
-                    .child(format!(
-                        "↑↓ select · Enter open or fetch · Enter in search to search · / search · Y browse or Yours · {} commands",
-                        mod_shortcut("K")
-                    )),
-            )
     }
 
     fn render_community_browse(
@@ -3016,12 +3000,6 @@ impl AppState {
                             .child("/"),
                     )
                     .child(div().flex_1().child(self.community_search_field.clone())),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(theme::MUTED_DIM))
-                    .child("Press Enter to search"),
             )
             .child(
                 div()

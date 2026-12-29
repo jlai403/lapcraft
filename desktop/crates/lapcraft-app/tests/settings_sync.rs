@@ -242,6 +242,8 @@ fn allowlist_matches_android_exact_keys_and_defaults() {
     let excluded = sync_excluded_keys();
     assert!(excluded.contains("ps5_ip"));
     assert!(excluded.contains("first_run_complete"));
+    assert!(excluded.contains("onboarding_complete"));
+    assert!(excluded.contains("seed_version"));
     assert!(excluded.contains("analytics_enabled"));
     assert!(excluded.contains("analytics_prompt_shown"));
     assert!(excluded.contains("analytics_internal"));

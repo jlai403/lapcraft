@@ -22,6 +22,10 @@ use super::*;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
+fn simulate_keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(&platform_keystroke(keys));
+}
+
 fn temp_paths(name: &str) -> AppPaths {
     let id = COUNTER.fetch_add(1, Ordering::SeqCst);
     let root = std::env::temp_dir().join(format!("lapcraft-ui-{name}-{}-{id}", std::process::id()));
@@ -29,11 +33,19 @@ fn temp_paths(name: &str) -> AppPaths {
     fs::create_dir_all(root.join("data")).unwrap();
     fs::create_dir_all(root.join("config")).unwrap();
     fs::create_dir_all(root.join("cache")).unwrap();
-    AppPaths {
+    let paths = AppPaths {
         data_dir: root.join("data"),
         config_dir: root.join("config"),
         cache_dir: root.join("cache"),
+    };
+    Settings {
+        onboarding_complete: true,
+        seed_version: super::SEED_LAPS_VERSION,
+        ..Settings::default()
     }
+    .save(&paths.config_dir.join("settings.json"))
+    .unwrap();
+    paths
 }
 
 fn sample_at(ms: i64, speed: f32) -> Sample {
@@ -884,7 +896,7 @@ fn first_run_community_sign_in_routes_complete_intro_without_requests() {
         api.clone(),
         analytics.clone(),
         |entity, cx| {
-            cx.simulate_keystrokes("secondary-shift-i");
+            simulate_keys(cx, "secondary-shift-i");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Community);
                 assert!(app.settings.first_run_complete);
@@ -917,7 +929,7 @@ fn first_run_community_sign_in_routes_complete_intro_without_requests() {
         api.clone(),
         analytics.clone(),
         |entity, cx| {
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field.update(cx, |field, cx| {
@@ -925,7 +937,7 @@ fn first_run_community_sign_in_routes_complete_intro_without_requests() {
                     });
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Community);
                 assert!(app.settings.first_run_complete);
@@ -961,7 +973,7 @@ fn signed_out_community_makes_no_requests_until_sign_in() {
         api.clone(),
         analytics.clone(),
         |entity, cx| {
-            cx.simulate_keystrokes("secondary-2");
+            simulate_keys(cx, "secondary-2");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Community);
                 assert!(!app.community_signed_in());
@@ -1052,7 +1064,7 @@ fn secure_storage_failure_keeps_session_in_memory_with_notice() {
     let secrets = Arc::new(MemorySecretStore::failing());
     let config_path = paths.config_dir.join("settings.json");
     with_community_app(paths, secrets, api, analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         sign_in_via_code(&entity, cx, "driver@example.com", "123456");
         entity.read_with(cx, |app, _| {
             assert!(app.community_signed_in());
@@ -1105,7 +1117,7 @@ fn browse_searches_filters_sorts_paginates_and_retries() {
     ]);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.community.browse_laps.len(), 2);
@@ -1116,7 +1128,7 @@ fn browse_searches_filters_sorts_paginates_and_retries() {
         assert_eq!(first.kind, None);
         assert_eq!(first.sort, BoardSort::Fastest);
 
-        cx.simulate_keystrokes("down");
+        simulate_keys(cx, "down");
         entity.read_with(cx, |app, _| assert_eq!(app.community.browse_selected, 1));
 
         entity.update(cx, |app, cx| app.load_more_community(cx));
@@ -1128,7 +1140,7 @@ fn browse_searches_filters_sorts_paginates_and_retries() {
         let more = api.browse_queries().last().cloned().unwrap();
         assert_eq!(more.cursor.as_deref(), Some("cursor-2"));
 
-        cx.simulate_keystrokes("secondary-shift-k");
+        simulate_keys(cx, "secondary-shift-k");
         drive(&entity, cx);
         assert_eq!(api.browse_queries().last().unwrap().sort, BoardSort::Newest);
         entity.read_with(cx, |app, _| {
@@ -1147,13 +1159,13 @@ fn browse_searches_filters_sorts_paginates_and_retries() {
             assert_eq!(app.community.browse_laps.len(), 1);
         });
 
-        cx.simulate_keystrokes("secondary-shift-r");
+        simulate_keys(cx, "secondary-shift-r");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.community.browse_error, None);
             assert_eq!(app.community.browse_laps.len(), 1);
         });
-        cx.simulate_keystrokes("secondary-shift-f");
+        simulate_keys(cx, "secondary-shift-f");
         drive(&entity, cx);
         assert_eq!(
             api.browse_queries().last().unwrap().kind,
@@ -1179,7 +1191,7 @@ fn fetch_adds_read_only_lap_with_locked_replay_and_local_remove_keeps_server() {
     api.set_download_bytes(fixture_clip());
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| {
@@ -1193,7 +1205,7 @@ fn fetch_adds_read_only_lap_with_locked_replay_and_local_remove_keeps_server() {
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::FetchLap));
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
@@ -1214,12 +1226,12 @@ fn fetch_adds_read_only_lap_with_locked_replay_and_local_remove_keeps_server() {
                         && summary.origin == LapOrigin::Fetched)
             );
         });
-        cx.simulate_keystrokes("e");
+        simulate_keys(cx, "e");
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
             assert!(app.notice_text().unwrap_or_default().contains("read-only"));
         });
-        cx.simulate_keystrokes("escape");
+        simulate_keys(cx, "escape");
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| {
                 app.request_remove_fetched_lap("lap-fetched-1", window, cx);
@@ -1228,7 +1240,7 @@ fn fetch_adds_read_only_lap_with_locked_replay_and_local_remove_keeps_server() {
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::ConfirmRemoveFetched));
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         entity.read_with(cx, |app, _| {
             assert!(!app.store.has_lap("lap-fetched-1"));
         });
@@ -1362,7 +1374,7 @@ fn publish_two_step_retries_resumes_upload_and_handles_published_without_clip() 
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.request_publish_lap("lap-1", window, cx));
@@ -1374,14 +1386,14 @@ fn publish_two_step_retries_resumes_upload_and_handles_published_without_clip() 
                 community_ui::PublishStep::Metadata
             );
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         entity.read_with(cx, |app, _| {
             assert_eq!(
                 app.community.publish.as_ref().unwrap().step,
                 community_ui::PublishStep::Telemetry
             );
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::AutoPublishPrompt));
@@ -1439,8 +1451,8 @@ fn publish_two_step_retries_resumes_upload_and_handles_published_without_clip() 
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.request_publish_lap("lap-2", window, cx));
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert!(app.store.load("lap-2").unwrap().published.is_some());
@@ -1490,13 +1502,13 @@ fn publish_two_step_retries_resumes_upload_and_handles_published_without_clip() 
                 app.request_publish_lap("lap-no-track", window, cx)
             });
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         entity.read_with(cx, |app, _| {
             let flow = app.community.publish.as_ref().unwrap();
             assert_eq!(flow.step, community_ui::PublishStep::Metadata);
             assert!(flow.error.as_ref().unwrap().contains("track"));
         });
-        cx.simulate_keystrokes("escape");
+        simulate_keys(cx, "escape");
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| {
                 app.request_publish_lap("lap-fetched-gate", window, cx)
@@ -1538,7 +1550,7 @@ fn unpublish_confirms_server_deletion_and_keeps_local_lap() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, _| {
             app.community.without_clip.insert("lap-own".to_owned());
@@ -1551,14 +1563,14 @@ fn unpublish_confirms_server_deletion_and_keeps_local_lap() {
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::ConfirmUnpublish));
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::ConfirmUnpublish));
             assert!(app.community.unpublish_error.is_some());
             assert!(app.store.load("lap-own").unwrap().published.is_some());
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
@@ -1593,7 +1605,7 @@ fn expired_suspended_and_unavailable_errors_keep_local_laps() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert!(!app.community_signed_in());
@@ -1620,7 +1632,7 @@ fn expired_suspended_and_unavailable_errors_keep_local_laps() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert!(app.notice_text().unwrap_or_default().contains("suspended"));
@@ -1645,7 +1657,7 @@ fn expired_suspended_and_unavailable_errors_keep_local_laps() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert!(app.community_signed_in());
@@ -1690,7 +1702,7 @@ fn settings_sync_excludes_local_keys_and_analytics_requires_consent() {
         api.clone(),
         analytics.clone(),
         |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             drive(&entity, cx);
             entity.read_with(cx, |app, _| {
                 assert!(app.settings.imperial_units);
@@ -1707,7 +1719,7 @@ fn settings_sync_excludes_local_keys_and_analytics_requires_consent() {
             assert!(api.settings_gets() >= 1);
 
             entity.update(cx, |app, cx| app.toggle_units(cx));
-            cx.simulate_keystrokes("secondary-shift-n");
+            simulate_keys(cx, "secondary-shift-n");
             drive(&entity, cx);
             let puts = api.settings_puts();
             assert!(!puts.is_empty());
@@ -1737,34 +1749,34 @@ fn settings_sync_excludes_local_keys_and_analytics_requires_consent() {
             assert!(analytics.events().is_empty());
             assert!(analytics.opt_outs() >= 1);
 
-            cx.simulate_keystrokes("secondary-shift-g");
+            simulate_keys(cx, "secondary-shift-g");
             entity.read_with(cx, |app, _| assert!(app.settings.analytics_enabled));
             assert_eq!(analytics.opt_ins(), 1);
             assert!(analytics.events().is_empty());
-            cx.simulate_keystrokes("secondary-1");
+            simulate_keys(cx, "secondary-1");
             entity.read_with(cx, |_app, _| {
                 let events = analytics.events();
                 assert_eq!(events.len(), 1);
                 assert_eq!(events[0].name, "screen_viewed");
             });
-            cx.simulate_keystrokes("secondary-4");
-            cx.simulate_keystrokes("secondary-shift-g");
+            simulate_keys(cx, "secondary-4");
+            simulate_keys(cx, "secondary-shift-g");
             entity.read_with(cx, |app, _| {
                 assert!(!app.settings.analytics_enabled);
                 assert_eq!(analytics.events().len(), 2);
             });
-            cx.simulate_keystrokes("secondary-shift-g");
+            simulate_keys(cx, "secondary-shift-g");
             entity.update(cx, |app, cx| {
                 app.settings.developer_tools = true;
                 app.toggle_analytics_internal(cx);
             });
-            cx.simulate_keystrokes("secondary-1");
+            simulate_keys(cx, "secondary-1");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.settings.analytics_internal, Some(true));
                 assert_eq!(analytics.events().len(), 2);
             });
             entity.update(cx, |app, cx| app.toggle_analytics_internal(cx));
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.update(cx, |app, cx| app.copy_diagnostics(cx));
             let clipboard = cx.update(|_, cx| {
                 cx.read_from_clipboard()
@@ -1825,20 +1837,20 @@ fn community_keyboard_shortcuts_and_palette_commands_work_with_field_isolation()
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api, analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         let search_focus = entity.read_with(cx, |app, cx| {
             app.community_search_field.read(cx).focus_handle()
         });
         cx.update(|window, cx| window.focus(&search_focus, cx));
-        cx.simulate_keystrokes("y");
+        simulate_keys(cx, "y");
         entity.read_with(cx, |app, app_cx| {
             assert_eq!(app.community.tab, CommunityTab::Browse);
             assert_eq!(app.community_search_field.read(app_cx).content(), "y");
         });
         let root_focus = entity.read_with(cx, |app, _| app.focus_handle.clone());
         cx.update(|window, cx| window.focus(&root_focus, cx));
-        cx.simulate_keystrokes("y");
+        simulate_keys(cx, "y");
         entity.read_with(cx, |app, _| {
             assert_eq!(app.community.tab, CommunityTab::Yours)
         });
@@ -1873,7 +1885,7 @@ fn community_keyboard_shortcuts_and_palette_commands_work_with_field_isolation()
                 "missing palette command: {command:?}"
             );
         }
-        cx.simulate_keystrokes("secondary-k");
+        simulate_keys(cx, "secondary-k");
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| {
                 app.palette_field.update(cx, |field, cx| {
@@ -1881,7 +1893,7 @@ fn community_keyboard_shortcuts_and_palette_commands_work_with_field_isolation()
                 });
             });
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         entity.read_with(cx, |app, _| assert!(app.settings.analytics_enabled));
     });
 }
@@ -1918,7 +1930,7 @@ fn auto_publish_queues_only_owned_captured_laps_and_retries() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, _| {
             app.settings.auto_publish = true;
@@ -1995,7 +2007,7 @@ fn upload_cancel_resumes_from_recorded_part_via_shortcut() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         let lock = Arc::new(Mutex::new(false));
         let condvar = Arc::new(std::sync::Condvar::new());
@@ -2018,7 +2030,7 @@ fn upload_cancel_resumes_from_recorded_part_via_shortcut() {
             assert_eq!(job.status, PublishStatus::Running);
             assert_eq!(job.stage, Some(PublishStage::UploadingReplay));
         });
-        cx.simulate_keystrokes("secondary-shift-z");
+        simulate_keys(cx, "secondary-shift-z");
         *lock.lock().unwrap() = true;
         condvar.notify_all();
         drive(&entity, cx);
@@ -2095,7 +2107,7 @@ fn removing_fetched_lap_cancels_in_flight_download() {
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::ConfirmRemoveFetched));
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert!(!app.store.has_lap("lap-fetched-3"));
                 assert!(app.community.download.is_none());
@@ -2189,7 +2201,7 @@ fn failed_settings_push_schedules_dirty_retry() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-4");
+        simulate_keys(cx, "secondary-4");
         drive(&entity, cx);
         api.set_fail_put_once();
         entity.update(cx, |app, cx| app.toggle_units(cx));
@@ -2338,21 +2350,21 @@ fn analytics_consent_toggle_in_ui_revokes_and_resumes() {
     let secrets = Arc::new(MemorySecretStore::new());
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api, analytics.clone(), |entity, cx| {
-        cx.simulate_keystrokes("secondary-4");
+        simulate_keys(cx, "secondary-4");
         assert!(analytics.events().is_empty());
-        cx.simulate_keystrokes("secondary-shift-g");
+        simulate_keys(cx, "secondary-shift-g");
         entity.read_with(cx, |app, _| assert!(app.settings.analytics_enabled));
         assert_eq!(analytics.opt_ins(), 1);
         assert!(analytics.events().is_empty());
-        cx.simulate_keystrokes("secondary-1");
+        simulate_keys(cx, "secondary-1");
         assert_eq!(analytics.events().len(), 1);
-        cx.simulate_keystrokes("secondary-4");
+        simulate_keys(cx, "secondary-4");
         assert_eq!(analytics.events().len(), 2);
-        cx.simulate_keystrokes("secondary-shift-g");
+        simulate_keys(cx, "secondary-shift-g");
         entity.read_with(cx, |app, _| assert!(!app.settings.analytics_enabled));
-        cx.simulate_keystrokes("secondary-1");
+        simulate_keys(cx, "secondary-1");
         assert_eq!(analytics.events().len(), 2);
-        cx.simulate_keystrokes("secondary-k");
+        simulate_keys(cx, "secondary-k");
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| {
                 app.palette_field.update(cx, |field, cx| {
@@ -2360,16 +2372,16 @@ fn analytics_consent_toggle_in_ui_revokes_and_resumes() {
                 });
             });
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         entity.read_with(cx, |app, _| assert!(app.settings.analytics_enabled));
         assert_eq!(analytics.opt_ins(), 2);
-        cx.simulate_keystrokes("secondary-1");
+        simulate_keys(cx, "secondary-1");
         assert_eq!(analytics.events().len(), 3);
         entity.update(cx, |app, cx| {
             app.settings.developer_tools = true;
             app.toggle_analytics_internal(cx);
         });
-        cx.simulate_keystrokes("secondary-4");
+        simulate_keys(cx, "secondary-4");
         entity.read_with(cx, |app, _| {
             assert_eq!(app.settings.analytics_internal, Some(true));
         });
@@ -2395,36 +2407,36 @@ fn community_shortcuts_guard_overlay_and_player_and_toggle_auto_publish() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         let requests_before = api.browse_queries().len();
-        cx.simulate_keystrokes("f1");
+        simulate_keys(cx, "f1");
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::Help));
         });
-        cx.simulate_keystrokes("secondary-shift-h");
-        cx.simulate_keystrokes("secondary-shift-f");
-        cx.simulate_keystrokes("secondary-shift-r");
+        simulate_keys(cx, "secondary-shift-h");
+        simulate_keys(cx, "secondary-shift-f");
+        simulate_keys(cx, "secondary-shift-r");
         entity.read_with(cx, |app, _| {
             assert!(!app.settings.auto_publish);
             assert_eq!(app.community.browse_kind, None);
             assert_eq!(api.browse_queries().len(), requests_before);
         });
-        cx.simulate_keystrokes("escape");
+        simulate_keys(cx, "escape");
         entity.update(cx, |app, cx| app.open_lap("lap-local", cx));
         entity.read_with(cx, |app, _| {
             assert!(app.player.is_some());
         });
-        cx.simulate_keystrokes("secondary-shift-h");
-        cx.simulate_keystrokes("secondary-shift-f");
-        cx.simulate_keystrokes("secondary-shift-r");
+        simulate_keys(cx, "secondary-shift-h");
+        simulate_keys(cx, "secondary-shift-f");
+        simulate_keys(cx, "secondary-shift-r");
         entity.read_with(cx, |app, _| {
             assert!(!app.settings.auto_publish);
             assert_eq!(app.community.browse_kind, None);
             assert_eq!(api.browse_queries().len(), requests_before);
         });
-        cx.simulate_keystrokes("escape");
-        cx.simulate_keystrokes("secondary-shift-h");
+        simulate_keys(cx, "escape");
+        simulate_keys(cx, "secondary-shift-h");
         entity.read_with(cx, |app, _| assert!(app.settings.auto_publish));
     });
 }
@@ -2439,7 +2451,7 @@ fn resend_code_shortcut_clears_code_and_requests_new_code() {
     let secrets = Arc::new(MemorySecretStore::new());
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         set_field(
             &entity,
             cx,
@@ -2451,7 +2463,7 @@ fn resend_code_shortcut_clears_code_and_requests_new_code() {
         });
         drive(&entity, cx);
         set_field(&entity, cx, |app| &mut app.community_code_field, "123456");
-        cx.simulate_keystrokes("secondary-shift-2");
+        simulate_keys(cx, "secondary-shift-2");
         drive(&entity, cx);
         entity.read_with(cx, |app, cx| {
             assert!(app.community.email_sent);
@@ -2501,7 +2513,7 @@ fn in_flight_unpublish_after_sign_out_keeps_local_ref() {
                 app.request_unpublish_lap("lap-own".to_owned(), window, cx)
             });
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         let deadline = Instant::now() + Duration::from_secs(2);
         while api.unpublish_calls().is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
@@ -2559,7 +2571,7 @@ fn cancel_download_shortcut_works_while_player_is_open() {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(entity.read_with(cx, |app, _| app.player.is_some()));
-        cx.simulate_keystrokes("secondary-shift-q");
+        simulate_keys(cx, "secondary-shift-q");
         *lock.lock().unwrap() = true;
         condvar.notify_all();
         drive(&entity, cx);
@@ -2598,8 +2610,8 @@ fn in_flight_publish_after_sign_out_rejects_stale_completion() {
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.request_publish_lap("lap-pub", window, cx));
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         let deadline = Instant::now() + Duration::from_secs(2);
         while !api.calls().iter().any(|call| call.starts_with("publish:"))
             && Instant::now() < deadline
@@ -2679,8 +2691,8 @@ fn publish_failure_retries_reuses_reserved_id_and_retry_job() {
                 app.request_publish_lap("lap-retry", window, cx)
             });
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         let (job_id, reserved) = entity.read_with(cx, |app, _| {
             let job = app
@@ -2750,7 +2762,7 @@ fn auto_publish_skips_missing_telemetry_and_dedupes_active_job() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, _| {
             app.settings.auto_publish = true;
@@ -2839,7 +2851,7 @@ fn cancel_fetch_while_in_flight_clears_task_and_ignores_completion() {
         api.clone(),
         analytics.clone(),
         |entity, cx| {
-            cx.simulate_keystrokes("secondary-2");
+            simulate_keys(cx, "secondary-2");
             drive(&entity, cx);
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
@@ -2853,7 +2865,7 @@ fn cancel_fetch_while_in_flight_clears_task_and_ignores_completion() {
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::FetchLap))
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             let deadline = Instant::now() + Duration::from_secs(2);
             while !api.calls().iter().any(|call| call.starts_with("fetch:"))
                 && Instant::now() < deadline
@@ -2865,7 +2877,7 @@ fn cancel_fetch_while_in_flight_clears_task_and_ignores_completion() {
                 assert!(app.community.fetch_task.is_some());
                 assert!(app.community.fetch_cancel.is_some());
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, None);
                 assert!(!app.community.fetch_running);
@@ -2914,21 +2926,21 @@ fn switching_section_cancels_in_flight_fetch() {
     api.set_fetch_gate(Some((lock.clone(), condvar.clone())));
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| {
                 app.request_fetch_board_lap(board_lap(id, "Suzuka Circuit", 95_842), window, cx);
             });
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         let deadline = Instant::now() + Duration::from_secs(2);
         while !api.calls().iter().any(|call| call.starts_with("fetch:"))
             && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(2));
         }
-        cx.simulate_keystrokes("secondary-1");
+        simulate_keys(cx, "secondary-1");
         entity.read_with(cx, |app, _| {
             assert_eq!(app.section, Section::Library);
             assert_eq!(app.overlay, None);
@@ -2972,13 +2984,13 @@ fn changing_browse_filter_while_request_in_flight_uses_latest_query_result() {
     api.set_browse_gate(Some((lock.clone(), condvar.clone())));
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         let deadline = Instant::now() + Duration::from_secs(2);
         while api.browse_queries().is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(api.browse_queries()[0].sort, BoardSort::Fastest);
-        cx.simulate_keystrokes("secondary-shift-k");
+        simulate_keys(cx, "secondary-shift-k");
         let deadline = Instant::now() + Duration::from_secs(2);
         while api.browse_queries().len() < 2 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
@@ -3055,7 +3067,7 @@ fn fetched_lap_ui_blocks_replay_import_replace_and_remove() {
                 assert!(app.replay_screen.is_none());
             });
         });
-        cx.simulate_keystrokes("r");
+        simulate_keys(cx, "r");
         entity.read_with(cx, |app, _| {
             assert!(app.replay_job.is_none());
             assert!(app.replay_screen.is_none());
@@ -3079,7 +3091,7 @@ fn retry_persistence_palette_saves_session_after_storage_recovers() {
     let secrets = Arc::new(MemorySecretStore::failing());
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets.clone(), api, analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         sign_in_via_code(&entity, cx, "driver@example.com", "123456");
         entity.read_with(cx, |app, _| {
             assert!(app.community_signed_in());
@@ -3089,7 +3101,7 @@ fn retry_persistence_palette_saves_session_after_storage_recovers() {
         secrets.set_failing(false);
         let focus = entity.read_with(cx, |app, _| app.focus_handle.clone());
         cx.update(|window, cx| window.focus(&focus, cx));
-        cx.simulate_keystrokes("secondary-k");
+        simulate_keys(cx, "secondary-k");
         entity.read_with(cx, |app, _| assert_eq!(app.overlay, Some(Overlay::Palette)));
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| {
@@ -3098,7 +3110,7 @@ fn retry_persistence_palette_saves_session_after_storage_recovers() {
                 });
             });
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         entity.read_with(cx, |app, _| {
             assert!(app.community_session.status().remembered);
             assert_eq!(app.notice_text(), Some("Sign-in saved securely."));
@@ -3138,7 +3150,7 @@ fn auto_publish_defaults_off_and_settings_toggle_persists() {
     let analytics = Arc::new(RecordingAnalytics::default());
     let settings_path = paths.config_dir.join("settings.json");
     with_community_app(paths, secrets, api, analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-4");
+        simulate_keys(cx, "secondary-4");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| assert!(!app.settings.auto_publish));
         entity.update(cx, |app, cx| app.toggle_auto_publish(cx));
@@ -3290,7 +3302,7 @@ fn yours_loads_every_page_and_binds_legacy_ref_from_the_own_list() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, cx| {
             app.select_community_tab(CommunityTab::Yours, cx);
@@ -3345,7 +3357,7 @@ fn yours_download_restores_own_lap_as_captured_and_opens_it() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, cx| {
             app.select_community_tab(CommunityTab::Yours, cx);
@@ -3412,7 +3424,7 @@ fn yours_unpublish_clears_local_ref_and_reloads_server_list() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, cx| {
             app.select_community_tab(CommunityTab::Yours, cx);
@@ -3424,7 +3436,7 @@ fn yours_unpublish_clears_local_ref_and_reloads_server_list() {
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::ConfirmUnpublish));
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
@@ -3746,7 +3758,7 @@ fn yours_status_uses_server_row_replay_flag_for_missing_local_copy() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api, analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, cx| {
             app.select_community_tab(CommunityTab::Yours, cx);
@@ -3794,13 +3806,13 @@ fn auto_publish_prompt_appears_once_after_manual_publish_and_enter_turns_on() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.request_publish_lap("lap-1", window, cx));
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::AutoPublishPrompt));
@@ -3811,7 +3823,7 @@ fn auto_publish_prompt_appears_once_after_manual_publish_and_enter_turns_on() {
         let saved = fs::read_to_string(&settings_path).unwrap();
         assert!(saved.contains("\"auto_publish_prompt_pending\": true"));
         assert!(!saved.contains("\"auto_publish\": true"));
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
             assert!(app.settings.auto_publish);
@@ -3831,8 +3843,8 @@ fn auto_publish_prompt_appears_once_after_manual_publish_and_enter_turns_on() {
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.request_publish_lap("lap-3", window, cx));
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
@@ -3876,18 +3888,18 @@ fn auto_publish_prompt_escape_dismisses_and_never_asks_again() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.request_publish_lap("lap-1", window, cx));
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::AutoPublishPrompt));
         });
-        cx.simulate_keystrokes("escape");
+        simulate_keys(cx, "escape");
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
             assert!(!app.settings.auto_publish);
@@ -3900,8 +3912,8 @@ fn auto_publish_prompt_escape_dismisses_and_never_asks_again() {
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.request_publish_lap("lap-2", window, cx));
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);
@@ -4013,7 +4025,7 @@ fn enabling_auto_publish_and_saving_edits_never_queues_existing_laps() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, cx| {
             app.settings.auto_publish = true;
@@ -4063,7 +4075,7 @@ fn publish_job_survives_leaving_screen_and_turning_off_auto_cancels_only_auto() 
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, cx| {
             app.settings.auto_publish = true;
@@ -4222,7 +4234,7 @@ fn yours_retry_upload_accepts_succeeded_lap_with_failed_replay_upload() {
     let analytics = Arc::new(RecordingAnalytics::default());
     let analytics_check = analytics.clone();
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, cx| app.toggle_analytics_consent(cx));
         api.set_fail_upload_always(true);
@@ -4231,13 +4243,13 @@ fn yours_retry_upload_accepts_succeeded_lap_with_failed_replay_upload() {
                 app.request_publish_lap("lap-yours", window, cx)
             });
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, Some(Overlay::AutoPublishPrompt));
         });
-        cx.simulate_keystrokes("escape");
+        simulate_keys(cx, "escape");
         let (job_id, reserved) = entity.read_with(cx, |app, _| {
             let job = app
                 .latest_job_for_lap("lap-yours", Some(PublishKind::Lap))
@@ -4334,7 +4346,7 @@ fn yours_lap_upload_progress_uses_lap_job_and_dedupes_upload() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         let lock = Arc::new(Mutex::new(false));
         let condvar = Arc::new(std::sync::Condvar::new());
@@ -4345,8 +4357,8 @@ fn yours_lap_upload_progress_uses_lap_job_and_dedupes_upload() {
                 app.request_publish_lap("lap-prog", window, cx)
             });
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         let deadline = Instant::now() + Duration::from_secs(2);
         while api.upload_part_calls().len() < 2 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
@@ -4443,7 +4455,7 @@ fn cancelled_job_poll_preserves_action_feedback_and_refreshes_library() {
     store_token(&secrets);
     let analytics = Arc::new(RecordingAnalytics::default());
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         let lock = Arc::new(Mutex::new(false));
         let condvar = Arc::new(std::sync::Condvar::new());
@@ -4453,8 +4465,8 @@ fn cancelled_job_poll_preserves_action_feedback_and_refreshes_library() {
                 app.request_publish_lap("lap-cancel", window, cx)
             });
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         let deadline = Instant::now() + Duration::from_secs(2);
         while !api.calls().iter().any(|call| call.starts_with("publish:"))
             && Instant::now() < deadline
@@ -4518,7 +4530,7 @@ fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
     let analytics = Arc::new(RecordingAnalytics::default());
     let analytics_check = analytics.clone();
     with_community_app(paths, secrets, api.clone(), analytics, |entity, cx| {
-        cx.simulate_keystrokes("secondary-2");
+        simulate_keys(cx, "secondary-2");
         drive(&entity, cx);
         entity.update(cx, |app, cx| app.toggle_analytics_consent(cx));
         let lock = Arc::new(Mutex::new(false));
@@ -4530,8 +4542,8 @@ fn yours_canceled_lap_replay_upload_is_retryable_and_resumes_next_part() {
                 app.request_publish_lap("lap-cancel-up", window, cx)
             });
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         let deadline = Instant::now() + Duration::from_secs(2);
         while api.upload_part_calls().len() < 2 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
@@ -4750,8 +4762,8 @@ fn auto_publish_prompt_is_skipped_when_auto_publish_is_already_on() {
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| app.request_publish_lap("lap-1", window, cx));
         });
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
+        simulate_keys(cx, "enter");
         drive(&entity, cx);
         entity.read_with(cx, |app, _| {
             assert_eq!(app.overlay, None);

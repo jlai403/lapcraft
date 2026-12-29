@@ -209,24 +209,51 @@ impl Section {
             Self::Settings => "Settings",
         }
     }
+}
 
-    fn shortcut(self) -> String {
-        let key = match self {
-            Self::Library => "1",
-            Self::Community => "2",
-            Self::Record => "3",
-            Self::Settings => "4",
-        };
-        mod_shortcut(key)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopOs {
+    Macos,
+    Linux,
+    Windows,
+}
+
+fn current_desktop_os() -> DesktopOs {
+    if cfg!(target_os = "macos") {
+        DesktopOs::Macos
+    } else if cfg!(target_os = "linux") {
+        DesktopOs::Linux
+    } else {
+        DesktopOs::Windows
+    }
+}
+
+fn secondary_modifier_for(os: DesktopOs) -> &'static str {
+    match os {
+        DesktopOs::Macos => "⌘",
+        DesktopOs::Linux => "Super+",
+        DesktopOs::Windows => "Ctrl+",
     }
 }
 
 pub(crate) fn secondary_modifier() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl+"
-    }
+    secondary_modifier_for(current_desktop_os())
+}
+
+fn platform_keystroke_for(keystroke: &str, os: DesktopOs) -> String {
+    let modifier = match os {
+        DesktopOs::Linux => "super-",
+        DesktopOs::Macos | DesktopOs::Windows => "secondary-",
+    };
+    keystroke
+        .split_whitespace()
+        .map(|part| part.replacen("secondary-", modifier, 1))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn platform_keystroke(keystroke: &str) -> String {
+    platform_keystroke_for(keystroke, current_desktop_os())
 }
 
 pub(crate) fn shift_modifier() -> &'static str {
@@ -250,9 +277,88 @@ pub(crate) fn mod_shift_shortcut(key: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OnboardingStep {
+    Welcome,
+    OpenLap,
+    Player,
+    ComparePick,
+    Compare,
+    Record,
+    Community,
+    Settings,
+    CommandPalette,
+}
+
+impl OnboardingStep {
+    const ORDER: [Self; 9] = [
+        Self::Welcome,
+        Self::OpenLap,
+        Self::Player,
+        Self::ComparePick,
+        Self::Compare,
+        Self::Record,
+        Self::Community,
+        Self::Settings,
+        Self::CommandPalette,
+    ];
+
+    fn index(self) -> usize {
+        Self::ORDER
+            .iter()
+            .position(|step| *step == self)
+            .unwrap_or(0)
+    }
+
+    fn previous(self) -> Option<Self> {
+        let index = self.index();
+        index.checked_sub(1).map(|index| Self::ORDER[index])
+    }
+
+    fn next(self) -> Option<Self> {
+        Self::ORDER.get(self.index() + 1).copied()
+    }
+
+    fn requires_action(self) -> bool {
+        matches!(
+            self,
+            Self::OpenLap | Self::Player | Self::ComparePick | Self::CommandPalette
+        )
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Welcome => "Welcome to LapCraft",
+            Self::OpenLap => "Open a lap",
+            Self::Player => "Lap view",
+            Self::ComparePick => "Pick a reference",
+            Self::Compare => "Compare",
+            Self::Record => "Record",
+            Self::Community => "Community",
+            Self::Settings => "Settings",
+            Self::CommandPalette => "Command palette",
+        }
+    }
+
+    fn body(self) -> &'static str {
+        match self {
+            Self::Welcome => "Your laps stay local. No account is needed.",
+            Self::OpenLap => "Click a sample lap, press Enter, or use Commands to open it.",
+            Self::Player => "Replay, telemetry, charts and track map.",
+            Self::ComparePick => "Pick the other sample lap as the reference.",
+            Self::Compare => "Both laps share the cursor across charts, map and delta.",
+            Self::Record => "Connect to PS5 and capture a lap.",
+            Self::Community => "Signed out by default. Sign in to publish or fetch laps.",
+            Self::Settings => "Units, HUD, playback, replay quality and event tags.",
+            Self::CommandPalette => "Every action is here.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Overlay {
     Palette,
     Help,
+    Onboarding,
     ConfirmDelete,
     ImportArchive,
     EditLap,
@@ -395,6 +501,7 @@ enum PaletteCommand {
     SavePs5,
     ClearPs5,
     ShowHelp,
+    ShowWelcomeTour,
     OpenReplay,
     ResumeReplaySync,
     RemoveReplay,
@@ -442,7 +549,7 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 106] = [
+    const ALL: [Self; 107] = [
         Self::GoLibrary,
         Self::GoCommunity,
         Self::CommunitySignIn,
@@ -505,6 +612,7 @@ impl PaletteCommand {
         Self::SavePs5,
         Self::ClearPs5,
         Self::ShowHelp,
+        Self::ShowWelcomeTour,
         Self::OpenReplay,
         Self::ResumeReplaySync,
         Self::RemoveReplay,
@@ -615,6 +723,7 @@ impl PaletteCommand {
             Self::SavePs5 => "Save PS5 address",
             Self::ClearPs5 => "Clear PS5 address",
             Self::ShowHelp => "Show keyboard shortcuts",
+            Self::ShowWelcomeTour => "Show welcome tour",
             Self::OpenReplay => "Add or replace replay",
             Self::ResumeReplaySync => "Resume replay sync",
             Self::RemoveReplay => "Remove replay from lap",
@@ -1350,6 +1459,40 @@ fn ruler_drag_target(
 }
 const GRIDSTATS_URL: &str = "https://gt-gridstats.com";
 const GRAN_TURISMO_URL: &str = "https://www.gran-turismo.com";
+const SEED_LAPS_VERSION: i32 = 1;
+const SEED_LAPS_ARCHIVE: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../android/app/src/main/assets/seed-laps.zip"
+));
+
+fn seed_laps(store: &LapStore) -> bool {
+    let before: HashSet<String> = store.list_ids().into_iter().collect();
+    if import_archive(store.root_dir(), SEED_LAPS_ARCHIVE).is_err() {
+        return false;
+    }
+    let now = time::OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let new_ids: Vec<String> = store
+        .list_ids()
+        .into_iter()
+        .filter(|id| !before.contains(id))
+        .collect();
+    for (index, id) in new_ids.iter().enumerate() {
+        let Some(mut record) = store.load(id) else {
+            continue;
+        };
+        let stamp = now - time::Duration::minutes(index as i64 * 2);
+        if let Ok(formatted) = stamp.format(&time::format_description::well_known::Rfc3339) {
+            record.captured_at = formatted
+                .strip_suffix("+00:00")
+                .map(|prefix| format!("{prefix}Z"))
+                .unwrap_or(formatted);
+            let _ = store.save(id, &record);
+        }
+    }
+    !new_ids.is_empty()
+}
 const SESSION_ONLY_NOTICE: &str =
     "Saved for this session. System credential storage is unavailable.";
 
@@ -1619,6 +1762,9 @@ pub(crate) struct AppState {
     notice: Option<Notice>,
     overlay: Option<Overlay>,
     quit_warning: Option<QuitWarningKind>,
+    onboarding_step: Option<OnboardingStep>,
+    onboarding_primary_id: Option<String>,
+    onboarding_reference_id: Option<String>,
     overlay_focus: Vec<Option<FocusHandle>>,
     palette_selected: usize,
     update_environment: UpdateEnvironment,
@@ -1857,6 +2003,17 @@ impl AppState {
         let event_cache_store = EventCacheStore::new(&paths.cache_dir);
         let event_cache = event_cache_store.load();
         let initial_account_id = community_session.account_id();
+        let existing_laps = !store.list_ids().is_empty();
+        let existing_install = settings.first_run_complete || existing_laps;
+        if existing_install && !settings.onboarding_complete {
+            settings.onboarding_complete = true;
+            settings.seed_version = settings.seed_version.max(SEED_LAPS_VERSION);
+            let _ = settings.save(&settings_path);
+        }
+        if !existing_install && settings.seed_version < SEED_LAPS_VERSION && seed_laps(&store) {
+            settings.seed_version = SEED_LAPS_VERSION;
+            let _ = settings.save(&settings_path);
+        }
         let summaries = store.summaries(initial_account_id.as_deref());
         let _ = repair_daily_tags(&store, &summaries);
         let library = store.summaries(initial_account_id.as_deref());
@@ -1971,6 +2128,9 @@ impl AppState {
             notice: None,
             overlay: None,
             quit_warning: None,
+            onboarding_step: None,
+            onboarding_primary_id: None,
+            onboarding_reference_id: None,
             overlay_focus: Vec::new(),
             palette_selected: 0,
             update_environment,
@@ -2034,6 +2194,9 @@ impl AppState {
         app.refresh_diagnostics();
         app.maybe_start_update_check(false, cx);
         app.poll_publish_jobs(window, cx);
+        if !app.settings.onboarding_complete {
+            app.open_onboarding(window, cx);
+        }
         app
     }
 
@@ -2720,7 +2883,14 @@ impl AppState {
         self.player = None;
         self.compare_mode = false;
         self.compare_primary_id = None;
-        self.overlay = None;
+        if self.onboarding_step.is_some() {
+            self.onboarding_primary_id = Some(primary_id.to_owned());
+            self.onboarding_reference_id = Some(reference_id.to_owned());
+            self.onboarding_step = Some(OnboardingStep::Compare);
+            self.overlay = Some(Overlay::Onboarding);
+        } else {
+            self.overlay = None;
+        }
         cx.notify();
     }
 
@@ -2735,6 +2905,10 @@ impl AppState {
         self.section = Section::Library;
         self.library_selected = 0;
         self.refresh_library();
+        if self.onboarding_step == Some(OnboardingStep::Player) {
+            self.onboarding_step = Some(OnboardingStep::ComparePick);
+            self.overlay = Some(Overlay::Onboarding);
+        }
         self.set_notice("Primary selected. Pick a compare lap.", NoticeKind::Info);
         cx.notify();
     }
@@ -2753,7 +2927,14 @@ impl AppState {
         player.attach_ghost(&self.store, &self.library);
         self.player = Some(player);
         self.compare = None;
-        self.overlay = None;
+        if self.onboarding_step == Some(OnboardingStep::OpenLap) {
+            self.onboarding_primary_id = Some(lap_id.to_owned());
+            self.onboarding_step = Some(OnboardingStep::Player);
+        }
+        self.overlay = self
+            .onboarding_step
+            .is_some()
+            .then_some(Overlay::Onboarding);
         cx.notify();
     }
 
@@ -2822,6 +3003,190 @@ impl AppState {
         }
     }
 
+    fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.onboarding_step = Some(OnboardingStep::Welcome);
+        self.overlay_focus.push(window.focused(cx));
+        self.overlay = Some(Overlay::Onboarding);
+        window.focus(&self.overlay_handle, cx);
+        cx.notify();
+    }
+
+    fn start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay.is_some() {
+            self.close_overlay(window, cx);
+        }
+        self.section = Section::Library;
+        self.player = None;
+        self.compare = None;
+        self.compare_mode = false;
+        self.compare_primary_id = None;
+        self.library_selected = 0;
+        self.onboarding_primary_id = None;
+        self.onboarding_reference_id = None;
+        self.refresh_library();
+        self.open_onboarding(window, cx);
+    }
+
+    fn complete_onboarding(&mut self, cx: &mut Context<Self>) -> bool {
+        let previous_first_run = self.settings.first_run_complete;
+        let previous_onboarding = self.settings.onboarding_complete;
+        self.settings.first_run_complete = true;
+        self.settings.onboarding_complete = true;
+        if self.save_settings(cx) {
+            true
+        } else {
+            self.settings.first_run_complete = previous_first_run;
+            self.settings.onboarding_complete = previous_onboarding;
+            false
+        }
+    }
+
+    fn skip_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.complete_onboarding(cx) {
+            return;
+        }
+        self.onboarding_step = None;
+        self.onboarding_primary_id = None;
+        self.onboarding_reference_id = None;
+        self.compare_mode = false;
+        self.compare_primary_id = None;
+        self.close_overlay(window, cx);
+        self.set_section(Section::Library, window, cx);
+        cx.notify();
+    }
+
+    fn finish_onboarding_to_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.complete_onboarding(cx) {
+            return;
+        }
+        self.onboarding_step = None;
+        self.onboarding_primary_id = None;
+        self.onboarding_reference_id = None;
+        self.close_overlay(window, cx);
+        self.set_section(Section::Library, window, cx);
+        self.open_overlay(Overlay::Palette, window, cx);
+    }
+
+    fn onboarding_show_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let step = self.onboarding_step;
+        self.set_section(section, window, cx);
+        self.onboarding_step = step;
+        self.overlay = Some(Overlay::Onboarding);
+        window.focus(&self.overlay_handle, cx);
+    }
+
+    fn onboarding_clear_lap_views(&mut self) {
+        self.player = None;
+        self.compare = None;
+        self.compare_mode = false;
+        self.compare_primary_id = None;
+    }
+
+    fn go_to_onboarding_step(
+        &mut self,
+        step: OnboardingStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match step {
+            OnboardingStep::Welcome | OnboardingStep::OpenLap => {
+                self.onboarding_clear_lap_views();
+                self.onboarding_step = Some(step);
+                self.onboarding_show_section(Section::Library, window, cx);
+            }
+            OnboardingStep::Player => {
+                let primary = self.onboarding_primary_id.clone();
+                if let Some(primary) = primary {
+                    self.player = None;
+                    self.compare = None;
+                    self.compare_mode = false;
+                    self.compare_primary_id = None;
+                    self.section = Section::Library;
+                    self.refresh_library();
+                    self.onboarding_step = Some(OnboardingStep::Player);
+                    self.overlay = Some(Overlay::Onboarding);
+                    self.open_lap(&primary, cx);
+                    self.onboarding_step = Some(OnboardingStep::Player);
+                } else {
+                    self.onboarding_step = Some(OnboardingStep::OpenLap);
+                    self.onboarding_show_section(Section::Library, window, cx);
+                }
+            }
+            OnboardingStep::ComparePick => {
+                let primary = self.onboarding_primary_id.clone();
+                self.player = None;
+                self.compare = None;
+                self.compare_mode = true;
+                self.compare_primary_id = primary;
+                self.section = Section::Library;
+                self.onboarding_step = Some(OnboardingStep::ComparePick);
+                self.refresh_library();
+                self.library_selected = 0;
+                self.overlay = Some(Overlay::Onboarding);
+                window.focus(&self.overlay_handle, cx);
+            }
+            OnboardingStep::Compare => {
+                let primary = self.onboarding_primary_id.clone();
+                let reference = self.onboarding_reference_id.clone();
+                if let (Some(primary), Some(reference)) = (primary, reference) {
+                    self.onboarding_step = Some(OnboardingStep::ComparePick);
+                    self.open_compare(&primary, &reference, cx);
+                    self.onboarding_step = Some(OnboardingStep::Compare);
+                    self.overlay = Some(Overlay::Onboarding);
+                } else {
+                    self.onboarding_step = Some(OnboardingStep::ComparePick);
+                    self.onboarding_show_section(Section::Library, window, cx);
+                }
+            }
+            OnboardingStep::Record
+            | OnboardingStep::Community
+            | OnboardingStep::Settings
+            | OnboardingStep::CommandPalette => {
+                self.onboarding_clear_lap_views();
+                let section = match step {
+                    OnboardingStep::Record => Section::Record,
+                    OnboardingStep::Community => Section::Community,
+                    OnboardingStep::Settings => Section::Settings,
+                    _ => Section::Library,
+                };
+                self.onboarding_step = Some(step);
+                self.onboarding_show_section(section, window, cx);
+            }
+        }
+        self.onboarding_step = Some(step);
+        self.overlay = Some(Overlay::Onboarding);
+        window.focus(&self.overlay_handle, cx);
+        cx.notify();
+    }
+
+    fn onboarding_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.onboarding_step else {
+            return;
+        };
+        if step.requires_action() {
+            return;
+        }
+        let Some(next) = step.next() else {
+            return;
+        };
+        self.go_to_onboarding_step(next, window, cx);
+    }
+
+    fn onboarding_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.onboarding_step else {
+            return;
+        };
+        let Some(previous) = step.previous() else {
+            return;
+        };
+        self.go_to_onboarding_step(previous, window, cx);
+    }
+
     fn open_first_run_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.complete_first_run(cx);
         self.set_section(Section::Record, window, cx);
@@ -2834,6 +3199,9 @@ impl AppState {
 
     fn open_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay == Some(Overlay::UpdatePrompt) {
+            return;
+        }
+        if self.onboarding_step.is_some() {
             return;
         }
         if self.first_run_active() {
@@ -2884,6 +3252,7 @@ impl AppState {
                 window.focus(&handle, cx);
             }
             Overlay::Help
+            | Overlay::Onboarding
             | Overlay::ConfirmDelete
             | Overlay::ExportArchive
             | Overlay::RemoveProfile
@@ -5152,6 +5521,9 @@ impl AppState {
             PaletteCommand::OpenSelected => {
                 if self.section == Section::Library && self.player.is_none() {
                     self.open_selected_lap(cx);
+                    if self.overlay == Some(Overlay::Onboarding) {
+                        window.focus(&self.overlay_handle, cx);
+                    }
                 } else if let Some(player) = self.player.as_ref() {
                     let _ = player;
                     self.set_notice("Already viewing a lap", NoticeKind::Info);
@@ -5277,6 +5649,7 @@ impl AppState {
             PaletteCommand::SavePs5 => self.save_ps5(window, cx),
             PaletteCommand::ClearPs5 => self.clear_ps5(window, cx),
             PaletteCommand::ShowHelp => self.open_overlay(Overlay::Help, window, cx),
+            PaletteCommand::ShowWelcomeTour => self.start_onboarding(window, cx),
             PaletteCommand::OpenReplay => self.palette_open_replay(window, cx),
             PaletteCommand::ResumeReplaySync => self.palette_resume_replay(cx),
             PaletteCommand::RemoveReplay => self.palette_remove_replay(window, cx),
@@ -5637,21 +6010,48 @@ impl AppState {
         self.open_section(Section::Settings, window, cx);
     }
 
-    fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.overlay == Some(Overlay::Palette) {
+            return;
+        }
+        if self.overlay == Some(Overlay::Onboarding) {
+            match self.onboarding_step {
+                Some(OnboardingStep::OpenLap) => {
+                    self.open_overlay(Overlay::Palette, window, cx);
+                }
+                Some(OnboardingStep::CommandPalette) => {
+                    self.finish_onboarding_to_palette(window, cx);
+                }
+                _ => {}
+            }
             return;
         }
         self.open_overlay(Overlay::Palette, window, cx);
     }
 
+    fn on_open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(window, cx);
+    }
+
     fn on_open_help(&mut self, _: &OpenHelp, window: &mut Window, cx: &mut Context<Self>) {
-        if self.overlay == Some(Overlay::Help) {
+        if self.overlay == Some(Overlay::Help) || self.onboarding_step.is_some() {
             return;
         }
         self.open_overlay(Overlay::Help, window, cx);
     }
 
     fn on_close_top(&mut self, _: &CloseTop, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Onboarding) {
+            self.skip_onboarding(window, cx);
+            return;
+        }
+        if self.overlay == Some(Overlay::Palette) && self.onboarding_step.is_some() {
+            self.close_overlay(window, cx);
+            self.overlay = Some(Overlay::Onboarding);
+            window.focus(&self.overlay_handle, cx);
+            cx.notify();
+            return;
+        }
         if self.overlay.is_some() {
             self.close_overlay(window, cx);
             return;
@@ -5694,6 +6094,20 @@ impl AppState {
     }
 
     fn on_primary(&mut self, _: &Primary, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Onboarding) {
+            match self.onboarding_step {
+                Some(OnboardingStep::OpenLap) | Some(OnboardingStep::ComparePick) => {
+                    self.open_selected_lap(cx);
+                }
+                Some(OnboardingStep::CommandPalette) => {
+                    self.finish_onboarding_to_palette(window, cx);
+                }
+                Some(OnboardingStep::Player) => {}
+                Some(_) => self.onboarding_next(window, cx),
+                None => {}
+            }
+            return;
+        }
         if self.overlay == Some(Overlay::QuitWarning) {
             self.confirm_quit_warning(window, cx);
             return;
@@ -5995,7 +6409,11 @@ impl AppState {
         }
     }
 
-    fn on_step_back(&mut self, _: &StepBack, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_step_back(&mut self, _: &StepBack, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Onboarding) {
+            self.onboarding_back(window, cx);
+            return;
+        }
         if self.overlay.is_none() {
             if self.replay_screen.is_some() {
                 self.replay_step(-1, cx);
@@ -6005,7 +6423,11 @@ impl AppState {
         }
     }
 
-    fn on_step_forward(&mut self, _: &StepForward, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_step_forward(&mut self, _: &StepForward, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay == Some(Overlay::Onboarding) {
+            self.onboarding_next(window, cx);
+            return;
+        }
         if self.overlay.is_none() {
             if self.replay_screen.is_some() {
                 self.replay_step(1, cx);
@@ -6647,6 +7069,7 @@ impl AppState {
                         } else {
                             rgb(theme::MUTED)
                         };
+                        let tour_highlight = self.onboarding_step.is_some() && active;
                         div()
                             .id(("nav", index))
                             .track_focus(&handle)
@@ -6659,7 +7082,7 @@ impl AppState {
                             .justify_between()
                             .rounded_md()
                             .border_1()
-                            .border_color(if focused {
+                            .border_color(if tour_highlight || focused {
                                 rgb(theme::MINT)
                             } else {
                                 rgba(0x00000000)
@@ -6687,30 +7110,19 @@ impl AppState {
                                             .child(section.label()),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .children(badge.map(|count| {
-                                        div()
-                                            .px(px(7.))
-                                            .py(px(1.))
-                                            .rounded_md()
-                                            .bg(rgb(theme::PANEL_RAISED))
-                                            .text_color(rgb(theme::MUTED))
-                                            .text_size(px(11.))
-                                            .font_family(theme::MONO)
-                                            .child(count)
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_size(px(10.))
-                                            .font_family(theme::MONO)
-                                            .text_color(theme::tint(theme::MUTED_DIM, 0x99))
-                                            .child(section.shortcut()),
-                                    ),
-                            )
+                            .child(div().flex().items_center().gap(px(6.)).children(badge.map(
+                                |count| {
+                                    div()
+                                        .px(px(7.))
+                                        .py(px(1.))
+                                        .rounded_md()
+                                        .bg(rgb(theme::PANEL_RAISED))
+                                        .text_color(rgb(theme::MUTED))
+                                        .text_size(px(11.))
+                                        .font_family(theme::MONO)
+                                        .child(count)
+                                },
+                            )))
                     })),
             )
             .child(
@@ -6721,6 +7133,33 @@ impl AppState {
                     .p(px(16.))
                     .border_t_1()
                     .border_color(rgb(theme::BORDER_SOFT))
+                    .child(
+                        div()
+                            .id("sidebar-commands")
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .rounded_md()
+                            .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme::MUTED))
+                                    .child("Commands"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(10.))
+                                    .text_color(theme::tint(theme::MUTED_DIM, 0x99))
+                                    .child(mod_shortcut("K")),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -6902,13 +7341,6 @@ impl AppState {
                 .text_size(px(12.))
                 .text_color(rgb(theme::CYAN))
                 .child(text)
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .font_family(theme::MONO)
-                        .text_color(rgb(theme::MUTED))
-                        .child("Enter pick · Esc cancel"),
-                )
         } else {
             div()
         };
@@ -7167,6 +7599,10 @@ impl AppState {
                 );
                 for (index, summary) in group_rows {
                     let is_selected = index == selected;
+                    let tour_target = matches!(
+                        self.onboarding_step,
+                        Some(OnboardingStep::OpenLap | OnboardingStep::ComparePick)
+                    ) && is_selected;
                     let is_fastest = fastest.contains(&summary.lap_id);
                     let strongest = group_fastest_id.as_ref() == Some(&summary.lap_id);
                     let _ = strongest;
@@ -7247,12 +7683,16 @@ impl AppState {
                         .px(px(14.))
                         .rounded_md()
                         .border_1()
-                        .border_color(if is_selected {
+                        .border_color(if tour_target {
+                            rgb(theme::MINT)
+                        } else if is_selected {
                             theme::tint(0x34d399, 0x59)
                         } else {
                             rgba(0x00000000)
                         })
-                        .bg(if is_selected {
+                        .bg(if tour_target {
+                            theme::tint(0x34d399, 0x26)
+                        } else if is_selected {
                             theme::tint(0x34d399, 0x14)
                         } else {
                             rgb(theme::PANEL)
@@ -7351,15 +7791,6 @@ impl AppState {
                                         this.open_export_archive(window, cx)
                                     })),
                             ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(theme::tint(theme::MUTED_DIM, 0x99))
-                            .child(format!(
-                                "↑↓ select · Enter open · E edit · R replay · K compare · I import · S sort · Delete remove · {} commands",
-                                mod_shortcut("K")
-                            )),
                     ),
             )
     }
@@ -7774,15 +8205,6 @@ impl AppState {
                     .gap(px(10.))
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child("Recent laps"))
                     .child(recent_laps),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(theme::MUTED_DIM))
-                    .child(format!(
-                        "C connect · L capture or cancel · {} Library · Enter opens a lap when a row is selected",
-                        mod_shortcut("1")
-                    )),
             )
     }
 
@@ -8534,6 +8956,17 @@ impl AppState {
             }))
             .child(
                 settings_panel("ABOUT")
+                    .child(
+                        settings_row(
+                            "Welcome tour",
+                            "Walk through each screen and the command palette.",
+                        )
+                        .child(
+                            action_button("settings-welcome-tour", "Show tour", "", false).on_click(
+                                cx.listener(|this, _, window, cx| this.start_onboarding(window, cx)),
+                            ),
+                        ),
+                    )
                     .child({
                         let build = BuildInfo::current();
                         settings_row(
@@ -8701,15 +9134,6 @@ impl AppState {
                             ),
                     ),
             )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(theme::MUTED_DIM))
-                    .child(format!(
-                        "Press {} for every setting change and other named commands.",
-                        mod_shortcut("K")
-                    )),
-            )
     }
 }
 
@@ -8876,12 +9300,11 @@ fn pill(text: &str, fg: u32, bg: gpui::Rgba) -> Div {
 fn action_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
-    hint: impl Into<SharedString>,
+    _hint: impl Into<SharedString>,
     primary: bool,
 ) -> gpui::Stateful<Div> {
     let id = id.into();
     let label: SharedString = label.into();
-    let hint: SharedString = hint.into();
     let bg = if primary {
         rgb(theme::MINT)
     } else {
@@ -8892,7 +9315,7 @@ fn action_button(
     } else {
         rgb(theme::TEXT)
     };
-    let mut button = div()
+    div()
         .id(id)
         .flex()
         .items_center()
@@ -8912,21 +9335,7 @@ fn action_button(
         .text_size(px(13.))
         .cursor_pointer()
         .hover(|style| style.border_color(rgb(theme::MINT)))
-        .child(label);
-    if !hint.is_empty() {
-        button = button.child(
-            div()
-                .text_size(px(10.))
-                .font_family(theme::MONO)
-                .text_color(if primary {
-                    theme::tint(0x04130d, 0x80)
-                } else {
-                    theme::tint(theme::MUTED_DIM, 0x99)
-                })
-                .child(hint),
-        );
-    }
-    button
+        .child(label)
 }
 
 fn bar_row(label: &'static str, fraction: f32, color: u32, value: String) -> Div {
@@ -9558,7 +9967,7 @@ impl AppState {
                 div()
                     .text_size(px(10.))
                     .text_color(rgb(theme::MUTED_DIM))
-                    .child("Drag to scrub · Z zooms the ruler"),
+                    .child("Drag to scrub"),
             )
             .child(div().flex().justify_center().child(controls))
     }
@@ -9704,15 +10113,7 @@ impl AppState {
             .text_color(rgb(theme::MUTED))
             .text_size(px(12.))
             .on_click(cx.listener(|this, _, _window, cx| this.close_player(cx)))
-            .child("← Library")
-            .child(
-                div()
-                    .ml_auto()
-                    .text_size(px(11.))
-                    .font_family(theme::MONO)
-                    .text_color(rgb(theme::MUTED_DIM))
-                    .child("Esc"),
-            );
+            .child("← Library");
         let header_toggle = action_button(
             "player-header-toggle",
             if player.header_expanded {
@@ -10289,6 +10690,211 @@ impl AppState {
                     .child(body),
             )
             .child(self.playback_footer(player, false, cx))
+    }
+
+    fn onboarding_hint(&self, step: OnboardingStep) -> String {
+        match step {
+            OnboardingStep::Welcome => "Two sample Suzuka laps are ready in Library.".to_owned(),
+            OnboardingStep::OpenLap => {
+                format!(
+                    "Or press {} and choose Open selected lap.",
+                    mod_shortcut("K")
+                )
+            }
+            OnboardingStep::Player => "Click Compare with to pick a reference.".to_owned(),
+            OnboardingStep::ComparePick => "Click it or press Enter.".to_owned(),
+            OnboardingStep::Compare => "Primary is cyan. Reference is amber.".to_owned(),
+            OnboardingStep::Record => "Set the PS5 address in Settings first.".to_owned(),
+            OnboardingStep::Community => {
+                "Fetched laps are read-only. Unpublish removes the server copy.".to_owned()
+            }
+            OnboardingStep::Settings => "Analytics stays off until you turn it on.".to_owned(),
+            OnboardingStep::CommandPalette => {
+                format!("Click Commands {} or press it.", mod_shortcut("K"))
+            }
+        }
+    }
+
+    fn onboarding_placement(&self, step: OnboardingStep, height: f32) -> (f32, f32, f32, f32) {
+        let sidebar_right = 220.0f32;
+        let sidebar_tab_center = |section: Section| {
+            let index = Section::ALL
+                .iter()
+                .position(|item| *item == section)
+                .unwrap_or(0);
+            16.0 + index as f32 * 46.0 + 21.0
+        };
+        let tab = |section: Section| {
+            let target_y = sidebar_tab_center(section);
+            let card_top = (target_y - 52.0).clamp(12.0, (height - 170.0).max(12.0));
+            (244.0, card_top, sidebar_right - 18.0, target_y)
+        };
+        match step {
+            OnboardingStep::Welcome => tab(Section::Library),
+            OnboardingStep::OpenLap | OnboardingStep::ComparePick => (244.0, 300.0, 300.0, 200.0),
+            OnboardingStep::Player => (540.0, 110.0, 518.0, 178.0),
+            OnboardingStep::Compare => (420.0, 44.0, 356.0, 82.0),
+            OnboardingStep::Record => tab(Section::Record),
+            OnboardingStep::Community => tab(Section::Community),
+            OnboardingStep::Settings => tab(Section::Settings),
+            OnboardingStep::CommandPalette => {
+                let target_y = height - 84.0;
+                (
+                    244.0,
+                    (target_y - 92.0).clamp(12.0, (height - 170.0).max(12.0)),
+                    220.0,
+                    target_y,
+                )
+            }
+        }
+    }
+
+    fn render_onboarding(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(step) = self.onboarding_step else {
+            return div();
+        };
+        let viewport = window.viewport_size();
+        let height = viewport.height.as_f32();
+        let width = viewport.width.as_f32();
+        let (card_left, card_top, target_x, target_y) = self.onboarding_placement(step, height);
+        let card_left = card_left.min((width - 432.0).max(12.0));
+        let card_width = 412.0f32;
+        let card_estimate = 164.0f32;
+        let pointer_start = (
+            target_x.clamp(card_left, card_left + card_width),
+            target_y.clamp(card_top, card_top + card_estimate),
+        );
+        let arrow = div().absolute().inset_0().child(
+            canvas(
+                move |bounds, _window, _cx| (bounds, pointer_start, (target_x, target_y)),
+                |_bounds, data, window, _cx| {
+                    let (bounds, start, target) = data;
+                    let start_point =
+                        point(bounds.left() + px(start.0), bounds.top() + px(start.1));
+                    let target_point =
+                        point(bounds.left() + px(target.0), bounds.top() + px(target.1));
+                    let mut line = PathBuilder::stroke(px(2.));
+                    line.move_to(start_point);
+                    line.line_to(target_point);
+                    if let Ok(path) = line.build() {
+                        window.paint_path(path, rgb(theme::MINT));
+                    }
+                    let dx = target.0 - start.0;
+                    let dy = target.1 - start.1;
+                    let length = dx.hypot(dy).max(1.0);
+                    let ux = dx / length;
+                    let uy = dy / length;
+                    let base_x = target.0 - ux * 12.0;
+                    let base_y = target.1 - uy * 12.0;
+                    let px_offset = -uy * 6.0;
+                    let py_offset = ux * 6.0;
+                    let mut head = PathBuilder::fill();
+                    head.move_to(point(
+                        bounds.left() + px(target.0),
+                        bounds.top() + px(target.1),
+                    ));
+                    head.line_to(point(
+                        bounds.left() + px(base_x + px_offset),
+                        bounds.top() + px(base_y + py_offset),
+                    ));
+                    head.line_to(point(
+                        bounds.left() + px(base_x - px_offset),
+                        bounds.top() + px(base_y - py_offset),
+                    ));
+                    head.close();
+                    if let Ok(path) = head.build() {
+                        window.paint_path(path, rgb(theme::MINT));
+                    }
+                },
+            )
+            .size_full(),
+        );
+        let controls = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                action_button("onboarding-skip", "Skip tour", "", false)
+                    .on_click(cx.listener(|this, _, window, cx| this.skip_onboarding(window, cx))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(step.previous().map(|_| {
+                        action_button("onboarding-back", "Back", "", false).on_click(
+                            cx.listener(|this, _, window, cx| this.onboarding_back(window, cx)),
+                        )
+                    }))
+                    .children((!step.requires_action() && step.next().is_some()).then(|| {
+                        action_button("onboarding-next", "Next", "", true).on_click(
+                            cx.listener(|this, _, window, cx| this.onboarding_next(window, cx)),
+                        )
+                    })),
+            );
+        let card = div()
+            .id("onboarding-card")
+            .track_focus(&self.overlay_handle)
+            .absolute()
+            .left(px(card_left))
+            .top(px(card_top))
+            .w(px(card_width))
+            .occlude()
+            .p(px(14.))
+            .rounded_lg()
+            .bg(rgb(theme::PANEL))
+            .border_1()
+            .border_color(theme::tint(theme::MINT, 0x66))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(px(16.))
+                            .child(step.title()),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_size(px(10.))
+                            .text_color(rgb(theme::MUTED_DIM))
+                            .child(format!(
+                                "{} of {}",
+                                step.index() + 1,
+                                OnboardingStep::ORDER.len()
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(step.body()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(rgb(theme::TEXT))
+                    .child(self.onboarding_hint(step)),
+            )
+            .child(controls);
+        let blocker =
+            (!step.requires_action()).then(|| div().absolute().inset_0().occlude().child(div()));
+        let mut layer = div().absolute().inset_0();
+        if let Some(blocker) = blocker {
+            layer = layer.child(blocker);
+        }
+        layer.child(arrow).child(card)
     }
 
     fn render_palette(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -11202,48 +11808,38 @@ impl AppState {
         if let Some(strip) = self.render_publish_status_strip(cx) {
             modal = modal.child(strip);
         }
-        modal
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(8.))
-                    .pt(px(4.))
-                    .child(
-                        action_button("edit-delete", "Delete lap", "", false).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.delete_from_edit(delete_id.clone(), window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(
-                                action_button("edit-cancel", "Close", "Esc", false).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.close_overlay(window, cx)
-                                    }),
-                                ),
-                            )
-                            .child(
-                                action_button("edit-save", "Save details", "↵", true).on_click(
-                                    cx.listener(|this, _, _window, cx| {
-                                        this.commit_edit_lap(cx);
-                                    }),
-                                ),
+        modal.child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .gap(px(8.))
+                .pt(px(4.))
+                .child(
+                    action_button("edit-delete", "Delete lap", "", false).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.delete_from_edit(delete_id.clone(), window, cx)
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            action_button("edit-cancel", "Close", "Esc", false).on_click(
+                                cx.listener(|this, _, window, cx| this.close_overlay(window, cx)),
                             ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .font_family(theme::MONO)
-                    .text_color(rgb(theme::MUTED_DIM))
-                    .child("Tab moves between fields · Enter saves without closing"),
-            )
+                        )
+                        .child(
+                            action_button("edit-save", "Save details", "↵", true).on_click(
+                                cx.listener(|this, _, _window, cx| {
+                                    this.commit_edit_lap(cx);
+                                }),
+                            ),
+                        ),
+                ),
+        )
     }
 
     fn render_export_archive(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -11408,16 +12004,7 @@ impl AppState {
                     .items_center()
                     .gap(px(8.))
                     .pt(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .font_family(theme::MONO)
-                            .text_color(theme::tint(theme::MUTED_DIM, 0x99))
-                            .child(format!(
-                                "↑↓ move · Space toggles · {} export",
-                                mod_shortcut("S")
-                            )),
-                    )
+                    .child(div())
                     .child(
                         div()
                             .flex()
@@ -11703,6 +12290,7 @@ impl Render for AppState {
         match self.overlay {
             Some(Overlay::Palette) => root = root.child(overlay_frame(self.render_palette(cx))),
             Some(Overlay::Help) => root = root.child(overlay_frame(self.render_help())),
+            Some(Overlay::Onboarding) => root = root.child(self.render_onboarding(window, cx)),
             Some(Overlay::ConfirmDelete) => {
                 root = root.child(overlay_frame(self.render_confirm_delete(cx)))
             }
@@ -13169,7 +13757,8 @@ fn load_binding(
     let predicate = context.map(|context| {
         Rc::new(KeyBindingContextPredicate::parse(context).expect("valid key context"))
     });
-    KeyBinding::load(keystroke, action, predicate, false, None, cx).expect("valid key binding")
+    let keystroke = platform_keystroke(keystroke);
+    KeyBinding::load(&keystroke, action, predicate, false, None, cx).expect("valid key binding")
 }
 
 pub(crate) fn bind_keys(cx: &mut App) {
@@ -13812,6 +14401,10 @@ mod tests {
 
     static COUNTER: AtomicU32 = AtomicU32::new(0);
 
+    fn simulate_keys(cx: &mut VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(&platform_keystroke(keys));
+    }
+
     fn temp_paths(name: &str) -> AppPaths {
         let id = COUNTER.fetch_add(1, Ordering::SeqCst);
         let root =
@@ -13820,11 +14413,19 @@ mod tests {
         fs::create_dir_all(root.join("data")).unwrap();
         fs::create_dir_all(root.join("config")).unwrap();
         fs::create_dir_all(root.join("cache")).unwrap();
-        AppPaths {
+        let paths = AppPaths {
             data_dir: root.join("data"),
             config_dir: root.join("config"),
             cache_dir: root.join("cache"),
+        };
+        Settings {
+            onboarding_complete: true,
+            seed_version: SEED_LAPS_VERSION,
+            ..Settings::default()
         }
+        .save(&paths.config_dir.join("settings.json"))
+        .unwrap();
+        paths
     }
 
     fn with_app(paths: AppPaths, test: impl FnOnce(Entity<AppState>, &mut VisualTestContext)) {
@@ -14198,9 +14799,229 @@ mod tests {
     }
 
     #[test]
+    fn platform_modifiers_and_bindings_follow_desktop_os() {
+        assert_eq!(secondary_modifier_for(DesktopOs::Macos), "⌘");
+        assert_eq!(secondary_modifier_for(DesktopOs::Linux), "Super+");
+        assert_eq!(secondary_modifier_for(DesktopOs::Windows), "Ctrl+");
+        assert_eq!(
+            platform_keystroke_for("secondary-shift-k", DesktopOs::Linux),
+            "super-shift-k"
+        );
+        assert_eq!(
+            platform_keystroke_for("secondary-shift-k", DesktopOs::Macos),
+            "secondary-shift-k"
+        );
+        assert_eq!(
+            platform_keystroke_for("secondary-shift-k", DesktopOs::Windows),
+            "secondary-shift-k"
+        );
+        assert_eq!(
+            platform_keystroke_for("secondary-k secondary-1", DesktopOs::Linux),
+            "super-k super-1"
+        );
+    }
+
+    #[test]
+    fn seed_laps_import_once_and_stamp_capture_times() {
+        let paths = temp_paths("seed-direct");
+        let store = LapStore::new(&paths.data_dir);
+        assert!(seed_laps(&store));
+        let ids = store.list_ids();
+        assert_eq!(ids.len(), 2);
+        let old = parse_rfc3339_ms("2026-11-02T00:00:00Z").unwrap();
+        for id in &ids {
+            let record = store.load(id).unwrap();
+            assert!(parse_rfc3339_ms(&record.captured_at).unwrap() > old);
+        }
+        assert!(!seed_laps(&store));
+        assert_eq!(store.list_ids().len(), 2);
+    }
+
+    #[test]
+    fn fresh_install_seeds_laps_and_opens_onboarding() {
+        let paths = temp_paths("onboarding-fresh");
+        Settings::default()
+            .save(&paths.config_dir.join("settings.json"))
+            .unwrap();
+        with_app(paths.clone(), |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::Onboarding));
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Welcome));
+                assert_eq!(app.library.len(), 2);
+                assert!(!app.settings.onboarding_complete);
+                assert_eq!(app.settings.seed_version, SEED_LAPS_VERSION);
+                assert!(!app.settings.analytics_enabled);
+                assert!(app.settings.ps5_ip.is_empty());
+            });
+        });
+        let saved = Settings::load(&paths.config_dir.join("settings.json"));
+        assert_eq!(saved.seed_version, SEED_LAPS_VERSION);
+        assert!(!saved.onboarding_complete);
+    }
+
+    #[test]
+    fn existing_install_skips_onboarding_and_seed_laps() {
+        let paths = temp_paths("onboarding-existing");
+        let settings_path = paths.config_dir.join("settings.json");
+        Settings {
+            first_run_complete: true,
+            onboarding_complete: false,
+            seed_version: 0,
+            ..Settings::default()
+        }
+        .save(&settings_path)
+        .unwrap();
+        with_app(paths.clone(), |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.onboarding_step, None);
+                assert!(app.library.is_empty());
+                assert!(app.settings.onboarding_complete);
+                assert_eq!(app.settings.seed_version, SEED_LAPS_VERSION);
+            });
+        });
+        let saved = Settings::load(&settings_path);
+        assert!(saved.onboarding_complete);
+        assert_eq!(saved.seed_version, SEED_LAPS_VERSION);
+        assert_eq!(LapStore::new(&paths.data_dir).list_ids().len(), 0);
+    }
+
+    #[test]
+    fn onboarding_tour_walks_through_laps_compare_and_palette() {
+        let paths = temp_paths("onboarding-tour");
+        let settings_path = paths.config_dir.join("settings.json");
+        Settings::default().save(&settings_path).unwrap();
+        with_app(paths, |entity, cx| {
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::Onboarding));
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Welcome));
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::OpenLap));
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Player));
+                assert!(app.player.is_some());
+                assert_eq!(app.overlay, Some(Overlay::Onboarding));
+            });
+            cx.update(|_window, cx| {
+                entity.update(cx, |app, cx| app.start_compare_from_player(cx));
+            });
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::ComparePick));
+                assert!(app.compare_mode);
+                assert_eq!(app.overlay, Some(Overlay::Onboarding));
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Compare));
+                assert!(app.compare.is_some());
+                assert_eq!(app.overlay, Some(Overlay::Onboarding));
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Record));
+                assert_eq!(app.section, Section::Record);
+            });
+            simulate_keys(cx, "left");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Compare));
+                assert!(app.compare.is_some());
+            });
+            simulate_keys(cx, "right");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Record));
+                assert_eq!(app.section, Section::Record);
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Community));
+                assert_eq!(app.section, Section::Community);
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Settings));
+                assert_eq!(app.section, Section::Settings);
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::CommandPalette));
+                assert_eq!(app.section, Section::Library);
+            });
+            simulate_keys(cx, "secondary-k");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::Palette));
+                assert_eq!(app.onboarding_step, None);
+                assert!(app.settings.onboarding_complete);
+                assert!(app.settings.first_run_complete);
+            });
+        });
+        assert!(Settings::load(&settings_path).onboarding_complete);
+    }
+
+    #[test]
+    fn onboarding_open_lap_can_use_command_palette_and_escape_skips() {
+        let paths = temp_paths("onboarding-palette-open");
+        Settings::default()
+            .save(&paths.config_dir.join("settings.json"))
+            .unwrap();
+        with_app(paths.clone(), |entity, cx| {
+            simulate_keys(cx, "enter");
+            simulate_keys(cx, "secondary-k");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::Palette));
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::OpenLap));
+            });
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("open selected lap", window, cx)
+                    });
+                });
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Player));
+                assert_eq!(app.overlay, Some(Overlay::Onboarding));
+                assert!(app.player.is_some());
+            });
+            simulate_keys(cx, "escape");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, None);
+                assert_eq!(app.onboarding_step, None);
+                assert!(app.settings.onboarding_complete);
+                assert_eq!(app.section, Section::Library);
+            });
+        });
+    }
+
+    #[test]
+    fn palette_command_replays_welcome_tour() {
+        let paths = temp_paths("onboarding-replay");
+        with_app(paths, |entity, cx| {
+            simulate_keys(cx, "secondary-k");
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.palette_field.update(cx, |field, cx| {
+                        field.set_text("show welcome tour", window, cx)
+                    });
+                });
+            });
+            simulate_keys(cx, "enter");
+            entity.read_with(cx, |app, _| {
+                assert_eq!(app.overlay, Some(Overlay::Onboarding));
+                assert_eq!(app.onboarding_step, Some(OnboardingStep::Welcome));
+                assert!(app.settings.onboarding_complete);
+            });
+        });
+    }
+
+    #[test]
     fn palette_covers_each_command_once_with_unique_labels() {
         let mut labels = HashSet::new();
-        assert_eq!(PaletteCommand::ALL.len(), 106);
+        assert_eq!(PaletteCommand::ALL.len(), 107);
         for command in PaletteCommand::ALL {
             let label = command.label();
             assert!(!label.trim().is_empty());
@@ -14263,7 +15084,7 @@ mod tests {
         let paths = temp_paths("first-run-c-shortcut");
         let settings_path = paths.config_dir.join("settings.json");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("c");
+            simulate_keys(cx, "c");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Record);
                 assert!(app.settings.first_run_complete);
@@ -14278,7 +15099,7 @@ mod tests {
         let paths = temp_paths("first-run-i-shortcut");
         let settings_path = paths.config_dir.join("settings.json");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("i");
+            simulate_keys(cx, "i");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Library);
                 assert_eq!(app.overlay, Some(Overlay::ImportArchive));
@@ -14294,14 +15115,14 @@ mod tests {
     fn first_run_palette_and_sidebar_routes_complete_intro() {
         let paths = temp_paths("first-run-palette-record");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field
                         .update(cx, |field, cx| field.set_text("go to record", window, cx));
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Record);
                 assert!(app.settings.first_run_complete);
@@ -14313,7 +15134,7 @@ mod tests {
 
         let paths = temp_paths("first-run-palette-import");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field.update(cx, |field, cx| {
@@ -14321,7 +15142,7 @@ mod tests {
                     });
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::ImportArchive));
                 assert!(app.settings.first_run_complete);
@@ -14365,7 +15186,7 @@ mod tests {
     fn first_run_enter_opens_record_and_library_with_laps_skips_intro() {
         let paths = temp_paths("first-run-enter");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Record);
                 assert!(app.settings.first_run_complete);
@@ -14423,9 +15244,9 @@ mod tests {
                 assert_eq!(rows[0].lap_id, "lap-newer");
                 assert_eq!(rows[1].lap_id, "lap-older");
             });
-            cx.simulate_keystrokes("down");
+            simulate_keys(cx, "down");
             entity.read_with(cx, |app, _| assert_eq!(app.library_selected, 1));
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 let player = app.player.as_ref().expect("player should open");
                 assert_eq!(player.lap_id, "lap-older");
@@ -14433,18 +15254,18 @@ mod tests {
                 assert_eq!(player.samples.len(), 3);
                 assert!(player.stats.is_some());
             });
-            cx.simulate_keystrokes("space");
+            simulate_keys(cx, "space");
             cx.run_until_parked();
             entity.read_with(cx, |app, _| {
                 assert!(app.player.as_ref().unwrap().clock.playing);
             });
-            cx.simulate_keystrokes("right");
+            simulate_keys(cx, "right");
             entity.read_with(cx, |app, _| {
                 let player = app.player.as_ref().unwrap();
                 assert!(!player.clock.playing);
                 assert_eq!(player.clock.lap_time_ms, 100);
             });
-            cx.simulate_keystrokes("b");
+            simulate_keys(cx, "b");
             entity.read_with(cx, |app, _| assert!(app.player.is_none()));
         });
     }
@@ -14457,13 +15278,13 @@ mod tests {
                 assert!(app.library.is_empty());
                 assert!(app.library_rows(cx).is_empty());
             });
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.read_with(cx, |app, _| {
                 assert!(matches!(app.section, Section::Settings))
             });
-            cx.simulate_keystrokes("secondary-3");
+            simulate_keys(cx, "secondary-3");
             entity.read_with(cx, |app, _| assert!(matches!(app.section, Section::Record)));
-            cx.simulate_keystrokes("secondary-1");
+            simulate_keys(cx, "secondary-1");
             entity.read_with(cx, |app, _| {
                 assert!(matches!(app.section, Section::Library))
             });
@@ -14474,21 +15295,21 @@ mod tests {
     fn overlays_open_and_close_with_keyboard() {
         let paths = temp_paths("overlays");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             entity.read_with(cx, |app, _| assert_eq!(app.overlay, Some(Overlay::Palette)));
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
 
-            cx.simulate_keystrokes("f1");
+            simulate_keys(cx, "f1");
             entity.read_with(cx, |app, _| assert_eq!(app.overlay, Some(Overlay::Help)));
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
 
-            cx.simulate_keystrokes("i");
+            simulate_keys(cx, "i");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::ImportArchive))
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
         });
     }
@@ -14545,7 +15366,7 @@ mod tests {
                 assert_eq!(app.overlay, Some(Overlay::QuitWarning));
                 assert_eq!(app.quit_warning, Some(QuitWarningKind::Quit));
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, None);
                 assert_eq!(app.quit_warning, None);
@@ -14568,7 +15389,7 @@ mod tests {
                     app.open_quit_warning(QuitWarningKind::Quit, window, cx)
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| assert_eq!(app.overlay, None));
             assert!(!runtime.is_running());
             assert!(!runtime.snapshot().connected);
@@ -14609,7 +15430,7 @@ mod tests {
                 assert_eq!(app.overlay, Some(Overlay::QuitWarning));
                 assert_eq!(app.quit_warning, Some(QuitWarningKind::CloseWindow));
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, None);
             });
@@ -14621,7 +15442,7 @@ mod tests {
                     app.open_quit_warning(QuitWarningKind::CloseWindow, window, cx)
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, None);
             });
@@ -14644,14 +15465,14 @@ mod tests {
         let (entity, cx) = app.add_window_view(|window, cx| {
             AppState::new_with_services(services.clone(), window, cx)
         });
-        cx.simulate_keystrokes("secondary-k");
+        simulate_keys(cx, "secondary-k");
         cx.update(|window, cx| {
             entity.update(cx, |app, cx| {
                 app.palette_field
                     .update(cx, |field, cx| field.set_text("Quit LapCraft", window, cx));
             });
         });
-        cx.simulate_keystrokes("enter");
+        simulate_keys(cx, "enter");
         assert_eq!(
             services.try_recv_command(),
             Some(ShellCommand::QuitRequested)
@@ -14670,11 +15491,11 @@ mod tests {
             vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
         );
         with_app(paths.clone(), |entity, cx| {
-            cx.simulate_keystrokes("delete");
+            simulate_keys(cx, "delete");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::ConfirmDelete))
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.overlay, None);
                 assert!(app.library.is_empty());
@@ -14689,7 +15510,7 @@ mod tests {
         let paths = temp_paths("settings");
         let config_path = paths.config_dir.join("settings.json");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             let ps5_focus = entity.read_with(cx, |app, cx| app.ps5_field.read(cx).focus_handle());
             cx.update(|window, cx| window.focus(&ps5_focus, cx));
             cx.update(|window, cx| {
@@ -14698,15 +15519,15 @@ mod tests {
                         .update(cx, |field, cx| field.set_text("192.168.1.50", window, cx));
                 });
             });
-            cx.simulate_keystrokes("enter");
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "enter");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field
                         .update(cx, |field, cx| field.set_text("imperial", window, cx));
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.settings.ps5_ip, "192.168.1.50");
                 assert!(app.settings.imperial_units);
@@ -14901,33 +15722,33 @@ mod tests {
                 screen.start_manual();
                 app.replay_screen = Some(screen);
             });
-            cx.simulate_keystrokes("right");
+            simulate_keys(cx, "right");
             entity.read_with(cx, |app, _| {
                 let screen = app.replay_screen.as_ref().unwrap();
                 assert!(matches!(screen.auto_sync, AutoSyncState::Manual));
                 assert_eq!(screen.lap_start_ms, Some(33));
             });
-            cx.simulate_keystrokes("p");
+            simulate_keys(cx, "p");
             entity.read_with(cx, |app, _| {
                 assert_eq!(
                     app.replay_screen.as_ref().unwrap().replay_preset,
                     ReplayPreset::Compact
                 );
             });
-            cx.simulate_keystrokes("a");
+            simulate_keys(cx, "a");
             entity.read_with(cx, |app, _| {
                 assert!(app.replay_screen.as_ref().unwrap().quality_expanded);
             });
-            cx.simulate_keystrokes("d");
+            simulate_keys(cx, "d");
             entity.read_with(cx, |app, _| {
                 assert!(app.replay_screen.as_ref().unwrap().confirming_discard);
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| {
                 assert!(!app.replay_screen.as_ref().unwrap().confirming_discard);
             });
-            cx.simulate_keystrokes("d");
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "d");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| assert!(app.replay_screen.is_none()));
         });
     }
@@ -14937,12 +15758,12 @@ mod tests {
         let paths = temp_paths("settings-replay");
         let config_path = paths.config_dir.join("settings.json");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             cx.run_until_parked();
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.settings.replay_preset, ReplayPreset::Balanced);
             });
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field.update(cx, |field, cx| {
@@ -14950,7 +15771,7 @@ mod tests {
                     });
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.settings.replay_preset, ReplayPreset::Compact);
             });
@@ -15049,7 +15870,7 @@ mod tests {
         )
         .unwrap();
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("r");
+            simulate_keys(cx, "r");
             entity.read_with(cx, |app, _| {
                 let screen = app.replay_screen.as_ref().expect("replay screen opens");
                 assert_eq!(screen.lap_id, "lap-1");
@@ -15348,31 +16169,31 @@ mod tests {
             );
         }
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("k");
+            simulate_keys(cx, "k");
             entity.read_with(cx, |app, cx| {
                 assert!(app.compare_mode);
                 assert_eq!(app.library_rows(cx).len(), 3);
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.compare_primary_id.as_deref(), Some("lap-other"));
                 assert_eq!(app.library_rows(cx).len(), 0);
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| {
                 assert!(!app.compare_mode);
                 assert!(app.compare_primary_id.is_none());
             });
-            cx.simulate_keystrokes("k");
-            cx.simulate_keystrokes("down");
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "k");
+            simulate_keys(cx, "down");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.compare_primary_id.as_deref(), Some("lap-older"));
                 let rows = app.library_rows(cx);
                 assert_eq!(rows.len(), 1);
                 assert_eq!(rows[0].lap_id, "lap-newer");
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert!(!app.compare_mode);
                 let compare = app.compare.as_ref().expect("compare should open");
@@ -15381,7 +16202,7 @@ mod tests {
                 assert!(compare.reference.replay.is_none());
             });
             cx.run_until_parked();
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| assert!(app.compare.is_none()));
         });
     }
@@ -15451,11 +16272,11 @@ mod tests {
                         .is_some_and(|message| message.contains("Replay could not be opened"))
                 );
             });
-            cx.simulate_keystrokes("space");
+            simulate_keys(cx, "space");
             entity.read_with(cx, |app, _| {
                 assert!(app.player.as_ref().unwrap().clock.playing);
             });
-            cx.simulate_keystrokes("right");
+            simulate_keys(cx, "right");
             entity.read_with(cx, |app, _| {
                 let player = app.player.as_ref().unwrap();
                 assert!(!player.clock.playing);
@@ -15475,7 +16296,7 @@ mod tests {
             vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
         );
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("e");
+            simulate_keys(cx, "e");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::EditLap));
                 assert_eq!(app.edit_lap_id.as_deref(), Some("lap-1"));
@@ -15491,20 +16312,20 @@ mod tests {
                     app.edit_event_kind = EventKind::TimeTrial;
                 });
             });
-            cx.simulate_keystrokes("secondary-shift-t");
-            cx.simulate_keystrokes("secondary-shift-c");
-            cx.simulate_keystrokes("secondary-shift-b");
+            simulate_keys(cx, "secondary-shift-t");
+            simulate_keys(cx, "secondary-shift-c");
+            simulate_keys(cx, "secondary-shift-b");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.edit_tyre, Some(TyreCompound::ComfortHard));
                 assert_eq!(app.edit_tcs, Some(0));
                 assert_eq!(app.edit_brake_balance, Some(-5));
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::EditLap));
                 assert!(app.notice.as_ref().unwrap().text.contains("saved"));
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| {
                 assert!(app.overlay.is_none());
                 assert_eq!(app.edit_lap_id, None);
@@ -15537,7 +16358,7 @@ mod tests {
         store.save("lap-1", &record).unwrap();
         let config_path = paths.config_dir.join("settings.json");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("e");
+            simulate_keys(cx, "e");
             entity.read_with(cx, |app, _| {
                 assert!(app.overlay.is_none());
                 assert!(app.notice.as_ref().unwrap().text.contains("read-only"));
@@ -15568,21 +16389,21 @@ mod tests {
             );
         }
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-e");
+            simulate_keys(cx, "secondary-e");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::ExportArchive));
                 assert_eq!(app.export_selected.len(), 2);
             });
-            cx.simulate_keystrokes("space");
+            simulate_keys(cx, "space");
             entity.read_with(cx, |app, _| assert_eq!(app.export_selected.len(), 1));
-            cx.simulate_keystrokes("secondary-shift-a");
+            simulate_keys(cx, "secondary-shift-a");
             entity.read_with(cx, |app, _| assert!(app.export_selected.is_empty()));
-            cx.simulate_keystrokes("secondary-a");
+            simulate_keys(cx, "secondary-a");
             entity.read_with(cx, |app, _| assert_eq!(app.export_selected.len(), 2));
-            cx.simulate_keystrokes("down");
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "down");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| assert_eq!(app.export_selected.len(), 1));
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| assert!(app.overlay.is_none()));
         });
     }
@@ -15608,7 +16429,7 @@ mod tests {
             );
         }
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-e");
+            simulate_keys(cx, "secondary-e");
             entity.update(cx, |app, _| {
                 app.export_selected.remove("lap-older");
                 app.export_selected_index = 0;
@@ -15660,7 +16481,7 @@ mod tests {
             vec![sample_at(0, 10.0), sample_at(500, 20.0)],
         );
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-shift-x");
+            simulate_keys(cx, "secondary-shift-x");
             cx.simulate_new_path_selection({
                 let target = target.clone();
                 move |_| Some(target.clone())
@@ -15764,12 +16585,12 @@ mod tests {
         let paths = temp_paths("settings-display");
         let config_path = paths.config_dir.join("settings.json");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.settings.default_playback_speed, 1.0);
                 assert_eq!(app.settings.chart_window_seconds, 5);
             });
-            cx.simulate_keystrokes("shift-v");
+            simulate_keys(cx, "shift-v");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.settings.default_playback_speed, 1.5);
             });
@@ -15786,8 +16607,8 @@ mod tests {
                 windows.push(entity.read_with(cx, |app, _| app.settings.chart_window_seconds));
             }
             assert_eq!(windows, vec![2, 3, 5, 10, 2]);
-            cx.simulate_keystrokes("u");
-            cx.simulate_keystrokes("shift-h");
+            simulate_keys(cx, "u");
+            simulate_keys(cx, "shift-h");
             entity.read_with(cx, |app, _| {
                 assert!(app.settings.imperial_units);
                 assert!(!app.settings.telemetry_hud);
@@ -15805,13 +16626,13 @@ mod tests {
         let paths = temp_paths("settings-capture-library");
         let config_path = paths.config_dir.join("settings.json");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.read_with(cx, |app, _| {
                 assert!(app.settings.open_edit_after_capture);
                 assert_eq!(app.settings.library_grouping, LibraryGrouping::Event);
             });
-            cx.simulate_keystrokes("shift-a");
-            cx.simulate_keystrokes("shift-g");
+            simulate_keys(cx, "shift-a");
+            simulate_keys(cx, "shift-g");
             entity.read_with(cx, |app, _| {
                 assert!(!app.settings.open_edit_after_capture);
                 assert_eq!(app.settings.library_grouping, LibraryGrouping::Track);
@@ -15833,6 +16654,8 @@ mod tests {
         let config_path = paths.config_dir.join("settings.json");
         Settings {
             hide_from_dock: true,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&config_path)
@@ -15841,14 +16664,14 @@ mod tests {
         with_app_platform(paths, activation.clone(), true, |entity, cx| {
             entity.read_with(cx, |app, _| assert!(app.settings.hide_from_dock));
             assert_eq!(activation.calls(), vec![true]);
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field
                         .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert!(!app.settings.hide_from_dock);
                 assert!(
@@ -15871,14 +16694,14 @@ mod tests {
         with_app_platform(paths, activation.clone(), true, |entity, cx| {
             fs::remove_dir_all(&config_dir).unwrap();
             fs::write(&config_dir, b"not a directory").unwrap();
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field
                         .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert!(!app.settings.hide_from_dock);
                 let notice = app.notice.as_ref().expect("save error notice");
@@ -15905,14 +16728,14 @@ mod tests {
                         .is_some()
                 );
             });
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field
                         .update(cx, |field, cx| field.set_text("hide from dock", window, cx));
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 assert!(!app.settings.hide_from_dock);
                 assert!(
@@ -15933,8 +16756,8 @@ mod tests {
         let cache_dir = paths.cache_dir.clone();
         let transport = FakeTransport::new([fake_ok(r#"{"result":[]}"#)]);
         with_app_transport(paths, transport.clone(), |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
-            cx.simulate_keystrokes("shift-e");
+            simulate_keys(cx, "secondary-4");
+            simulate_keys(cx, "shift-e");
             drive_app(&entity, cx);
             entity.read_with(cx, |app, _| {
                 assert!(app.settings.event_tags);
@@ -15965,7 +16788,7 @@ mod tests {
             fake_ok(r#"{"data":[]}"#),
         ]);
         with_app_transport(paths, transport.clone(), |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.update(cx, |app, cx| {
                 app.gridstats_key = Some("key_test".to_owned());
                 app.refresh_events_manual(cx);
@@ -16006,7 +16829,7 @@ mod tests {
         cache_store.save(&original).unwrap();
         let transport = FakeTransport::new([Err("offline".to_owned())]);
         with_app_transport(paths, transport, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.update(cx, |app, cx| app.refresh_events_manual(cx));
             drive_app(&entity, cx);
             entity.read_with(cx, |app, _| {
@@ -16030,7 +16853,7 @@ mod tests {
         let paths = temp_paths("settings-owner");
         let config_dir = paths.config_dir.clone();
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.set_owner_field_text("  owner_test  ", window, cx);
@@ -16058,7 +16881,7 @@ mod tests {
             r#"{"drivers":[{"PSN_ID":"driver_test","Nickname":"Alpha","DR":"B","SR":"S","country_code":"jp"}]}"#,
         )]);
         with_app_transport(paths, transport.clone(), |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.gridstats_key = Some("key_test".to_owned());
@@ -16129,7 +16952,7 @@ mod tests {
         set_lap_driver(&paths, "lap-a", "driver_a");
         set_lap_driver(&paths, "lap-b", "driver_b");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.owner_field.read(cx).content(), "driver_a");
             });
@@ -16156,7 +16979,7 @@ mod tests {
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::RemoveProfile));
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.overlay, None);
                 assert_eq!(app.profile_book.owner_psn, None);
@@ -16207,7 +17030,7 @@ mod tests {
         set_lap_driver(&paths, "lap-a", "driver_a");
         set_lap_driver(&paths, "lap-b", "driver_b");
         with_app_transport(paths, transport.clone(), |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.update(cx, |app, cx| {
                 app.gridstats_key = Some("key_test".to_owned());
                 assert_eq!(app.stale_profile_count(), 2);
@@ -16259,6 +17082,8 @@ mod tests {
         let paths = temp_paths("events-startup");
         Settings {
             event_tags: true,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&paths.config_dir.join("settings.json"))
@@ -16285,6 +17110,8 @@ mod tests {
         let paths = temp_paths("events-library-entry");
         Settings {
             event_tags: true,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&paths.config_dir.join("settings.json"))
@@ -16310,8 +17137,8 @@ mod tests {
                     events: Vec::new(),
                 })
                 .unwrap();
-            cx.simulate_keystrokes("secondary-4");
-            cx.simulate_keystrokes("secondary-1");
+            simulate_keys(cx, "secondary-4");
+            simulate_keys(cx, "secondary-1");
             drive_app(&entity, cx);
             entity.read_with(cx, |app, _| {
                 assert!(app.event_cache.polyphony_fetched_at_ms > 0);
@@ -16327,6 +17154,8 @@ mod tests {
         let paths = temp_paths("events-secret-retry");
         Settings {
             event_tags: true,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&paths.config_dir.join("settings.json"))
@@ -16399,6 +17228,8 @@ mod tests {
         let paths = temp_paths("events-secret-race");
         Settings {
             event_tags: true,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&paths.config_dir.join("settings.json"))
@@ -16675,7 +17506,7 @@ mod tests {
         let config_path = paths.config_dir.join("settings.json");
         let profiles_path = paths.config_dir.join("driver-profiles.json");
         with_app_services(paths, secrets.clone(), |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.toggle_units(cx);
@@ -16721,7 +17552,7 @@ mod tests {
             r#"{"drivers":[{"PSN_ID":"driver_test","Nickname":"Session Driver","DR":"A","SR":"S","country_code":"JP"}]}"#,
         )]);
         with_app_services(paths, secrets.clone(), |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.set_test_transport(transport.clone());
@@ -16840,7 +17671,7 @@ mod tests {
                 assert_eq!(app.gridstats_key.as_deref(), Some("old_key"));
                 assert!(app.credential_store_may_hold_key);
             });
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.set_gridstats_field_text("new_key", window, cx);
@@ -16893,7 +17724,7 @@ mod tests {
         let paths = temp_paths("settings-secret-session-clear");
         let secrets = Arc::new(MemorySecretStore::failing());
         with_app_services(paths, secrets.clone(), |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.set_gridstats_field_text("session_only_key", window, cx);
@@ -16932,7 +17763,7 @@ mod tests {
                 assert!(!app.key_storage_available);
                 assert!(!app.credential_store_may_hold_key);
             });
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.set_gridstats_field_text("session_key", window, cx);
@@ -17034,17 +17865,17 @@ mod tests {
             r#"{"drivers":[{"PSN_ID":"driver_b","Nickname":"Beta Updated","DR":"A","SR":"S","country_code":"GB"}]}"#,
         )]);
         with_app_transport(paths, transport.clone(), |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.update(cx, |app, _| {
                 app.gridstats_key = Some("key_test".to_owned());
             });
             entity.read_with(cx, |app, _| assert_eq!(app.profile_selected, 0));
-            cx.simulate_keystrokes("shift-s");
+            simulate_keys(cx, "shift-s");
             entity.read_with(cx, |app, _| assert_eq!(app.profile_selected, 1));
-            cx.simulate_keystrokes("shift-z");
+            simulate_keys(cx, "shift-z");
             entity.read_with(cx, |app, _| assert_eq!(app.profile_selected, 0));
-            cx.simulate_keystrokes("shift-s");
-            cx.simulate_keystrokes("shift-y");
+            simulate_keys(cx, "shift-s");
+            simulate_keys(cx, "shift-y");
             drive_app(&entity, cx);
             entity.read_with(cx, |app, _| {
                 assert_eq!(
@@ -17058,12 +17889,12 @@ mod tests {
                 requests[0].url,
                 "https://gt-gridstats.com/api/racers/driver_b"
             );
-            cx.simulate_keystrokes("shift-m");
+            simulate_keys(cx, "shift-m");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::RemoveProfile));
                 assert_eq!(app.pending_remove_psn.as_deref(), Some("driver_b"));
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, cx| {
                 assert!(app.overlay.is_none());
                 assert!(app.profile_book.profile("driver_b").is_none());
@@ -17148,7 +17979,7 @@ mod tests {
         let paths = temp_paths("settings-about");
         let config_path = paths.config_dir.join("settings.json");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.update(cx, |app, cx| {
                 for _ in 0..7 {
                     app.tap_version(cx);
@@ -17157,7 +17988,7 @@ mod tests {
             entity.read_with(cx, |app, _| {
                 assert!(app.settings.developer_tools);
             });
-            cx.simulate_keystrokes("shift-j");
+            simulate_keys(cx, "shift-j");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.settings.analytics_internal, Some(true));
             });
@@ -17170,7 +18001,7 @@ mod tests {
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::ImportArchive));
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.open_export_from_settings(window, cx);
@@ -17179,7 +18010,7 @@ mod tests {
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::ExportArchive));
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.update(cx, |app, cx| {
                 app.open_data_source(GRIDSTATS_URL, cx);
             });
@@ -17203,12 +18034,12 @@ mod tests {
     fn settings_data_source_palette_and_shortcuts_open_urls() {
         let paths = temp_paths("settings-data-sources");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
-            cx.simulate_keystrokes("shift-l");
+            simulate_keys(cx, "secondary-4");
+            simulate_keys(cx, "shift-l");
             assert_eq!(cx.opened_url().as_deref(), Some(GRIDSTATS_URL));
-            cx.simulate_keystrokes("shift-t");
+            simulate_keys(cx, "shift-t");
             assert_eq!(cx.opened_url().as_deref(), Some(GRAN_TURISMO_URL));
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field.update(cx, |field, cx| {
@@ -17216,9 +18047,9 @@ mod tests {
                     });
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             assert_eq!(cx.opened_url().as_deref(), Some(GRIDSTATS_URL));
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field.update(cx, |field, cx| {
@@ -17226,7 +18057,7 @@ mod tests {
                     });
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             assert_eq!(cx.opened_url().as_deref(), Some(GRAN_TURISMO_URL));
         });
     }
@@ -17235,11 +18066,12 @@ mod tests {
     fn settings_keyboard_typing_in_fields_does_not_fire_settings_or_navigation_shortcuts() {
         let paths = temp_paths("settings-keyboard");
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             let owner_focus =
                 entity.read_with(cx, |app, cx| app.owner_field.read(cx).focus_handle());
             cx.update(|window, cx| window.focus(&owner_focus, cx));
-            cx.simulate_keystrokes(
+            simulate_keys(
+                cx,
                 "e r p o f k c u v w a g d i x j s b h n z shift-e shift-r shift-p shift-o shift-f shift-k shift-c shift-u shift-v shift-w shift-a shift-g shift-d shift-i shift-x shift-j shift-l shift-t",
             );
             entity.read_with(cx, |app, _| {
@@ -17258,7 +18090,8 @@ mod tests {
             let key_focus =
                 entity.read_with(cx, |app, cx| app.gridstats_field.read(cx).focus_handle());
             cx.update(|window, cx| window.focus(&key_focus, cx));
-            cx.simulate_keystrokes(
+            simulate_keys(
+                cx,
                 "e r p o f k c u v w a g d i x j s b h n z shift-e shift-r shift-p shift-o shift-f shift-k shift-c shift-u shift-v shift-w shift-a shift-g shift-d shift-i shift-x shift-j shift-l shift-t",
             );
             entity.read_with(cx, |app, _| {
@@ -17453,7 +18286,7 @@ mod tests {
         });
         let window_runtime = entity.read_with(cx, |app, _| app.capture_runtime());
         assert!(Arc::ptr_eq(&window_runtime, &runtime));
-        cx.simulate_keystrokes("secondary-n");
+        simulate_keys(cx, "secondary-n");
         assert_eq!(services.try_recv_command(), Some(ShellCommand::FocusWindow));
     }
 
@@ -17567,7 +18400,7 @@ mod tests {
                         .is_some_and(|notice| notice.text.contains("Lap saved"))
                 );
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.update(cx, |app, cx| app.toggle_open_edit_after_capture(cx));
             save_lap(
                 &paths,
@@ -17621,7 +18454,7 @@ mod tests {
                 assert_eq!(app.overlay, Some(Overlay::EditLap));
                 assert_eq!(app.edit_lap_id.as_deref(), Some("lap-3"));
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.update(cx, |app, cx| {
                 let index = app
                     .library_rows(cx)
@@ -17630,7 +18463,7 @@ mod tests {
                     .unwrap();
                 app.library_selected = index;
             });
-            cx.simulate_keystrokes("e");
+            simulate_keys(cx, "e");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::EditLap));
                 assert_eq!(app.edit_lap_id.as_deref(), Some("lap-3"));
@@ -17678,41 +18511,41 @@ mod tests {
             vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
         );
         with_app(paths, |entity, cx| {
-            cx.simulate_keystrokes("e");
+            simulate_keys(cx, "e");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::EditLap));
                 assert_eq!(app.edit_event_suggestions.len(), 2);
                 assert_eq!(app.edit_event_suggestions[0].id, "event-a");
                 assert_eq!(app.edit_driver_suggestions.len(), 2);
             });
-            cx.simulate_keystrokes("secondary-shift-v");
+            simulate_keys(cx, "secondary-shift-v");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.edit_event_field.read(cx).content(), "Time Trial A");
                 assert_eq!(app.edit_event_kind, EventKind::TimeTrial);
             });
-            cx.simulate_keystrokes("secondary-shift-v");
+            simulate_keys(cx, "secondary-shift-v");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.edit_event_field.read(cx).content(), "Daily Race B");
                 assert_eq!(app.edit_event_kind, EventKind::Daily);
             });
-            cx.simulate_keystrokes("secondary-shift-v");
+            simulate_keys(cx, "secondary-shift-v");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.edit_event_field.read(cx).content(), "Time Trial A");
                 assert_eq!(app.edit_event_kind, EventKind::TimeTrial);
             });
-            cx.simulate_keystrokes("secondary-shift-d");
+            simulate_keys(cx, "secondary-shift-d");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.edit_driver_field.read(cx).content(), "driver_alpha");
             });
-            cx.simulate_keystrokes("secondary-shift-d");
+            simulate_keys(cx, "secondary-shift-d");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.edit_driver_field.read(cx).content(), "driver_beta");
             });
-            cx.simulate_keystrokes("secondary-shift-d");
+            simulate_keys(cx, "secondary-shift-d");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.edit_driver_field.read(cx).content(), "driver_alpha");
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 let record = app.store.load("lap-1").unwrap();
                 let event = record.event.unwrap();
@@ -17722,9 +18555,9 @@ mod tests {
                 assert!(!event.auto);
                 assert_eq!(record.driver_psn_id.as_deref(), Some("driver_alpha"));
             });
-            cx.simulate_keystrokes("escape");
-            cx.simulate_keystrokes("e");
-            cx.simulate_keystrokes("secondary-shift-v");
+            simulate_keys(cx, "escape");
+            simulate_keys(cx, "e");
+            simulate_keys(cx, "secondary-shift-v");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.edit_event_field.update(cx, |field, cx| {
@@ -17732,12 +18565,12 @@ mod tests {
                     });
                 });
             });
-            cx.simulate_keystrokes("secondary-shift-e");
+            simulate_keys(cx, "secondary-shift-e");
             entity.read_with(cx, |app, cx| {
                 assert_eq!(app.edit_event_kind, EventKind::Championship);
                 assert_eq!(app.edit_event_field.read(cx).content(), "Custom Endurance");
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 let event = app.store.load("lap-1").unwrap().event.unwrap();
                 assert_eq!(event.kind, EventKind::Championship);
@@ -17908,7 +18741,7 @@ mod tests {
         book.save(profile("driver_two", "Driver Two"));
         save_profile_book(&source, &book);
         with_app(source, |entity, cx| {
-            cx.simulate_keystrokes("secondary-e");
+            simulate_keys(cx, "secondary-e");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| app.start_export_archive(window, cx));
             });
@@ -18037,7 +18870,14 @@ mod tests {
         let settings_before = paths.config_dir.join("settings.json");
         with_app(paths.clone(), |entity, cx| {
             entity.read_with(cx, |app, _| {
-                assert_eq!(app.settings, Settings::default());
+                assert_eq!(
+                    app.settings,
+                    Settings {
+                        onboarding_complete: true,
+                        seed_version: 1,
+                        ..Settings::default()
+                    }
+                );
             });
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
@@ -18048,14 +18888,21 @@ mod tests {
                 assert!(app.replay_screen.is_none());
                 assert!(app.overlay.is_none());
                 assert!(!app.capture.is_running());
-                assert_eq!(app.settings, Settings::default());
+                assert_eq!(
+                    app.settings,
+                    Settings {
+                        onboarding_complete: true,
+                        seed_version: 1,
+                        ..Settings::default()
+                    }
+                );
                 assert!(
                     app.notice
                         .as_ref()
                         .is_some_and(|notice| notice.text.contains("Select a lap"))
                 );
             });
-            assert!(!settings_before.exists());
+            assert!(settings_before.exists());
         });
     }
 
@@ -18724,6 +19571,8 @@ mod tests {
         let paths = temp_paths("update-interval-recent");
         Settings {
             update_last_checked_ms: current_time_ms() - 1_000,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&paths.config_dir.join("settings.json"))
@@ -18758,6 +19607,8 @@ mod tests {
             update_last_checked_ms: current_time_ms()
                 - lapcraft_app::UPDATE_CHECK_INTERVAL_MS
                 - 1_000,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&paths.config_dir.join("settings.json"))
@@ -18804,7 +19655,7 @@ mod tests {
                 Settings::load(&paths.config_dir.join("settings.json")).update_last_checked_ms > 0
             );
 
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field.update(cx, |field, cx| {
@@ -18812,7 +19663,7 @@ mod tests {
                     });
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             drive_app(&entity, cx);
             assert_eq!(transport.requests().len(), 2);
             entity.read_with(cx, |app, _| {
@@ -19122,7 +19973,7 @@ mod tests {
                 filter_palette("check for updates"),
                 vec![PaletteCommand::CheckForUpdates]
             );
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             cx.update(|window, cx| {
                 entity.update(cx, |app, cx| {
                     app.palette_field.update(cx, |field, cx| {
@@ -19130,7 +19981,7 @@ mod tests {
                     });
                 });
             });
-            cx.simulate_keystrokes("enter");
+            simulate_keys(cx, "enter");
             entity.read_with(cx, |app, _| {
                 let notice = app.notice.as_ref().expect("unavailable notice");
                 assert_eq!(notice.kind, NoticeKind::Info);
@@ -19147,6 +19998,8 @@ mod tests {
         let paths = temp_paths("update-up-to-date");
         Settings {
             update_last_checked_ms: current_time_ms() - 1_000,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&paths.config_dir.join("settings.json"))
@@ -19180,6 +20033,8 @@ mod tests {
         let last_checked = 999_000_i64;
         Settings {
             update_last_checked_ms: last_checked,
+            onboarding_complete: true,
+            seed_version: 1,
             ..Settings::default()
         }
         .save(&paths.config_dir.join("settings.json"))
@@ -19264,11 +20119,11 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(5));
             }
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
             });
-            cx.simulate_keystrokes("f1");
+            simulate_keys(cx, "f1");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
                 assert!(matches!(
@@ -19276,7 +20131,7 @@ mod tests {
                     UpdateStatus::Downloading { .. }
                 ));
             });
-            cx.simulate_keystrokes("secondary-4");
+            simulate_keys(cx, "secondary-4");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.section, Section::Library);
                 assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
@@ -19314,15 +20169,15 @@ mod tests {
                 assert!(app.update_coordinator.begin_download());
                 assert!(app.update_coordinator.begin_install());
             });
-            cx.simulate_keystrokes("secondary-k");
+            simulate_keys(cx, "secondary-k");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
             });
-            cx.simulate_keystrokes("f1");
+            simulate_keys(cx, "f1");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
             });
-            cx.simulate_keystrokes("escape");
+            simulate_keys(cx, "escape");
             entity.read_with(cx, |app, _| {
                 assert_eq!(app.overlay, Some(Overlay::UpdatePrompt));
             });

@@ -276,6 +276,8 @@ fn settings_round_trip_with_safe_defaults() {
     assert!(!defaults.analytics_enabled);
     assert_eq!(defaults.ps5_ip, "");
     assert!(!defaults.first_run_complete);
+    assert!(!defaults.onboarding_complete);
+    assert_eq!(defaults.seed_version, 0);
 
     let mut settings = Settings::default();
     assert!(!settings.set_ps5_ip("not-an-ip"));
