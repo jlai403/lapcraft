@@ -167,7 +167,7 @@ jobs:
       - name: Compute version
         id: version
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/crates/lapcraft/Cargo.toml | head -1)
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad desktop version $version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=desktop-v$version" >> "$GITHUB_OUTPUT"

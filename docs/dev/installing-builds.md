@@ -130,7 +130,7 @@ Build inputs for both channels:
 
 The desktop workspace package version in `desktop/Cargo.toml` is the single version source for the binary, about screen and package scripts. CI extract that version and set `LAPCRAFT_BUILD_NUMBER` from the commit count before building.
 
-CI builds the preview DMG and AppImage on pull requests and `main`; `Desktop package` workflow dispatch can select `stable`. The workflow reads optional repository variables `LAPCRAFT_UPDATE_PUBLIC_KEY`, or channel-specific `LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW` and `LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE`.
+CI builds the preview DMG on push to `main` and on manual `Desktop` workflow dispatch from `main`; pull requests run the desktop checks and tests without packaging. The workflow reads optional repository variables `LAPCRAFT_UPDATE_PUBLIC_KEY`, or channel-specific `LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW` and `LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE`.
 
 ### Windows
 

@@ -135,10 +135,11 @@ jobs:
 
   package-macos:
     name: desktop-package-macos
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: macos-15-intel
     timeout-minutes: 60
     concurrency:
-      group: desktop-package-${{ github.event.pull_request.number || github.ref }}
+      group: desktop-package-${{ github.ref }}
       cancel-in-progress: true
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -186,7 +187,7 @@ jobs:
         env:
           FFMPEG_PREFIX: ${{ github.workspace }}/desktop/.ffmpeg-arm64
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/crates/lapcraft/Cargo.toml | head -1)
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
           ./desktop/scripts/package-macos.sh \
             desktop/target/aarch64-apple-darwin/release/lapcraft \
             "$version" \
