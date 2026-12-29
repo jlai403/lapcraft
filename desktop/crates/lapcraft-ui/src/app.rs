@@ -673,6 +673,7 @@ fn filter_palette(query: &str) -> Vec<PaletteCommand> {
 
 struct PlayerVisuals {
     speed: Vec<(f32, f32)>,
+    gear: Vec<(f32, f32)>,
     throttle: Vec<(f32, f32)>,
     brake: Vec<(f32, f32)>,
     track: Vec<(f32, f32)>,
@@ -1175,12 +1176,19 @@ fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> 
         .map(|sample| sample.speed_mps)
         .fold(1.0f32, f32::max)
         .max(1.0);
+    let max_gear = samples
+        .iter()
+        .map(|sample| sample.gear.max(0) as f32)
+        .fold(1.0f32, f32::max)
+        .max(1.0);
     let mut speed = Vec::new();
+    let mut gear = Vec::new();
     let mut throttle = Vec::new();
     let mut brake = Vec::new();
     let mut push = |sample: &Sample| {
         let x = x_of(sample);
         speed.push((x, (sample.speed_mps / max_speed).clamp(0.0, 1.0)));
+        gear.push((x, (sample.gear.max(0) as f32 / max_gear).clamp(0.0, 1.0)));
         throttle.push((x, (sample.throttle as f32 / 255.0).clamp(0.0, 1.0)));
         brake.push((x, (sample.brake as f32 / 255.0).clamp(0.0, 1.0)));
     };
@@ -1247,6 +1255,7 @@ fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> 
     }
     PlayerVisuals {
         speed,
+        gear,
         throttle,
         brake,
         track,
@@ -9081,12 +9090,14 @@ impl AppState {
             )
             .child(if !primary.samples.is_empty() {
                 chart_panel(
-                    primary.visuals.speed.clone(),
+                    vec![ChartTrace::new(
+                        primary.visuals.speed.clone(),
+                        theme::CYAN,
+                        true,
+                    )],
                     primary_ms,
                     primary.duration_ms,
                     self.settings.chart_window_seconds,
-                    theme::CYAN,
-                    true,
                 )
             } else {
                 empty_chart("No telemetry samples stored for this lap")
@@ -9117,12 +9128,14 @@ impl AppState {
             )
             .child(if !reference.samples.is_empty() {
                 chart_panel(
-                    reference.visuals.speed.clone(),
+                    vec![ChartTrace::new(
+                        reference.visuals.speed.clone(),
+                        theme::AMBER,
+                        true,
+                    )],
                     reference_ms,
                     reference.duration_ms,
                     self.settings.chart_window_seconds,
-                    theme::AMBER,
-                    true,
                 )
             } else {
                 empty_chart("No telemetry samples stored for this lap")
@@ -9777,28 +9790,42 @@ impl AppState {
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(13.))
-                                    .child("Speed"),
+                                    .child("Pedals"),
                             )
                             .child(
                                 div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme::MUTED))
-                                    .child(format!(
-                                        "{speed_text} {unit}",
-                                        unit = speed_unit(imperial)
-                                    )),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(12.))
+                                    .child(legend_dot("Throttle", theme::MINT))
+                                    .child(legend_dot("Brake", theme::RED)),
                             ),
                     )
                     .child(if has_samples {
-                        chart_panel(
-                            player.visuals.speed.clone(),
-                            player.telemetry_ms(),
-                            player.duration_ms,
-                            self.settings.chart_window_seconds,
-                            theme::CYAN,
-                            true,
-                        )
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(chart_panel(
+                                vec![ChartTrace::new(
+                                    player.visuals.throttle.clone(),
+                                    theme::MINT,
+                                    false,
+                                )],
+                                player.telemetry_ms(),
+                                player.duration_ms,
+                                self.settings.chart_window_seconds,
+                            ))
+                            .child(chart_panel(
+                                vec![ChartTrace::new(
+                                    player.visuals.brake.clone(),
+                                    theme::RED,
+                                    false,
+                                )],
+                                player.telemetry_ms(),
+                                player.duration_ms,
+                                self.settings.chart_window_seconds,
+                            ))
                     } else {
                         empty_chart("No telemetry samples stored for this lap")
                     }),
@@ -9818,38 +9845,36 @@ impl AppState {
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(13.))
-                                    .child("Pedals"),
+                                    .child("Speed / Gear"),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(12.))
-                                    .child(legend_dot("Throttle", theme::MINT))
-                                    .child(legend_dot("Brake", theme::RED)),
+                                    .gap(px(10.))
+                                    .child(legend_dot("Gear", theme::AMBER))
+                                    .child(
+                                        div()
+                                            .font_family(theme::MONO)
+                                            .text_size(px(12.))
+                                            .text_color(rgb(theme::MUTED))
+                                            .child(format!(
+                                                "{speed_text} {unit}",
+                                                unit = speed_unit(imperial)
+                                            )),
+                                    ),
                             ),
                     )
                     .child(if has_samples {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(chart_panel(
-                                player.visuals.throttle.clone(),
-                                player.telemetry_ms(),
-                                player.duration_ms,
-                                self.settings.chart_window_seconds,
-                                theme::MINT,
-                                false,
-                            ))
-                            .child(chart_panel(
-                                player.visuals.brake.clone(),
-                                player.telemetry_ms(),
-                                player.duration_ms,
-                                self.settings.chart_window_seconds,
-                                theme::RED,
-                                false,
-                            ))
+                        chart_panel(
+                            vec![
+                                ChartTrace::new(player.visuals.speed.clone(), theme::CYAN, true),
+                                ChartTrace::new(player.visuals.gear.clone(), theme::AMBER, false),
+                            ],
+                            player.telemetry_ms(),
+                            player.duration_ms,
+                            self.settings.chart_window_seconds,
+                        )
                     } else {
                         empty_chart("No telemetry samples stored for this lap")
                     }),
@@ -12041,22 +12066,47 @@ fn chart_window_series(
         .collect()
 }
 
-fn chart_panel(
+#[derive(Clone)]
+struct ChartTrace {
     series: Vec<(f32, f32)>,
-    cursor_ms: i32,
-    duration_ms: i32,
-    window_seconds: i32,
     color: u32,
     filled: bool,
-) -> Div {
-    let series = chart_window_series(&series, cursor_ms, duration_ms, window_seconds);
-    let cursor = 0.5f32;
-    let tint = match color {
+}
+
+impl ChartTrace {
+    fn new(series: Vec<(f32, f32)>, color: u32, filled: bool) -> Self {
+        Self {
+            series,
+            color,
+            filled,
+        }
+    }
+}
+
+fn chart_tint(color: u32) -> gpui::Rgba {
+    match color {
         theme::CYAN => theme::tint(0x38bdf8, 0x20),
         theme::RED => theme::tint(0xf43f5e, 0x20),
         theme::AMBER => theme::tint(0xfbbf24, 0x20),
         _ => theme::tint(0x34d399, 0x20),
-    };
+    }
+}
+
+fn chart_panel(
+    traces: Vec<ChartTrace>,
+    cursor_ms: i32,
+    duration_ms: i32,
+    window_seconds: i32,
+) -> Div {
+    let traces: Vec<ChartTrace> = traces
+        .into_iter()
+        .map(|trace| ChartTrace {
+            series: chart_window_series(&trace.series, cursor_ms, duration_ms, window_seconds),
+            ..trace
+        })
+        .collect();
+    let filled = traces.iter().any(|trace| trace.filled);
+    let cursor = 0.5f32;
     div()
         .w_full()
         .h(px(if filled { 104. } else { 58. }))
@@ -12066,9 +12116,9 @@ fn chart_panel(
         .border_color(rgb(theme::BORDER_SOFT))
         .child(
             canvas(
-                move |bounds, _window, _cx| (bounds, series, cursor, color, filled, tint),
+                move |bounds, _window, _cx| (bounds, traces, cursor),
                 |_bounds, data, window, _cx| {
-                    let (bounds, series, cursor, color, filled, tint) = data;
+                    let (bounds, traces, cursor) = data;
                     let width = bounds.size.width.as_f32();
                     let height = bounds.size.height.as_f32();
                     for step in 1..4 {
@@ -12078,15 +12128,19 @@ fn chart_panel(
                             rgb(theme::BORDER_SOFT),
                         ));
                     }
-                    if series.len() >= 2 {
-                        if filled {
+                    for trace in &traces {
+                        let series = &trace.series;
+                        if series.len() < 2 {
+                            continue;
+                        }
+                        if trace.filled {
                             let mut fill_builder = PathBuilder::fill();
                             let first = series[0];
                             fill_builder.move_to(point(
                                 bounds.left() + px(first.0 * width),
                                 bounds.bottom(),
                             ));
-                            for (x, y) in &series {
+                            for (x, y) in series {
                                 fill_builder.line_to(point(
                                     bounds.left() + px(x * width),
                                     bounds.bottom() - px(y * height),
@@ -12099,7 +12153,7 @@ fn chart_panel(
                             ));
                             fill_builder.close();
                             if let Ok(path) = fill_builder.build() {
-                                window.paint_path(path, tint);
+                                window.paint_path(path, chart_tint(trace.color));
                             }
                         }
                         let mut stroke = PathBuilder::stroke(px(2.));
@@ -12115,7 +12169,7 @@ fn chart_panel(
                             }
                         }
                         if let Ok(path) = stroke.build() {
-                            window.paint_path(path, rgb(color));
+                            window.paint_path(path, rgb(trace.color));
                         }
                     }
                     let cursor_x = bounds.left() + px(cursor.clamp(0.0, 1.0) * width);
@@ -15024,16 +15078,22 @@ mod tests {
         record.end_tick_nanos = 1_000_000_000;
         let empty = build_visuals(&[], 0, 1_000_000_000, 1000);
         assert!(empty.speed.is_empty());
+        assert!(empty.gear.is_empty());
         assert!(empty.track.is_empty());
 
-        let samples = vec![
+        let mut samples = vec![
             sample_at(0, 10.0),
             sample_at(500, 20.0),
             sample_at(1000, 30.0),
         ];
+        samples[1].gear = 3;
+        samples[2].gear = 6;
         let visuals = build_visuals(&samples, 0, 1_000_000_000, 1000);
         assert_eq!(visuals.speed.len(), 3);
         assert!((visuals.speed[2].1 - 1.0).abs() < 0.0001);
+        assert_eq!(visuals.gear.len(), 3);
+        assert!((visuals.gear[2].1 - 1.0).abs() < 0.0001);
+        assert!((visuals.gear[1].1 - 0.5).abs() < 0.0001);
         let player = PlayerState::load("lap-1", record, samples, false);
         assert_eq!(player.cursor_fraction(), 0.0);
         assert!((player.current_sample().unwrap().speed_mps - 10.0).abs() < 0.001);
