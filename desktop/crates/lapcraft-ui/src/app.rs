@@ -7,10 +7,11 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    Action, App, AppContext as _, Bounds, Context, Div, Entity, ExternalPaths, FocusHandle,
-    FontWeight, ImageSource, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, ObjectFit,
-    PathBuilder, QuitMode, Render, RenderImage, SharedString, Subscription, Task, Window, actions,
-    canvas, div, fill, img, point, prelude::*, px, relative, rgb, rgba, size,
+    Action, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
+    FocusHandle, FontWeight, ImageSource, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem,
+    MouseButton, MouseDownEvent, ObjectFit, PathBuilder, Pixels, QuitMode, Render, RenderImage,
+    SharedString, Subscription, Task, TextAlign, TextRun, Window, actions, canvas, div, fill, img,
+    point, prelude::*, px, relative, rgb, rgba, size,
 };
 use lapcraft_app::analytics::AnalyticsSender;
 #[cfg(test)]
@@ -46,7 +47,7 @@ use lapcraft_platform::{
     ActivationPolicy, INSTANCE_SEND_RETRY_INTERVAL, INSTANCE_SEND_RETRY_TIMEOUT, InstallOutcome,
     InstallPlan, InstanceBridge, InstanceError, SingleInstance, UpdateDownloadError,
     UpdateDownloadEvent, UpdateDownloadHandle, UpdateFeedError, clear_staged_update,
-    fetch_and_verify_update, install_verified_update, start_update_download,
+    fetch_and_verify_update, install_verified_update, ruler_haptic_tick, start_update_download,
 };
 use lapcraft_playback::{PlaybackEngine, PlaybackOptions};
 use lapcraft_storage::{
@@ -1269,7 +1270,51 @@ struct ProfileFetchOutcome {
 }
 
 const DEFAULT_PLAYBACK_SPEEDS: [f32; 4] = [0.5, 1.0, 1.5, 2.0];
+const RULER_FRAME_MS: i32 = 33;
 const CHART_WINDOW_OPTIONS: [i32; 4] = [2, 3, 5, 10];
+
+#[derive(Clone, Copy)]
+struct RulerDragState {
+    start_x: f32,
+    start_ms: i32,
+    duration_ms: i32,
+    span_ms: i32,
+    last_ms: i32,
+    started: bool,
+}
+
+struct RulerDragMarker;
+
+struct RulerPaintData {
+    duration: i32,
+    start_ms: i32,
+    end_ms: i32,
+    cursor_ms: i32,
+    events: Vec<(i32, u32)>,
+    compact: bool,
+}
+
+struct RulerDragGhost;
+
+impl Render for RulerDragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+fn ruler_drag_target(
+    start_ms: i32,
+    delta_x: f32,
+    width: f32,
+    span_ms: i32,
+    duration_ms: i32,
+) -> i32 {
+    let width = width.max(1.0);
+    let span = span_ms.max(1) as f32;
+    let raw = start_ms as f32 - delta_x / width * span;
+    let snapped = ((raw / RULER_FRAME_MS as f32).round() * RULER_FRAME_MS as f32) as i32;
+    snapped.clamp(0, duration_ms.max(1))
+}
 const GRIDSTATS_URL: &str = "https://gt-gridstats.com";
 const GRAN_TURISMO_URL: &str = "https://www.gran-turismo.com";
 const SESSION_ONLY_NOTICE: &str =
@@ -1383,6 +1428,7 @@ pub(crate) struct AppState {
     sort: LibrarySort,
     player: Option<PlayerState>,
     compare: Option<CompareState>,
+    ruler_drag: Option<RulerDragState>,
     compare_mode: bool,
     compare_primary_id: Option<String>,
     capture: Arc<CaptureRuntime>,
@@ -1734,6 +1780,7 @@ impl AppState {
             sort: LibrarySort::Newest,
             player: None,
             compare: None,
+            ruler_drag: None,
             compare_mode: false,
             compare_primary_id: None,
             capture: runtime,
@@ -5162,6 +5209,16 @@ impl AppState {
         }
     }
 
+    fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        if let Some(compare) = self.compare.as_mut() {
+            compare.primary.toggle_play();
+            cx.notify();
+        } else if let Some(player) = self.player.as_mut() {
+            player.toggle_play();
+            cx.notify();
+        }
+    }
+
     fn cycle_speed(&mut self, cx: &mut Context<Self>) {
         let player = self
             .compare
@@ -5169,19 +5226,108 @@ impl AppState {
             .map(|compare| &mut compare.primary)
             .or(self.player.as_mut());
         if let Some(player) = player {
-            let speed = match player.clock.speed {
-                speed if speed < 0.75 => 1.0,
-                speed if speed < 1.25 => 1.5,
-                speed if speed < 1.75 => 2.0,
-                _ => 0.5,
-            };
+            let index = playback_speed_index(player.clock.speed);
+            let speed = DEFAULT_PLAYBACK_SPEEDS[(index + 1) % DEFAULT_PLAYBACK_SPEEDS.len()];
             player.set_speed(speed);
             if let Some(compare) = self.compare.as_mut() {
                 compare.sync_reference();
             }
-            self.set_notice(format!("Playback speed {speed}×"), NoticeKind::Info);
+            self.set_notice(
+                format!("Playback speed {}", speed_label(speed)),
+                NoticeKind::Info,
+            );
             cx.notify();
         }
+    }
+
+    fn step_playback_speed(&mut self, direction: i8, cx: &mut Context<Self>) {
+        let player = self
+            .compare
+            .as_mut()
+            .map(|compare| &mut compare.primary)
+            .or(self.player.as_mut());
+        if let Some(player) = player {
+            let index = playback_speed_index(player.clock.speed);
+            let next = (index as i8 + direction).clamp(0, DEFAULT_PLAYBACK_SPEEDS.len() as i8 - 1)
+                as usize;
+            if next == index {
+                return;
+            }
+            let speed = DEFAULT_PLAYBACK_SPEEDS[next];
+            player.set_speed(speed);
+            if let Some(compare) = self.compare.as_mut() {
+                compare.sync_reference();
+            }
+            self.set_notice(
+                format!("Playback speed {}", speed_label(speed)),
+                NoticeKind::Info,
+            );
+            cx.notify();
+        }
+    }
+
+    fn begin_ruler_drag(&mut self, x: f32) {
+        let player = self
+            .compare
+            .as_mut()
+            .map(|compare| &mut compare.primary)
+            .or(self.player.as_mut());
+        let Some(player) = player else {
+            return;
+        };
+        let duration_ms = player.duration_ms.max(1);
+        let start_ms = player.telemetry_ms();
+        let zoom = player.ruler_zoom.min(2);
+        let span_ms = (duration_ms >> zoom).max(1);
+        self.ruler_drag = Some(RulerDragState {
+            start_x: x,
+            start_ms,
+            duration_ms,
+            span_ms,
+            last_ms: start_ms,
+            started: false,
+        });
+    }
+
+    fn drag_ruler(&mut self, x: f32, width: f32, cx: &mut Context<Self>) {
+        let Some(mut drag) = self.ruler_drag else {
+            return;
+        };
+        let target = ruler_drag_target(
+            drag.start_ms,
+            x - drag.start_x,
+            width,
+            drag.span_ms,
+            drag.duration_ms,
+        );
+        if !drag.started {
+            let player = self
+                .compare
+                .as_mut()
+                .map(|compare| &mut compare.primary)
+                .or(self.player.as_mut());
+            let Some(player) = player else {
+                return;
+            };
+            player.pause();
+            drag.started = true;
+            self.ruler_drag = Some(drag);
+            if target == drag.last_ms {
+                cx.notify();
+                return;
+            }
+        }
+        if target == drag.last_ms {
+            return;
+        }
+        drag.last_ms = target;
+        self.ruler_drag = Some(drag);
+        self.seek_player(target, cx);
+        ruler_haptic_tick();
+    }
+
+    fn end_ruler_drag(&mut self) {
+        self.ruler_drag = None;
     }
 
     fn toggle_compare_mode(&mut self, cx: &mut Context<Self>) {
@@ -8397,6 +8543,13 @@ fn parse_rfc3339_ms(value: &str) -> Option<i64> {
     i64::try_from(parsed.unix_timestamp_nanos() / 1_000_000).ok()
 }
 
+fn playback_speed_index(speed: f32) -> usize {
+    DEFAULT_PLAYBACK_SPEEDS
+        .iter()
+        .position(|candidate| (candidate - speed).abs() < 0.01)
+        .unwrap_or(1)
+}
+
 fn speed_label(speed: f32) -> String {
     if (speed.fract()).abs() < 0.01 {
         format!("{}×", speed.round() as i32)
@@ -8811,11 +8964,6 @@ impl AppState {
         } else {
             theme::AMBER
         };
-        let looping = primary
-            .replay
-            .as_ref()
-            .map(|replay| replay.is_looping())
-            .unwrap_or(primary.looping);
         let track_title = if primary.record.track_label.trim().is_empty() {
             "Unknown track".to_owned()
         } else {
@@ -8891,145 +9039,6 @@ impl AppState {
                 theme::AMBER,
                 self.settings.imperial_units,
             ));
-        let mut controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                action_button(
-                    "compare-play",
-                    if primary.clock.playing {
-                        "Pause"
-                    } else {
-                        "Play"
-                    },
-                    "Space",
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| {
-                    if let Some(compare) = this.compare.as_mut() {
-                        compare.primary.toggle_play();
-                        cx.notify();
-                    }
-                })),
-            )
-            .child(
-                action_button("compare-prev-brake", "Brake −", shift_shortcut("N"), false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(-1, cx))),
-            )
-            .child(
-                action_button("compare-next-brake", "Brake +", "N", false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(1, cx))),
-            );
-        if primary.replay.is_some() {
-            controls = controls
-                .child(
-                    action_button("compare-step-back", "Frame −", "←", false)
-                        .on_click(cx.listener(|this, _, _window, cx| this.step_frames(-1, cx))),
-                )
-                .child(
-                    action_button("compare-step-forward", "Frame +", "→", false)
-                        .on_click(cx.listener(|this, _, _window, cx| this.step_frames(1, cx))),
-                );
-        }
-        controls = controls
-            .child(
-                action_button("compare-big-back", "−1s", shift_shortcut("←"), false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.step_player(-1000, cx))),
-            )
-            .child(
-                action_button("compare-big-forward", "+1s", shift_shortcut("→"), false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.step_player(1000, cx))),
-            )
-            .child(
-                action_button("compare-start", "Start", "Home", false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.seek_player(0, cx))),
-            )
-            .child(
-                action_button("compare-end", "End", "End", false).on_click(cx.listener(
-                    |this, _, _window, cx| {
-                        let duration = this
-                            .compare
-                            .as_ref()
-                            .map(|compare| compare.primary.duration_ms)
-                            .unwrap_or(0);
-                        this.seek_player(duration, cx);
-                    },
-                )),
-            )
-            .child(
-                action_button(
-                    "compare-loop",
-                    if looping { "Loop on" } else { "Loop" },
-                    "O",
-                    looping,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| this.toggle_loop(cx))),
-            )
-            .child(
-                action_button(
-                    "compare-speed",
-                    format!("{:.1}×", primary.clock.speed),
-                    "V",
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| this.cycle_speed(cx))),
-            )
-            .child(
-                action_button(
-                    "compare-ruler-zoom",
-                    format!("Ruler {:.0}×", 1u32 << primary.ruler_zoom.min(2)),
-                    "Z",
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| this.cycle_ruler_zoom(cx))),
-            );
-        let transport = panel()
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(controls)
-                    .child(
-                        div()
-                            .ml_auto()
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme::MINT))
-                                    .child(format!(
-                                        "Lap {} / {}",
-                                        format_lap_time(primary.display_lap_ms()),
-                                        format_lap_time(primary.record.lap_time_ms)
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme::MUTED_DIM))
-                                    .child(format!(
-                                        "Reference {} · Δ {:+.3} s",
-                                        format_clock(reference_ms),
-                                        delta_ms as f32 / 1000.0
-                                    )),
-                            ),
-                    ),
-            )
-            .child(player_ruler(primary));
         let primary_chart = panel()
             .p(px(12.))
             .flex()
@@ -9153,12 +9162,13 @@ impl AppState {
                     .id("compare-scroll")
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
                     .gap(px(10.))
                     .p(px(18.))
                     .overflow_y_scroll()
                     .child(header)
                     .child(panes)
-                    .child(transport)
                     .child(
                         div()
                             .flex()
@@ -9175,6 +9185,296 @@ impl AppState {
                             .child(div().w(px(330.)).child(map)),
                     ),
             )
+            .child(self.playback_footer(primary, true, cx))
+    }
+
+    fn playback_footer(&self, player: &PlayerState, compact: bool, cx: &mut Context<Self>) -> Div {
+        let cursor_ms = player.telemetry_ms();
+        let has_frames = player.replay.is_some();
+        let can_prev = player
+            .events
+            .iter()
+            .any(|event| event.kind == LapEventType::Brake && event.time_ms < cursor_ms - 200);
+        let can_next = player
+            .events
+            .iter()
+            .any(|event| event.kind == LapEventType::Brake && event.time_ms > cursor_ms + 200);
+        let looping = player
+            .replay
+            .as_ref()
+            .map(|replay| replay.is_looping())
+            .unwrap_or(player.looping);
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .gap(px(if compact { 6. } else { 8. }));
+        if has_frames {
+            controls = controls.child(
+                transport_step_button("step-back", "−1")
+                    .on_click(cx.listener(|this, _, _window, cx| this.step_frames(-1, cx))),
+            );
+        }
+        controls = controls
+            .child(
+                transport_icon_button(
+                    "prev-brake",
+                    TransportGlyph::SkipPrevious,
+                    false,
+                    false,
+                    can_prev,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(-1, cx))),
+            )
+            .child(
+                transport_icon_button(
+                    "play-button",
+                    if player.clock.playing {
+                        TransportGlyph::Pause
+                    } else {
+                        TransportGlyph::Play
+                    },
+                    true,
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.toggle_playback(cx))),
+            )
+            .child(
+                transport_icon_button(
+                    "next-brake",
+                    TransportGlyph::SkipNext,
+                    false,
+                    false,
+                    can_next,
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(1, cx))),
+            );
+        if has_frames {
+            controls = controls.child(
+                transport_step_button("step-forward", "+1")
+                    .on_click(cx.listener(|this, _, _window, cx| this.step_frames(1, cx))),
+            );
+        }
+        let ruler = self.playback_ruler("player-ruler", player, compact, cx);
+        let loop_button =
+            transport_icon_button("loop-button", TransportGlyph::Loop, false, looping, true)
+                .on_click(cx.listener(|this, _, _window, cx| this.toggle_loop(cx)));
+
+        if compact {
+            let speed_cycle = div()
+                .id("speed-button")
+                .size(px(38.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
+                .font_family(theme::MONO)
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.))
+                .text_color(rgb(theme::TEXT))
+                .child(speed_label(player.clock.speed))
+                .on_click(cx.listener(|this, _, _window, cx| this.cycle_speed(cx)));
+            return div()
+                .flex_none()
+                .w_full()
+                .h(px(48.))
+                .px(px(8.))
+                .bg(rgb(theme::BACKGROUND))
+                .border_t_1()
+                .border_color(rgb(theme::HAIRLINE))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(controls)
+                .child(div().flex_1().min_w(px(0.)).child(ruler))
+                .child(speed_cycle)
+                .child(loop_button);
+        }
+
+        let speed_index = playback_speed_index(player.clock.speed);
+        let speed_stepper = div()
+            .id("speed-stepper")
+            .h(px(36.))
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(theme::HAIRLINE))
+            .flex()
+            .items_center()
+            .child(
+                speed_step_button("speed-down", "−", speed_index > 0)
+                    .on_click(cx.listener(|this, _, _window, cx| this.step_playback_speed(-1, cx))),
+            )
+            .child(
+                div()
+                    .id("speed-button")
+                    .h(px(34.))
+                    .min_w(px(42.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(theme::MONO)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::TEXT))
+                    .child(speed_label(player.clock.speed)),
+            )
+            .child(
+                speed_step_button(
+                    "speed-up",
+                    "+",
+                    speed_index + 1 < DEFAULT_PLAYBACK_SPEEDS.len(),
+                )
+                .on_click(cx.listener(|this, _, _window, cx| this.step_playback_speed(1, cx))),
+            );
+        let zoom_button = div()
+            .id("ruler-zoom")
+            .h(px(32.))
+            .px(px(10.))
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(theme::HAIRLINE))
+            .bg(rgb(theme::PANEL_RAISED))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover(|style| style.border_color(rgb(theme::MINT)))
+            .font_family(theme::MONO)
+            .text_size(px(11.))
+            .text_color(rgb(theme::MUTED))
+            .child(format!("Ruler {:.0}×", 1u32 << player.ruler_zoom.min(2)))
+            .on_click(cx.listener(|this, _, _window, cx| this.cycle_ruler_zoom(cx)));
+        let readout = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::MUTED))
+                    .child("Lap"),
+            )
+            .child(
+                div()
+                    .font_family(theme::MONO)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .text_color(rgb(theme::TEXT))
+                    .child(format!(
+                        "{} / {}",
+                        format_lap_time(player.display_lap_ms()),
+                        format_lap_time(player.record.lap_time_ms)
+                    )),
+            );
+        div()
+            .flex_none()
+            .w_full()
+            .px(px(20.))
+            .py(px(8.))
+            .bg(rgb(theme::BACKGROUND))
+            .border_t_1()
+            .border_color(rgb(theme::HAIRLINE))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(readout)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(zoom_button)
+                            .child(loop_button)
+                            .child(speed_stepper),
+                    ),
+            )
+            .child(ruler)
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(theme::MUTED_DIM))
+                    .child("Drag to scrub · Z zooms the ruler"),
+            )
+            .child(div().flex().justify_center().child(controls))
+    }
+
+    fn playback_ruler(
+        &self,
+        id: &'static str,
+        player: &PlayerState,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let duration = player.duration_ms.max(1);
+        let cursor = player.telemetry_ms().clamp(0, duration);
+        let zoom = player.ruler_zoom.min(2);
+        let span = (duration >> zoom).max(1);
+        let start = (cursor - span / 2).clamp(0, (duration - span).max(0));
+        let end = start + span;
+        let events: Vec<(i32, u32)> = player
+            .events
+            .iter()
+            .map(|event| {
+                let color = match event.kind {
+                    LapEventType::Brake => theme::RED,
+                    LapEventType::Throttle => theme::MINT,
+                    LapEventType::Apex => theme::AMBER,
+                    LapEventType::Exit => theme::MUTED,
+                };
+                (event.time_ms, color)
+            })
+            .collect();
+        let data = RulerPaintData {
+            duration,
+            start_ms: start,
+            end_ms: end,
+            cursor_ms: cursor,
+            events,
+            compact,
+        };
+        div()
+            .id(id)
+            .w_full()
+            .h(px(if compact { 40. } else { 64. }))
+            .rounded_lg()
+            .bg(theme::tint(theme::PANEL_RAISED, 0x59))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SOFT))
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _cx| {
+                    this.begin_ruler_drag(event.position.x.as_f32());
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _cx| this.end_ruler_drag()),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _cx| this.end_ruler_drag()),
+            )
+            .on_drag(RulerDragMarker, |_, _, _, cx| cx.new(|_| RulerDragGhost))
+            .on_drag_move::<RulerDragMarker>(cx.listener(
+                |this, event: &DragMoveEvent<RulerDragMarker>, _, cx| {
+                    this.drag_ruler(
+                        event.event.position.x.as_f32(),
+                        event.bounds.size.width.as_f32(),
+                        cx,
+                    );
+                },
+            ))
+            .child(canvas(move |_bounds, _window, _cx| data, paint_ruler).size_full())
     }
 
     fn render_player(
@@ -9188,7 +9488,6 @@ impl AppState {
         let current = player.current_sample();
         let imperial = self.settings.imperial_units;
         let track_cursor = player.current_track_point();
-        let lap_ms = player.display_lap_ms();
         let speed_text = current
             .as_ref()
             .map(|sample| format!("{:.0}", speed_value(sample.speed_mps, imperial)))
@@ -9430,171 +9729,6 @@ impl AppState {
                 )
                 .child(self.render_player_replay_actions(player, window, cx))
         };
-
-        let mut controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                transport_button(
-                    "play-button",
-                    if player.clock.playing {
-                        "Pause"
-                    } else {
-                        "Play"
-                    },
-                    "Space",
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| {
-                    if let Some(player) = this.player.as_mut() {
-                        player.toggle_play();
-                        cx.notify();
-                    }
-                })),
-            )
-            .child(
-                action_button("prev-brake", "Brake −", shift_shortcut("N"), false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(-1, cx))),
-            )
-            .child(
-                action_button("next-brake", "Brake +", "N", false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.seek_brake(1, cx))),
-            );
-        if player.replay.is_some() {
-            controls = controls
-                .child(
-                    action_button("step-back", "Frame −", "←", false)
-                        .on_click(cx.listener(|this, _, _window, cx| this.step_frames(-1, cx))),
-                )
-                .child(
-                    action_button("step-forward", "Frame +", "→", false)
-                        .on_click(cx.listener(|this, _, _window, cx| this.step_frames(1, cx))),
-                );
-        }
-        let looping = player
-            .replay
-            .as_ref()
-            .map(|replay| replay.is_looping())
-            .unwrap_or(player.looping);
-        controls = controls
-            .child(
-                action_button("big-step-back", "−1s", shift_shortcut("←"), false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.step_player(-1000, cx))),
-            )
-            .child(
-                action_button("big-step-forward", "+1s", shift_shortcut("→"), false)
-                    .on_click(cx.listener(|this, _, _window, cx| this.step_player(1000, cx))),
-            )
-            .child(
-                action_button(
-                    "loop-button",
-                    if looping { "Loop on" } else { "Loop" },
-                    "O",
-                    looping,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| this.toggle_loop(cx))),
-            )
-            .child(
-                action_button(
-                    "speed-button",
-                    format!("{:.1}×", player.clock.speed),
-                    "V",
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| this.cycle_speed(cx))),
-            )
-            .child(
-                action_button(
-                    "ruler-zoom",
-                    format!("Ruler {:.0}×", 1u32 << player.ruler_zoom.min(2)),
-                    "Z",
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _window, cx| this.cycle_ruler_zoom(cx))),
-            );
-        let mut times = div()
-            .ml_auto()
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(2.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_family(theme::MONO)
-                            .text_color(rgb(theme::MUTED_DIM))
-                            .child("LAP"),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(14.))
-                            .text_color(rgb(theme::MINT))
-                            .child(format_clock(lap_ms)),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .text_size(px(11.))
-                            .text_color(rgb(theme::MUTED_DIM))
-                            .child(format!("/ {}", format_clock(record.lap_time_ms))),
-                    ),
-            );
-        if let Some(replay) = player.replay.as_ref() {
-            let clip_ms = player.clip_ms().clamp(0, i32::MAX as i64) as i32;
-            let clip_end = replay.bounds().1.as_millis().min(i32::MAX as u128) as i32;
-            times = times.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_family(theme::MONO)
-                            .text_color(rgb(theme::MUTED_DIM))
-                            .child("CLIP"),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .text_size(px(12.))
-                            .text_color(rgb(theme::TEXT))
-                            .child(format_clock(clip_ms)),
-                    )
-                    .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .text_size(px(11.))
-                            .text_color(rgb(theme::MUTED_DIM))
-                            .child(format!("/ {}", format_clock(clip_end))),
-                    ),
-            );
-        }
-        let transport = panel()
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(controls)
-                    .child(times),
-            )
-            .child(player_ruler(player));
 
         let fetched_locked = ((record.origin == LapOrigin::Fetched
             || published_state.is_published_here())
@@ -9981,14 +10115,16 @@ impl AppState {
                     .id("player-scroll")
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
                     .gap(px(10.))
                     .p(px(18.))
                     .overflow_y_scroll()
                     .child(header)
                     .children(publish_strip)
-                    .child(transport)
                     .child(body),
             )
+            .child(self.playback_footer(player, false, cx))
     }
 
     fn render_palette(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -11484,13 +11620,377 @@ impl Render for AppState {
     }
 }
 
-fn transport_button(
+#[derive(Clone, Copy)]
+enum TransportGlyph {
+    Play,
+    Pause,
+    SkipPrevious,
+    SkipNext,
+    Loop,
+}
+
+fn transport_icon_button(
     id: &'static str,
-    label: impl Into<SharedString>,
-    hint: &'static str,
+    glyph: TransportGlyph,
     primary: bool,
+    active: bool,
+    enabled: bool,
 ) -> gpui::Stateful<Div> {
-    action_button(id, label, hint, primary)
+    let size = if primary { 44. } else { 36. };
+    let icon_px = if primary { 24. } else { 20. };
+    let bg = if primary {
+        rgb(theme::MINT)
+    } else if active {
+        rgb(0x0b3b2c)
+    } else {
+        rgb(theme::PANEL_RAISED)
+    };
+    let fg = if primary {
+        0x04130d
+    } else if active {
+        theme::MINT
+    } else {
+        theme::TEXT
+    };
+    let border = if primary || active {
+        theme::MINT
+    } else {
+        theme::HAIRLINE
+    };
+    div()
+        .id(id)
+        .size(px(size))
+        .rounded_full()
+        .bg(bg)
+        .border_1()
+        .border_color(rgb(border))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .opacity(if enabled { 1.0 } else { 0.4 })
+        .hover(|style| style.border_color(rgb(theme::MINT)))
+        .child(
+            canvas(
+                move |bounds, _window, _cx| (bounds, glyph, fg, icon_px),
+                |_bounds, data, window, _cx| {
+                    let (bounds, glyph, color, icon_px) = data;
+                    paint_transport_glyph(bounds, window, glyph, color, icon_px);
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn transport_step_button(id: &'static str, text: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(36.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(theme::HAIRLINE))
+        .bg(rgb(theme::PANEL_RAISED))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|style| style.border_color(rgb(theme::MINT)))
+        .font_family(theme::MONO)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(11.))
+        .text_color(rgb(theme::TEXT))
+        .child(text)
+}
+
+fn speed_step_button(id: &'static str, text: &'static str, enabled: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(34.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .opacity(if enabled { 1.0 } else { 0.4 })
+        .hover(|style| style.bg(rgb(theme::PANEL_RAISED)))
+        .text_size(px(15.))
+        .text_color(rgb(theme::TEXT))
+        .child(text)
+}
+
+fn paint_transport_glyph(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    glyph: TransportGlyph,
+    color: u32,
+    icon_px: f32,
+) {
+    let width = bounds.size.width.as_f32().max(1.0);
+    let height = bounds.size.height.as_f32().max(1.0);
+    let icon = icon_px.min(width).min(height);
+    let origin_x = bounds.left().as_f32() + (width - icon) / 2.0;
+    let origin_y = bounds.top().as_f32() + (height - icon) / 2.0;
+    let unit = icon / 24.0;
+    let p = |x: f32, y: f32| point(px(origin_x + x * unit), px(origin_y + y * unit));
+    let fill_color = rgb(color);
+    match glyph {
+        TransportGlyph::Play => {
+            let mut path = PathBuilder::fill();
+            path.move_to(p(8.0, 5.0));
+            path.line_to(p(19.0, 12.0));
+            path.line_to(p(8.0, 19.0));
+            path.line_to(p(8.0, 5.0));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, fill_color);
+            }
+        }
+        TransportGlyph::Pause => {
+            for (x0, x1) in [(6.0, 10.0), (14.0, 18.0)] {
+                window.paint_quad(fill(
+                    Bounds::from_corners(p(x0, 5.0), p(x1, 19.0)),
+                    fill_color,
+                ));
+            }
+        }
+        TransportGlyph::SkipPrevious => {
+            window.paint_quad(fill(
+                Bounds::from_corners(p(5.5, 6.0), p(7.5, 18.0)),
+                fill_color,
+            ));
+            let mut path = PathBuilder::fill();
+            path.move_to(p(9.5, 12.0));
+            path.line_to(p(18.0, 6.0));
+            path.line_to(p(18.0, 18.0));
+            path.line_to(p(9.5, 12.0));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, fill_color);
+            }
+        }
+        TransportGlyph::SkipNext => {
+            let mut path = PathBuilder::fill();
+            path.move_to(p(6.0, 6.0));
+            path.line_to(p(14.5, 12.0));
+            path.line_to(p(6.0, 18.0));
+            path.line_to(p(6.0, 6.0));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, fill_color);
+            }
+            window.paint_quad(fill(
+                Bounds::from_corners(p(16.5, 6.0), p(18.5, 18.0)),
+                fill_color,
+            ));
+        }
+        TransportGlyph::Loop => {
+            let center = (12.0, 12.5);
+            let radius = 7.0;
+            let start = -std::f32::consts::FRAC_PI_3;
+            let sweep = std::f32::consts::TAU * 0.82;
+            let mut path = PathBuilder::stroke(px(unit * 1.9));
+            for index in 0..=24 {
+                let angle = start + sweep * index as f32 / 24.0;
+                let point = p(
+                    center.0 + angle.cos() * radius,
+                    center.1 + angle.sin() * radius,
+                );
+                if index == 0 {
+                    path.move_to(point);
+                } else {
+                    path.line_to(point);
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, fill_color);
+            }
+            let end_angle = start + sweep;
+            let end_x = center.0 + end_angle.cos() * radius;
+            let end_y = center.1 + end_angle.sin() * radius;
+            let tangent_x = -end_angle.sin();
+            let tangent_y = end_angle.cos();
+            let normal_x = end_angle.cos();
+            let normal_y = end_angle.sin();
+            let mut head = PathBuilder::fill();
+            head.move_to(p(end_x + tangent_x * 3.4, end_y + tangent_y * 3.4));
+            head.line_to(p(
+                end_x - tangent_x * 1.2 + normal_x * 2.6,
+                end_y - tangent_y * 1.2 + normal_y * 2.6,
+            ));
+            head.line_to(p(
+                end_x - tangent_x * 1.2 - normal_x * 2.6,
+                end_y - tangent_y * 1.2 - normal_y * 2.6,
+            ));
+            head.line_to(p(end_x + tangent_x * 3.4, end_y + tangent_y * 3.4));
+            if let Ok(path) = head.build() {
+                window.paint_path(path, fill_color);
+            }
+        }
+    }
+}
+
+fn format_ruler_label(ms: i32) -> String {
+    let tenths = (ms.max(0) + 50) / 100;
+    let minutes = tenths / 600;
+    let seconds = (tenths % 600) / 10;
+    format!("{minutes}:{seconds:02}.{}", tenths % 10)
+}
+
+fn paint_dot(window: &mut Window, x: f32, y: f32, radius: f32, color: u32) {
+    let mut path = PathBuilder::fill();
+    for index in 0..=14 {
+        let angle = std::f32::consts::TAU * index as f32 / 14.0;
+        let point = point(px(x + angle.cos() * radius), px(y + angle.sin() * radius));
+        if index == 0 {
+            path.move_to(point);
+        } else {
+            path.line_to(point);
+        }
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, rgb(color));
+    }
+}
+
+fn paint_ruler(bounds: Bounds<Pixels>, data: RulerPaintData, window: &mut Window, cx: &mut App) {
+    let width = bounds.size.width.as_f32();
+    let height = bounds.size.height.as_f32();
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let left = bounds.left().as_f32();
+    let right = bounds.right().as_f32();
+    let top = bounds.top().as_f32();
+    let bottom = bounds.bottom().as_f32();
+    let baseline = bottom - if data.compact { 20.0 } else { 24.0 };
+    let needle_top = top + if data.compact { 4.0 } else { 6.0 };
+    let span = (data.end_ms - data.start_ms).max(1) as f32;
+    let px_per_ms = width / span;
+
+    let step_options = [33, 66, 100, 250, 500, 1000, 2000, 5000, 10000, 30000, 60000];
+    let min_step_ms = (span / width * 8.0).max(RULER_FRAME_MS as f32);
+    let step_ms = step_options
+        .iter()
+        .copied()
+        .find(|step| *step as f32 >= min_step_ms)
+        .unwrap_or(60000);
+    let major_every = if step_ms as f32 * 5.0 * px_per_ms >= 48.0 {
+        5
+    } else {
+        10
+    };
+    let first_index = (data.start_ms as f64 / step_ms as f64).ceil() as i64;
+    let last_index = (data.end_ms as f64 / step_ms as f64).floor() as i64;
+    let label_style = window.text_style();
+    let label_font = label_style.font();
+    let label_color: gpui::Hsla = rgb(theme::MUTED).into();
+    for index in first_index..=last_index {
+        let time = index * step_ms as i64;
+        if time < data.start_ms as i64 || time > data.end_ms as i64 {
+            continue;
+        }
+        let x = left + (time as i32 - data.start_ms) as f32 * px_per_ms;
+        if x < left || x > right {
+            continue;
+        }
+        let major = index % major_every == 0;
+        let mid = index % (major_every / 2).max(1) == 0;
+        let tick = if major {
+            if data.compact { 18.0 } else { 26.0 }
+        } else if mid {
+            if data.compact { 13.0 } else { 18.0 }
+        } else if data.compact {
+            9.0
+        } else {
+            12.0
+        };
+        let color = if major {
+            theme::tint(theme::MUTED, 0xb3)
+        } else if mid {
+            theme::tint(theme::MUTED, 0x80)
+        } else {
+            theme::tint(theme::MUTED, 0x4d)
+        };
+        window.paint_quad(fill(
+            Bounds::new(point(px(x), px(baseline - tick)), size(px(1.), px(tick))),
+            color,
+        ));
+        if major {
+            let label = format_ruler_label(time as i32);
+            let text: SharedString = label.into();
+            let run = TextRun {
+                len: text.len(),
+                font: label_font.clone(),
+                color: label_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window.text_system().shape_line(text, px(9.), &[run], None);
+            let label_x = (x - line.width().as_f32() / 2.0).clamp(
+                left + 4.0,
+                (right - line.width().as_f32() - 4.0).max(left + 4.0),
+            );
+            let _ = line.paint(
+                point(px(label_x), px(baseline + 4.0)),
+                px(10.),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+
+    window.paint_quad(fill(
+        Bounds::new(point(px(left), px(baseline)), size(px(width), px(1.))),
+        theme::tint(theme::MUTED, 0x66),
+    ));
+
+    for (time_ms, color) in &data.events {
+        if *time_ms < data.start_ms || *time_ms > data.end_ms {
+            continue;
+        }
+        let x = left + (*time_ms - data.start_ms) as f32 * px_per_ms;
+        if x < left || x > right {
+            continue;
+        }
+        paint_dot(window, x, top + 5.0, 2.5, *color);
+    }
+
+    let cursor_x = left + ((data.cursor_ms - data.start_ms) as f32 * px_per_ms).clamp(0.0, width);
+    window.paint_quad(fill(
+        Bounds::new(
+            point(px(cursor_x), px(needle_top)),
+            size(px(2.), px((baseline - needle_top).max(1.0))),
+        ),
+        rgb(theme::MINT),
+    ));
+    let mut needle = PathBuilder::fill();
+    needle.move_to(point(px(cursor_x - 5.0), px(needle_top)));
+    needle.line_to(point(px(cursor_x + 5.0), px(needle_top)));
+    needle.line_to(point(px(cursor_x), px(needle_top + 6.0)));
+    needle.line_to(point(px(cursor_x - 5.0), px(needle_top)));
+    if let Ok(path) = needle.build() {
+        window.paint_path(path, rgb(theme::MINT));
+    }
+
+    let progress_height = if data.compact { 3.0 } else { 4.0 };
+    let track_top = bottom - progress_height;
+    window.paint_quad(fill(
+        Bounds::new(
+            point(px(left), px(track_top)),
+            size(px(width), px(progress_height)),
+        ),
+        theme::tint(theme::MUTED, 0x40),
+    ));
+    let progress = (data.cursor_ms as f32 / data.duration.max(1) as f32).clamp(0.0, 1.0);
+    if progress > 0.0 {
+        window.paint_quad(fill(
+            Bounds::new(
+                point(px(left), px(track_top)),
+                size(px(width * progress), px(progress_height)),
+            ),
+            theme::tint(theme::MINT, 0xbf),
+        ));
+    }
 }
 
 fn chart_window_series(
@@ -12007,85 +12507,6 @@ fn hud_pedal_preview(label: &'static str, series: Vec<(f32, f32)>, color: u32) -
                     )
                     .size_full(),
                 ),
-        )
-}
-
-fn player_ruler(player: &PlayerState) -> Div {
-    let duration = player.duration_ms.max(1);
-    let cursor = player.telemetry_ms();
-    let zoom = player.ruler_zoom.min(2);
-    let span = (duration >> zoom).max(1);
-    let start = (cursor - span / 2).clamp(0, (duration - span).max(0));
-    let end = start + span;
-    let events: Vec<(i32, u32)> = player
-        .events
-        .iter()
-        .map(|event| {
-            let color = match event.kind {
-                LapEventType::Brake => theme::RED,
-                LapEventType::Throttle => theme::MINT,
-                LapEventType::Apex => theme::AMBER,
-                LapEventType::Exit => theme::MUTED,
-            };
-            (event.time_ms, color)
-        })
-        .collect();
-    div()
-        .w_full()
-        .h(px(42.))
-        .rounded_md()
-        .bg(rgb(theme::BACKGROUND))
-        .border_1()
-        .border_color(rgb(theme::BORDER_SOFT))
-        .child(
-            canvas(
-                move |bounds, _window, _cx| (bounds, duration, start, end, cursor, events),
-                |_bounds, data, window, _cx| {
-                    let (bounds, duration, start, end, cursor, events) = data;
-                    let width = bounds.size.width.as_f32().max(1.0);
-                    let height = bounds.size.height.as_f32().max(1.0);
-                    let span = (end - start).max(1) as f32;
-                    for index in 0..=12 {
-                        let x = bounds.left() + px(width * index as f32 / 12.0);
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(x, bounds.top() + px(4.)),
-                                size(px(1.), px(height - 8.)),
-                            ),
-                            rgb(theme::BORDER_SOFT),
-                        ));
-                    }
-                    for (time_ms, color) in events {
-                        if time_ms < start || time_ms > end {
-                            continue;
-                        }
-                        let x = bounds.left() + px(width * (time_ms - start) as f32 / span);
-                        window.paint_quad(fill(
-                            Bounds::new(point(x, bounds.top() + px(4.)), size(px(2.), px(12.))),
-                            rgb(color),
-                        ));
-                    }
-                    let cursor_x = bounds.left() + px(width * (cursor - start) as f32 / span);
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(cursor_x, bounds.top() + px(2.)),
-                            size(px(2.), px(height - 4.)),
-                        ),
-                        rgb(theme::TEXT),
-                    ));
-                    let progress_end = bounds.left()
-                        + px(width
-                            * ((cursor.clamp(0, duration) - start) as f32 / span).clamp(0.0, 1.0));
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(bounds.left(), bounds.bottom() - px(2.)),
-                            size(px((progress_end - bounds.left()).as_f32().max(0.0)), px(2.)),
-                        ),
-                        rgb(theme::MINT),
-                    ));
-                },
-            )
-            .size_full(),
         )
 }
 
@@ -14314,6 +14735,34 @@ mod tests {
             });
             entity.update(cx, |app, _| app.close_replay_screen());
         });
+    }
+
+    #[test]
+    fn ruler_drag_reverses_direction_and_snaps_to_frames() {
+        assert_eq!(
+            ruler_drag_target(10_000, 100.0, 1000.0, 60_000, 90_000),
+            3993
+        );
+        assert_eq!(
+            ruler_drag_target(10_000, -100.0, 1000.0, 60_000, 90_000),
+            16_005
+        );
+        assert_eq!(ruler_drag_target(1000, 5000.0, 1000.0, 60_000, 90_000), 0);
+        assert_eq!(
+            ruler_drag_target(89_000, -5000.0, 1000.0, 60_000, 90_000),
+            90_000
+        );
+    }
+
+    #[test]
+    fn ruler_labels_and_speed_steps_match_playback() {
+        assert_eq!(format_ruler_label(0), "0:00.0");
+        assert_eq!(format_ruler_label(12_345), "0:12.3");
+        assert_eq!(format_ruler_label(90_000), "1:30.0");
+        assert_eq!(playback_speed_index(0.5), 0);
+        assert_eq!(playback_speed_index(1.0), 1);
+        assert_eq!(playback_speed_index(1.5), 2);
+        assert_eq!(playback_speed_index(2.0), 3);
     }
 
     #[test]

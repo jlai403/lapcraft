@@ -72,8 +72,9 @@ Android-only plumbing is replaced, not emulated:
 - The foreground service and its notification become capture owned by the
   running desktop process, plus the macOS menu bar item. Linux has no tray
   or background daemon in v1.
-- Haptic feedback and touch gestures are Android-only. Desktop interactions
-  use the keyboard, pointer, context menus and visible controls.
+- Touch gestures are Android-only. The frame ruler gives a macOS trackpad
+  haptic tick per frame step while dragging, with visible keyboard and pointer
+  equivalents elsewhere.
 - The APK update check and browser download are replaced by desktop update
   channels described below.
 - The administrator console remains the signed-in web app at `/admin`, as it
@@ -241,7 +242,9 @@ decode diagnostics match Android.
   ruler.
 - The player and comparison use the same clock, seek and trim contracts as
   Android. A synthetic lap clock keeps charts, map and HUD usable with no
-  clip.
+  clip. The player footer is pinned to the bottom of the window with round
+  transport buttons, a loop toggle, speed stepper and frame ruler; comparison
+  uses the compact footer row.
 - Copy diagnostics provides clipboard text.
 - Menus, shortcut help and the command palette expose the same commands as
   visible controls; they do not create separate behavior.

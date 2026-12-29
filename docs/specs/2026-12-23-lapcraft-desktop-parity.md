@@ -52,7 +52,7 @@ Proof terms:
 
 | ID | Android capability | Desktop requirement | Proof |
 | --- | --- | --- | --- |
-| PB-1 | Primary player with labelled lap time, ruler, play/pause, previous/next brake point, plus/minus one frame, loop and speed 0.5/1/1.5/2. Exact seeks are latest-wins and wait for a rendered frame; no queued backlog. | Same mapping and controls with keyboard equivalents. Ruler supports zoom and brake/throttle/apex/exit markers. | Domain, Media, UI |
+| PB-1 | Primary player with labelled lap time, ruler, play/pause, previous/next brake point, plus/minus one frame, loop and speed 0.5/1/1.5/2. Exact seeks are latest-wins and wait for a rendered frame; no queued backlog. | Same mapping and controls with keyboard equivalents, in a footer pinned to the bottom of the window with round transport buttons, loop toggle, speed stepper and frame ruler. Dragging the ruler steps frames, zooms with Z and ticks the macOS trackpad haptic. The ruler supports brake/throttle/apex/exit markers. | Domain, Media, UI, OS |
 | PB-2 | Charts and map follow the cursor; readouts and points interpolate between samples, gear snaps, video frame and cursor line agree. | Same sample interpolation and track progress mapping. | Conformance, UI |
 | PB-3 | Synthetic lap clock plays charts, map, HUD and cursor when a lap has no replay. Frame steps are hidden. | Same synthetic behavior without needing a clip. | Domain, UI |
 | PB-4 | Player overlays include optional telemetry HUD with the last 2 s of throttle/brake, collapsible header with track, driver, car, lap stats and ghost summary, speed/gear and throttle/brake charts, RPM bar, tyre heatmap and steering wheel only when steering was recorded. | Same content, visibility and missing-steering behavior. | Domain, UI |
@@ -83,7 +83,7 @@ Proof terms:
 
 | ID | Android capability | Desktop requirement | Proof |
 | --- | --- | --- | --- |
-| SET-1 | Display and playback: units, telemetry HUD, default speed, chart window. Touch haptics is Android-only. | Same settings except haptics. Every control is keyboard accessible and changes apply live where Android applies them live. | Domain, UI |
+| SET-1 | Display and playback: units, telemetry HUD, default speed, chart window. Touch haptics is Android-only. | Same settings except haptics. The frame ruler gives macOS trackpad haptics without a setting. Every control is keyboard accessible and changes apply live where Android applies them live. | Domain, UI |
 | SET-2 | PS5 IPv4 address is edited only in Settings; validation, clear action, and Record/sync guidance when unset. | Same, with capture menu bar guidance when unset. | Domain, UI, OS |
 | SET-3 | Replay defaults for preset, keyframe interval, resolution, codec and audio. | Same defaults, captions and estimates, used by imports. | Domain, UI |
 | SET-4 | Event tags toggle, refresh, last-fetched state and region-aware schedule cache. | Same network rules and refresh behavior. Network only on explicit actions or enabled scheduled refresh matching Android. | Domain, API |
@@ -140,7 +140,7 @@ exposed there. Admin tools are web-only.
 | Share sheet and receiving `ACTION_SEND` | Replaced by native file picker, drag and drop and open-with. |
 | PlayStation App launch option | Omitted; the Files source is available. |
 | Foreground-service notification and Android notification permission | Replaced by running-process capture and the macOS menu bar item. Linux has no tray in v1. |
-| Haptic feedback and swipe gestures | Not applicable. The same actions are visible, keyboard-accessible controls. |
+| Touch swipe gestures | Not applicable. The same actions are visible, keyboard-accessible controls; the frame ruler also emits a macOS trackpad haptic per frame step. |
 | Android APK update manager and browser release page | Replaced by desktop self-update channels. |
 | Android package signing, installer, Play Protect and store metadata | Not applicable to desktop packages. |
 | Android preview seed-lap auto-import | Desktop starts empty and can import the sample archive explicitly. |
