@@ -2955,8 +2955,8 @@ impl AppState {
             .child(body)
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(rgb(theme::MUTED_DIM))
+                    .text_size(px(10.))
+                    .text_color(theme::tint(theme::MUTED_DIM, 0x99))
                     .child(format!(
                         "↑↓ select · Enter open or fetch · Enter in search to search · / search · Y browse or Yours · {} commands",
                         mod_shortcut("K")

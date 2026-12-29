@@ -60,7 +60,7 @@ use crate::input::{
     Backspace, Copy, Cut, Delete, End, Home, Left, Paste, Right, SelectAll, SelectLeft,
     SelectRight, TextField,
 };
-use crate::replay_state::{ReplayImages, ReplayScreenState};
+use crate::replay_state::{ReplayImages, ReplayScreenState, rgba_render_image};
 #[cfg(test)]
 use crate::shell::NoopStatusItem;
 use crate::shell::{
@@ -1137,8 +1137,7 @@ fn open_player_replay(
 }
 
 fn playback_frame_to_image(frame: lapcraft_playback::PlaybackFrame) -> Option<Arc<RenderImage>> {
-    let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.data)?;
-    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    rgba_render_image(frame.width, frame.height, frame.data)
 }
 
 fn build_visuals(samples: &[Sample], start: i64, end: i64, lap_time_ms: i32) -> PlayerVisuals {
@@ -6514,9 +6513,9 @@ impl AppState {
                                     }))
                                     .child(
                                         div()
-                                            .text_size(px(11.))
+                                            .text_size(px(10.))
                                             .font_family(theme::MONO)
-                                            .text_color(rgb(theme::MUTED_DIM))
+                                            .text_color(theme::tint(theme::MUTED_DIM, 0x99))
                                             .child(section.shortcut()),
                                     ),
                             )
@@ -7163,8 +7162,8 @@ impl AppState {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme::MUTED_DIM))
+                            .text_size(px(10.))
+                            .text_color(theme::tint(theme::MUTED_DIM, 0x99))
                             .child(format!(
                                 "↑↓ select · Enter open · E edit · R replay · K compare · I import · S sort · Delete remove · {} commands",
                                 mod_shortcut("K")
@@ -8725,20 +8724,12 @@ fn action_button(
     if !hint.is_empty() {
         button = button.child(
             div()
-                .px(px(4.))
-                .py(px(1.))
-                .rounded_md()
-                .bg(if primary {
-                    theme::tint(0x04130d, 0x26)
-                } else {
-                    rgb(theme::BACKGROUND)
-                })
-                .text_size(px(11.))
+                .text_size(px(10.))
                 .font_family(theme::MONO)
                 .text_color(if primary {
-                    theme::tint(0x04130d, 0xcc)
+                    theme::tint(0x04130d, 0x80)
                 } else {
-                    rgb(theme::MUTED)
+                    theme::tint(theme::MUTED_DIM, 0x99)
                 })
                 .child(hint),
         );
@@ -11246,9 +11237,9 @@ impl AppState {
                     .pt(px(4.))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(10.))
                             .font_family(theme::MONO)
-                            .text_color(rgb(theme::MUTED_DIM))
+                            .text_color(theme::tint(theme::MUTED_DIM, 0x99))
                             .child(format!(
                                 "↑↓ move · Space toggles · {} export",
                                 mod_shortcut("S")
@@ -14735,6 +14726,27 @@ mod tests {
             });
             entity.update(cx, |app, _| app.close_replay_screen());
         });
+    }
+
+    #[test]
+    fn replay_frames_convert_rgba_to_bgra_for_gpui() {
+        let playback = lapcraft_playback::PlaybackFrame {
+            timestamp: Duration::ZERO,
+            width: 1,
+            height: 1,
+            data: vec![255, 0, 0, 255],
+        };
+        let image = playback_frame_to_image(playback).unwrap();
+        assert_eq!(image.as_bytes(0), Some(&[0, 0, 255, 255][..]));
+
+        let still = lapcraft_media::FrameImage {
+            timestamp_ms: 0,
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 255, 255],
+        };
+        let image = crate::replay_state::to_render_image(still).unwrap();
+        assert_eq!(image.as_bytes(0), Some(&[255, 0, 0, 255][..]));
     }
 
     #[test]
