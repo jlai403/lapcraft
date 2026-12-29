@@ -7113,7 +7113,6 @@ impl AppState {
                         } else {
                             rgb(theme::MUTED)
                         };
-                        let tour_highlight = self.onboarding_step.is_some() && active;
                         div()
                             .id(("nav", index))
                             .track_focus(&handle)
@@ -7126,7 +7125,7 @@ impl AppState {
                             .justify_between()
                             .rounded_md()
                             .border_1()
-                            .border_color(if tour_highlight || focused {
+                            .border_color(if focused {
                                 rgb(theme::MINT)
                             } else {
                                 rgba(0x00000000)
@@ -7643,10 +7642,6 @@ impl AppState {
                 );
                 for (index, summary) in group_rows {
                     let is_selected = index == selected;
-                    let tour_target = matches!(
-                        self.onboarding_step,
-                        Some(OnboardingStep::OpenLap | OnboardingStep::ComparePick)
-                    ) && is_selected;
                     let is_fastest = fastest.contains(&summary.lap_id);
                     let strongest = group_fastest_id.as_ref() == Some(&summary.lap_id);
                     let _ = strongest;
@@ -7727,16 +7722,12 @@ impl AppState {
                         .px(px(14.))
                         .rounded_md()
                         .border_1()
-                        .border_color(if tour_target {
-                            rgb(theme::MINT)
-                        } else if is_selected {
+                        .border_color(if is_selected {
                             theme::tint(0x34d399, 0x59)
                         } else {
                             rgba(0x00000000)
                         })
-                        .bg(if tour_target {
-                            theme::tint(0x34d399, 0x26)
-                        } else if is_selected {
+                        .bg(if is_selected {
                             theme::tint(0x34d399, 0x14)
                         } else {
                             rgb(theme::PANEL)
@@ -10834,16 +10825,16 @@ impl AppState {
             OnboardingStep::Welcome | OnboardingStep::OpenLap | OnboardingStep::ComparePick => {
                 below(
                     target.center_x() - ONBOARDING_CARD_WIDTH / 2.0,
-                    target.bottom() + 26.0,
+                    target.bottom() + 58.0,
                 )
             }
-            OnboardingStep::Player => below(target.x - 24.0, target.bottom() + 26.0),
-            OnboardingStep::Compare => right_side(target.right() + 18.0, target.center_y() - 40.0),
+            OnboardingStep::Player => below(target.x - 24.0, target.bottom() + 58.0),
+            OnboardingStep::Compare => right_side(target.right() + 50.0, target.center_y() - 40.0),
             OnboardingStep::Record | OnboardingStep::Community | OnboardingStep::Settings => {
-                right_side(target.right() + 36.0, target.center_y() - 64.0)
+                right_side(target.right() + 60.0, target.center_y() - 64.0)
             }
             OnboardingStep::CommandPalette => {
-                right_side(target.right() + 34.0, target.center_y() - 100.0)
+                right_side(target.right() + 58.0, target.center_y() - 100.0)
             }
         };
         (target, card_x, card_y, side)
@@ -10885,22 +10876,16 @@ impl AppState {
             .h(px(spot.h))
             .rounded_lg()
             .border_2()
-            .border_color(rgb(theme::MINT))
-            .shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(0.), theme::tint(theme::MINT, 0x66).into())
-                    .blur_radius(px(24.))
-                    .spread_radius(px(1.)),
-            ]);
-        let (tail_anchor, tail_tip, target_point) = match side {
+            .border_color(theme::tint(theme::MINT, 0xb8));
+        let (arrow_start, target_point) = match side {
             OnboardingSide::Left => {
                 let tail_y = target
                     .center_y()
                     .clamp(card_top + 32.0, card_top + ONBOARDING_CARD_HEIGHT - 32.0);
                 (
-                    (card_left, tail_y),
-                    (card_left - 10.0, tail_y),
+                    (card_left - 8.0, tail_y),
                     (
-                        spot.right(),
+                        spot.right() + 2.0,
                         tail_y.clamp(spot.y + 6.0, spot.bottom() - 6.0),
                     ),
                 )
@@ -10908,72 +10893,117 @@ impl AppState {
             OnboardingSide::Top => {
                 let tail_x = target.center_x().clamp(card_left + 28.0, card_right - 28.0);
                 (
-                    (tail_x, card_top),
-                    (tail_x, card_top - 10.0),
+                    (tail_x, card_top - 8.0),
                     (
                         tail_x.clamp(spot.x + 8.0, spot.right() - 8.0),
-                        spot.bottom(),
+                        spot.bottom() + 2.0,
                     ),
                 )
             }
         };
+        let arrow_seed = step.index() as u32;
         let arrow = div().absolute().inset_0().child(
             canvas(
-                move |bounds, _window, _cx| (bounds, side, tail_anchor, tail_tip, target_point),
+                move |bounds, _window, _cx| (bounds, arrow_start, target_point, arrow_seed),
                 |_bounds, data, window, _cx| {
-                    let (bounds, side, anchor, tip, target) = data;
+                    let (bounds, start, target, seed) = data;
                     let to_point =
                         |x: f32, y: f32| point(bounds.left() + px(x), bounds.top() + px(y));
-                    let base_a = match side {
-                        OnboardingSide::Left => (anchor.0, anchor.1 - 7.0),
-                        OnboardingSide::Top => (anchor.0 - 7.0, anchor.1),
+                    let jitter = |salt: u32| -> f32 {
+                        let mut value = seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(salt.wrapping_mul(1_013_904_223))
+                            .wrapping_add(0x9e37_79b9);
+                        value ^= value >> 16;
+                        value = value.wrapping_mul(0x7feb_352d);
+                        value ^= value >> 15;
+                        ((value & 0xffff) as f32 / 65_535.0) * 2.0 - 1.0
                     };
-                    let base_b = match side {
-                        OnboardingSide::Left => (anchor.0, anchor.1 + 7.0),
-                        OnboardingSide::Top => (anchor.0 + 7.0, anchor.1),
+                    let draw_stroke = |window: &mut Window,
+                                       points: &[(f32, f32)],
+                                       width: Pixels,
+                                       color: gpui::Rgba| {
+                        let mut path = PathBuilder::stroke(width);
+                        if let Some(first) = points.first() {
+                            path.move_to(to_point(first.0, first.1));
+                            for point in points.iter().skip(1) {
+                                path.line_to(to_point(point.0, point.1));
+                            }
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, color);
+                            }
+                        }
                     };
-                    let mut tail = PathBuilder::fill();
-                    tail.move_to(to_point(base_a.0, base_a.1));
-                    tail.line_to(to_point(tip.0, tip.1));
-                    tail.line_to(to_point(base_b.0, base_b.1));
-                    tail.close();
-                    if let Ok(path) = tail.build() {
-                        window.paint_path(path, rgb(theme::PANEL_RAISED));
-                    }
-                    let mut tail_edge = PathBuilder::stroke(px(1.5));
-                    tail_edge.move_to(to_point(base_a.0, base_a.1));
-                    tail_edge.line_to(to_point(tip.0, tip.1));
-                    tail_edge.line_to(to_point(base_b.0, base_b.1));
-                    if let Ok(path) = tail_edge.build() {
-                        window.paint_path(path, theme::tint(theme::MINT, 0xaa));
-                    }
-                    let dx = target.0 - tip.0;
-                    let dy = target.1 - tip.1;
+                    let dx = target.0 - start.0;
+                    let dy = target.1 - start.1;
                     let length = dx.hypot(dy);
-                    if length < 6.0 {
+                    if length < 8.0 {
                         return;
                     }
                     let ux = dx / length;
                     let uy = dy / length;
-                    let line_start = (tip.0 + ux * 8.0, tip.1 + uy * 8.0);
-                    let mut line = PathBuilder::stroke(px(2.));
-                    line.move_to(to_point(line_start.0, line_start.1));
-                    line.line_to(to_point(target.0, target.1));
-                    if let Ok(path) = line.build() {
-                        window.paint_path(path, rgb(theme::MINT));
-                    }
-                    let base_x = target.0 - ux * 11.0;
-                    let base_y = target.1 - uy * 11.0;
-                    let perp_x = -uy * 5.5;
-                    let perp_y = ux * 5.5;
-                    let mut head = PathBuilder::fill();
-                    head.move_to(to_point(target.0, target.1));
-                    head.line_to(to_point(base_x + perp_x, base_y + perp_y));
-                    head.line_to(to_point(base_x - perp_x, base_y - perp_y));
-                    head.close();
-                    if let Ok(path) = head.build() {
-                        window.paint_path(path, rgb(theme::MINT));
-                    }
+                    let perp = (-uy, ux);
+                    let bow_direction = if seed % 2 == 0 { 1.0 } else { -1.0 };
+                    let bow = (length * 0.045).clamp(2.0, 8.0) * bow_direction;
+                    let control = (
+                        (start.0 + target.0) / 2.0 + perp.0 * bow,
+                        (start.1 + target.1) / 2.0 + perp.1 * bow,
+                    );
+                    let shaft = |offset: f32, salt_base: u32| -> Vec<(f32, f32)> {
+                        let samples = 10;
+                        let mut points = Vec::with_capacity(samples + 1);
+                        for index in 0..=samples {
+                            let t = index as f32 / samples as f32;
+                            let mt = 1.0 - t;
+                            let mut x =
+                                mt * mt * start.0 + 2.0 * mt * t * control.0 + t * t * target.0;
+                            let mut y =
+                                mt * mt * start.1 + 2.0 * mt * t * control.1 + t * t * target.1;
+                            if index > 0 && index < samples {
+                                let wobble = jitter(salt_base + index as u32) * 1.4 + offset;
+                                x += perp.0 * wobble;
+                                y += perp.1 * wobble;
+                            }
+                            points.push((x, y));
+                        }
+                        points
+                    };
+                    let ink = theme::tint(0xe8edf2, 0xf2);
+                    draw_stroke(window, &shaft(0.0, 10), px(2.0), ink);
+                    draw_stroke(
+                        window,
+                        &shaft(1.4, 50),
+                        px(1.0),
+                        theme::tint(0xe8edf2, 0x66),
+                    );
+                    let wing = |side: f32, salt: u32| -> Vec<(f32, f32)> {
+                        let wing_length = 12.0 + jitter(salt) * 1.2;
+                        let spread = 5.5 + jitter(salt + 7) * 0.8;
+                        let tip = target;
+                        let end = (
+                            target.0 - ux * wing_length + perp.0 * side * spread,
+                            target.1 - uy * wing_length + perp.1 * side * spread,
+                        );
+                        let mid = (
+                            (tip.0 + end.0) / 2.0 + perp.0 * side * 0.7,
+                            (tip.1 + end.1) / 2.0 + perp.1 * side * 0.7,
+                        );
+                        vec![tip, mid, end]
+                    };
+                    draw_stroke(window, &wing(1.0, 91), px(2.0), ink);
+                    draw_stroke(window, &wing(-1.0, 131), px(2.0), ink);
+                    draw_stroke(
+                        window,
+                        &wing(1.0, 181),
+                        px(1.0),
+                        theme::tint(0xe8edf2, 0x66),
+                    );
+                    draw_stroke(
+                        window,
+                        &wing(-1.0, 221),
+                        px(1.0),
+                        theme::tint(0xe8edf2, 0x66),
+                    );
                 },
             )
             .size_full(),
