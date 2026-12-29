@@ -136,9 +136,17 @@ describe('clips', () => {
     const id = await publishedLap(owner)
     const bytes = clipBytes()
 
+    const before = await call(`/v1/laps/${id}`, {}, viewer)
+    expect(before.status).toBe(200)
+    expect(((await before.json()) as { hasClip: boolean }).hasClip).toBe(false)
+
     const completed = await uploadClip(id, owner, bytes)
     expect(completed.status).toBe(200)
     expect(((await completed.json()) as { bytes: number }).bytes).toBe(bytes.byteLength)
+
+    const after = await call(`/v1/laps/${id}`, {}, viewer)
+    expect(after.status).toBe(200)
+    expect(((await after.json()) as { hasClip: boolean }).hasClip).toBe(true)
 
     const own = await call('/v1/me/laps', {}, owner)
     expect(own.status).toBe(200)
