@@ -1353,12 +1353,26 @@ const GRAN_TURISMO_URL: &str = "https://www.gran-turismo.com";
 const SESSION_ONLY_NOTICE: &str =
     "Saved for this session. System credential storage is unavailable.";
 
+struct ChartPair {
+    primary: Vec<(f32, f32)>,
+    reference: Vec<(f32, f32)>,
+}
+
+struct CompareCharts {
+    brake: ChartPair,
+    throttle: ChartPair,
+    speed: ChartPair,
+    rpm: ChartPair,
+    gear: ChartPair,
+}
+
 struct CompareState {
     primary: PlayerState,
     reference: PlayerState,
     primary_table: Option<TrackProgressTable>,
     reference_table: Option<TrackProgressTable>,
     alignment: Option<TrackAlignment>,
+    charts: CompareCharts,
     reference_track: Vec<(f32, f32)>,
     reference_cursor_ms: i32,
     last_reference_seek_ms: Option<i32>,
@@ -1414,6 +1428,142 @@ fn compare_reference_cursor(
             reference_table.map(|table| table.time_at_percent(percent, reference_lap_time_ms))
         })
         .unwrap_or(0)
+}
+
+fn build_compare_charts(
+    primary: &PlayerState,
+    reference: &PlayerState,
+    alignment: Option<&TrackAlignment>,
+    primary_table: Option<&TrackProgressTable>,
+    reference_table: Option<&TrackProgressTable>,
+) -> CompareCharts {
+    let primary_start = primary.start_nanos;
+    let primary_end = if primary.record.end_tick_nanos > primary_start {
+        primary.record.end_tick_nanos
+    } else {
+        primary
+            .samples
+            .last()
+            .map_or(primary_start, |sample| sample.time_nanos)
+    };
+    let primary_span = if primary_end > primary_start {
+        primary_end - primary_start
+    } else {
+        i64::from(primary.duration_ms.max(1)) * 1_000_000
+    };
+    let primary_duration = primary.duration_ms.max(1);
+    let primary_x = |sample: &Sample| {
+        ((sample.time_nanos - primary_start) as f32 / primary_span as f32).clamp(0.0, 1.0)
+    };
+    let reference_start = reference.start_nanos;
+    let reference_end = if reference.record.end_tick_nanos > reference_start {
+        reference.record.end_tick_nanos
+    } else {
+        reference
+            .samples
+            .last()
+            .map_or(reference_start, |sample| sample.time_nanos)
+    };
+    let reference_span = if reference_end > reference_start {
+        reference_end - reference_start
+    } else {
+        i64::from(reference.duration_ms.max(1)) * 1_000_000
+    };
+    let reference_x = |index: usize, sample: &Sample| -> f32 {
+        let percent = alignment
+            .map(|alignment| alignment.axis_percent_of_sample(index))
+            .or_else(|| reference_table.map(|table| table.percent_of_sample(index)))
+            .unwrap_or_else(|| {
+                ((sample.time_nanos - reference_start) as f32 / reference_span as f32 * 100.0)
+                    .clamp(0.0, 100.0)
+            });
+        let ms = primary_table
+            .map(|table| table.time_at_percent(percent, primary_duration))
+            .unwrap_or_else(|| (percent / 100.0 * primary_duration as f32).round() as i32);
+        (ms as f32 / primary_duration as f32).clamp(0.0, 1.0)
+    };
+    let max_speed = primary
+        .samples
+        .iter()
+        .chain(reference.samples.iter())
+        .map(|sample| sample.speed_mps)
+        .fold(1.0f32, f32::max)
+        .max(1.0);
+    let max_rpm = primary
+        .samples
+        .iter()
+        .chain(reference.samples.iter())
+        .map(|sample| sample.rpm)
+        .fold(1.0f32, f32::max)
+        .max(1.0);
+    let max_gear = primary
+        .samples
+        .iter()
+        .chain(reference.samples.iter())
+        .map(|sample| sample.gear.max(0) as f32)
+        .fold(1.0f32, f32::max)
+        .max(1.0);
+    let pair = |primary_value: &dyn Fn(&Sample) -> f32,
+                reference_value: &dyn Fn(&Sample) -> f32| {
+        let mut pair = ChartPair {
+            primary: Vec::new(),
+            reference: Vec::new(),
+        };
+        let primary_step = (primary.samples.len() / 900).max(1);
+        let mut push_primary = |sample: &Sample| {
+            pair.primary
+                .push((primary_x(sample), primary_value(sample).clamp(0.0, 1.0)));
+        };
+        for sample in primary.samples.iter().step_by(primary_step) {
+            push_primary(sample);
+        }
+        if primary.samples.len() > 1
+            && !(primary.samples.len() - 1).is_multiple_of(primary_step)
+            && let Some(last) = primary.samples.last()
+        {
+            push_primary(last);
+        }
+        let reference_step = (reference.samples.len() / 900).max(1);
+        for (index, sample) in reference.samples.iter().enumerate().step_by(reference_step) {
+            pair.reference.push((
+                reference_x(index, sample),
+                reference_value(sample).clamp(0.0, 1.0),
+            ));
+        }
+        if reference.samples.len() > 1
+            && !(reference.samples.len() - 1).is_multiple_of(reference_step)
+            && let Some(last) = reference.samples.last()
+        {
+            let index = reference.samples.len() - 1;
+            pair.reference.push((
+                reference_x(index, last),
+                reference_value(last).clamp(0.0, 1.0),
+            ));
+        }
+        pair
+    };
+    CompareCharts {
+        brake: pair(
+            &|sample: &Sample| sample.brake as f32 / 255.0,
+            &|sample: &Sample| sample.brake as f32 / 255.0,
+        ),
+        throttle: pair(
+            &|sample: &Sample| sample.throttle as f32 / 255.0,
+            &|sample: &Sample| sample.throttle as f32 / 255.0,
+        ),
+        speed: pair(
+            &|sample: &Sample| sample.speed_mps / max_speed,
+            &|sample: &Sample| sample.speed_mps / max_speed,
+        ),
+        rpm: pair(
+            &|sample: &Sample| sample.rpm / max_rpm,
+            &|sample: &Sample| sample.rpm / max_rpm,
+        ),
+        gear: pair(
+            &|sample: &Sample| sample.gear.max(0) as f32 / max_gear,
+            &|sample: &Sample| sample.gear.max(0) as f32 / max_gear,
+        ),
+    }
 }
 
 pub(crate) struct AppState {
@@ -2536,6 +2686,13 @@ impl AppState {
         let reference_table = TrackProgress::table(&reference.samples, reference.start_nanos);
         let alignment =
             TrackProgress::align(&primary.samples, &reference.samples, reference.start_nanos);
+        let charts = build_compare_charts(
+            &primary,
+            &reference,
+            alignment.as_ref(),
+            primary_table.as_ref(),
+            reference_table.as_ref(),
+        );
         let step = (reference.samples.len() / 900).max(1);
         let mut reference_track = Vec::new();
         for sample in reference.samples.iter().step_by(step) {
@@ -2553,6 +2710,7 @@ impl AppState {
             primary_table,
             reference_table,
             alignment,
+            charts,
             reference_track,
             reference_cursor_ms: 0,
             last_reference_seek_ms: None,
@@ -9064,45 +9222,31 @@ impl AppState {
                 theme::AMBER,
                 self.settings.imperial_units,
             ));
-        let primary_chart = panel()
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(13.))
-                            .child("Primary speed"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_family(theme::MONO)
-                            .text_color(rgb(theme::MUTED))
-                            .child(format_clock(primary_ms)),
-                    ),
-            )
-            .child(if !primary.samples.is_empty() {
-                chart_panel(
-                    vec![ChartTrace::new(
-                        primary.visuals.speed.clone(),
-                        theme::CYAN,
-                        true,
-                    )],
+        let metric_row = |label: &'static str, pair: &ChartPair| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(34.))
+                        .font_family(theme::MONO)
+                        .text_size(px(11.))
+                        .text_color(rgb(theme::MUTED))
+                        .child(label),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(chart_panel(
+                    vec![
+                        ChartTrace::new(pair.reference.clone(), theme::AMBER, false),
+                        ChartTrace::new(pair.primary.clone(), theme::CYAN, false),
+                    ],
                     primary_ms,
                     primary.duration_ms,
                     self.settings.chart_window_seconds,
-                )
-            } else {
-                empty_chart("No telemetry samples stored for this lap")
-            });
-        let reference_chart = panel()
+                    32.0,
+                )))
+        };
+        let charts = panel()
             .p(px(12.))
             .flex()
             .flex_col()
@@ -9110,35 +9254,23 @@ impl AppState {
             .child(
                 div()
                     .flex()
-                    .justify_between()
                     .items_center()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(13.))
-                            .child("Reference speed"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_family(theme::MONO)
-                            .text_color(rgb(theme::MUTED))
-                            .child(format_clock(reference_ms)),
-                    ),
+                    .gap(px(12.))
+                    .child(legend_line("Primary", theme::CYAN))
+                    .child(legend_line("Reference", theme::AMBER)),
             )
-            .child(if !reference.samples.is_empty() {
-                chart_panel(
-                    vec![ChartTrace::new(
-                        reference.visuals.speed.clone(),
-                        theme::AMBER,
-                        true,
-                    )],
-                    reference_ms,
-                    reference.duration_ms,
-                    self.settings.chart_window_seconds,
-                )
-            } else {
+            .child(if primary.samples.is_empty() {
                 empty_chart("No telemetry samples stored for this lap")
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(metric_row("BRK", &compare.charts.brake))
+                    .child(metric_row("THR", &compare.charts.throttle))
+                    .child(metric_row("SPD", &compare.charts.speed))
+                    .child(metric_row("RPM", &compare.charts.rpm))
+                    .child(metric_row("GEAR", &compare.charts.gear))
             });
         let reference_cursor_point = reference
             .sample_at(reference_ms)
@@ -9206,15 +9338,7 @@ impl AppState {
                         div()
                             .flex()
                             .gap(px(10.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(10.))
-                                    .child(primary_chart)
-                                    .child(reference_chart),
-                            )
+                            .child(div().flex_1().min_w(px(0.)).child(charts))
                             .child(div().w(px(330.)).child(map)),
                     ),
             )
@@ -9802,30 +9926,20 @@ impl AppState {
                             ),
                     )
                     .child(if has_samples {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(chart_panel(
-                                vec![ChartTrace::new(
+                        chart_panel(
+                            vec![
+                                ChartTrace::new(
                                     player.visuals.throttle.clone(),
                                     theme::MINT,
                                     false,
-                                )],
-                                player.telemetry_ms(),
-                                player.duration_ms,
-                                self.settings.chart_window_seconds,
-                            ))
-                            .child(chart_panel(
-                                vec![ChartTrace::new(
-                                    player.visuals.brake.clone(),
-                                    theme::RED,
-                                    false,
-                                )],
-                                player.telemetry_ms(),
-                                player.duration_ms,
-                                self.settings.chart_window_seconds,
-                            ))
+                                ),
+                                ChartTrace::new(player.visuals.brake.clone(), theme::RED, false),
+                            ],
+                            player.telemetry_ms(),
+                            player.duration_ms,
+                            self.settings.chart_window_seconds,
+                            104.0,
+                        )
                     } else {
                         empty_chart("No telemetry samples stored for this lap")
                     }),
@@ -9874,6 +9988,7 @@ impl AppState {
                             player.telemetry_ms(),
                             player.duration_ms,
                             self.settings.chart_window_seconds,
+                            104.0,
                         )
                     } else {
                         empty_chart("No telemetry samples stored for this lap")
@@ -12097,6 +12212,7 @@ fn chart_panel(
     cursor_ms: i32,
     duration_ms: i32,
     window_seconds: i32,
+    panel_height: f32,
 ) -> Div {
     let traces: Vec<ChartTrace> = traces
         .into_iter()
@@ -12105,11 +12221,10 @@ fn chart_panel(
             ..trace
         })
         .collect();
-    let filled = traces.iter().any(|trace| trace.filled);
     let cursor = 0.5f32;
     div()
         .w_full()
-        .h(px(if filled { 104. } else { 58. }))
+        .h(px(panel_height))
         .rounded_md()
         .bg(rgb(theme::BACKGROUND))
         .border_1()
@@ -12121,12 +12236,17 @@ fn chart_panel(
                     let (bounds, traces, cursor) = data;
                     let width = bounds.size.width.as_f32();
                     let height = bounds.size.height.as_f32();
-                    for step in 1..4 {
-                        let y = bounds.top() + px(height * step as f32 / 4.0);
-                        window.paint_quad(fill(
-                            Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(1.))),
-                            rgb(theme::BORDER_SOFT),
-                        ));
+                    if height >= 80.0 {
+                        for step in 1..4 {
+                            let y = bounds.top() + px(height * step as f32 / 4.0);
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.left(), y),
+                                    size(bounds.size.width, px(1.)),
+                                ),
+                                rgb(theme::BORDER_SOFT),
+                            ));
+                        }
                     }
                     for trace in &traces {
                         let series = &trace.series;
@@ -12957,6 +13077,21 @@ fn legend_dot(label: &'static str, color: u32) -> Div {
         .items_center()
         .gap(px(5.))
         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(color)))
+        .child(
+            div()
+                .text_size(px(11.))
+                .font_family(theme::MONO)
+                .text_color(rgb(theme::MUTED))
+                .child(label),
+        )
+}
+
+fn legend_line(label: &'static str, color: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(div().w(px(16.)).h(px(2.)).bg(rgb(color)))
         .child(
             div()
                 .text_size(px(11.))
@@ -15120,6 +15255,75 @@ mod tests {
             None,
         );
         assert!((cursor - 450).abs() <= 2);
+    }
+
+    #[test]
+    fn compare_charts_align_reference_and_share_scales() {
+        let mut primary_record = LapRecord::new("2026-11-22T10:00:00Z", 1000);
+        primary_record.start_tick_nanos = 0;
+        primary_record.end_tick_nanos = 1_000_000_000;
+        let mut reference_record = LapRecord::new("2026-11-22T10:00:00Z", 1000);
+        reference_record.start_tick_nanos = 0;
+        reference_record.end_tick_nanos = 500_000_000;
+        let mut primary_samples = Vec::new();
+        let mut reference_samples = Vec::new();
+        for index in 0..=10 {
+            let mut primary_sample = Sample::test_sample(index * 100_000_000, 1, index as i32);
+            primary_sample.position_x = index as f32 * 10.0;
+            primary_sample.speed_mps = if index == 10 { 20.0 } else { 10.0 };
+            primary_sample.rpm = 5000.0;
+            primary_sample.gear = 3;
+            primary_samples.push(primary_sample);
+            let mut reference_sample = Sample::test_sample(index * 50_000_000, 1, index as i32);
+            reference_sample.position_x = index as f32 * 10.0;
+            reference_sample.speed_mps = 10.0;
+            reference_sample.rpm = 2500.0;
+            reference_sample.gear = 2;
+            reference_samples.push(reference_sample);
+        }
+        let primary = PlayerState::load("lap-1", primary_record, primary_samples, false);
+        let reference = PlayerState::load("lap-2", reference_record, reference_samples, false);
+        let primary_table = TrackProgress::table(&primary.samples, primary.start_nanos);
+        let reference_table = TrackProgress::table(&reference.samples, reference.start_nanos);
+        let alignment =
+            TrackProgress::align(&primary.samples, &reference.samples, reference.start_nanos);
+        let charts = build_compare_charts(
+            &primary,
+            &reference,
+            alignment.as_ref(),
+            primary_table.as_ref(),
+            reference_table.as_ref(),
+        );
+        let primary_speed_max = charts
+            .speed
+            .primary
+            .iter()
+            .map(|point| point.1)
+            .fold(0.0f32, f32::max);
+        let reference_speed_max = charts
+            .speed
+            .reference
+            .iter()
+            .map(|point| point.1)
+            .fold(0.0f32, f32::max);
+        assert!((primary_speed_max - 1.0).abs() < 0.001);
+        assert!((reference_speed_max - 0.5).abs() < 0.001);
+        let reference_last = charts.speed.reference.last().unwrap();
+        assert!((reference_last.0 - 1.0).abs() < 0.001);
+        assert!(
+            charts
+                .rpm
+                .primary
+                .iter()
+                .all(|point| (0.0..=1.0).contains(&point.1))
+        );
+        assert!(
+            charts
+                .gear
+                .reference
+                .iter()
+                .all(|point| (0.0..=1.0).contains(&point.0))
+        );
     }
 
     #[test]
