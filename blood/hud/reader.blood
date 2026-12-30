@@ -125,14 +125,42 @@ pub fn prepare_bounds(gray: [i32], width: i32, height: i32, bounds: HudBox) -> O
 priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>) -> Option<Prepared> {
     let uw = band.width
     let uh = band.height
-    let cells = match slots {
-        .Some(s) => s,
-        .None => segment_cells(band.mask, uw, bounds),
+    let fresh_box = find_timer_box(band.mask, uw, uh)
+    let fresh_cells: Option<Vec<HudBox>> = match fresh_box {
+        .Some(fb) => {
+            let detected = segment_cells(band.mask, uw, fb)
+            if detected.len() == TIMER_CELLS { .Some(detected) } else { .None }
+        },
+        .None => .None,
     }
+    let selected_bounds = bounds
+    let cells_opt: Option<Vec<HudBox>> = .None
+    let use_all = false
+    match fresh_cells {
+        .Some(detected) => {
+            selected_bounds = match fresh_box {
+                .Some(fb) => fb,
+                .None => bounds,
+            }
+            cells_opt = .Some(detected)
+            use_all = false
+        },
+        .None => match slots {
+            .Some(s) => {
+                cells_opt = .Some(s.clone())
+                use_all = true
+            },
+            .None => {
+                cells_opt = .Some(segment_cells(band.mask, uw, bounds))
+                use_all = false
+            },
+        },
+    }
+    let .Some(cells) = cells_opt else { return .None }
     if cells.len() == 0 {
         return .None
     }
-    let ref_h = std.num.max(1, bounds.y1 - bounds.y0 + 1)
+    let ref_h = std.num.max(1, selected_bounds.y1 - selected_bounds.y0 + 1)
     let norms: Vec<Norm> = []
     for cell in cells {
         norms.push(normalize_cell(band.diff, band.mask, uw, cell, ref_h, CELL_W, CELL_H))
@@ -143,21 +171,18 @@ priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>) -> 
         imgs.push(norms[i].img.clone())
         aspects.push(cell_aspect(band.mask, uw, cells[i]))
     }
-    let idxs = match slots {
-        .Some(_) => {
-            let all: Vec<u64> = []
-            for i in 0..cells.len() {
-                all.push(i)
-            }
-            all
-        },
-        .None => {
-            let selected = select_timer_cells(imgs, aspects)
-            match selected {
-                .Some(v) => v,
-                .None => return .None,
-            }
-        },
+    let idxs = if use_all {
+        let all: Vec<u64> = []
+        for i in 0..cells.len() {
+            all.push(i)
+        }
+        all
+    } else {
+        let selected = select_timer_cells(imgs, aspects)
+        match selected {
+            .Some(v) => v,
+            .None => return .None,
+        }
     }
     let timer_imgs: Vec<Vec<f32>> = []
     let timer_aspects: Vec<f32> = []
@@ -178,7 +203,7 @@ priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>) -> 
         }
     }
     .Some(Prepared {
-        bounds,
+        bounds: selected_bounds,
         cell_imgs: timer_imgs,
         cell_aspects: timer_aspects,
         holes,
@@ -636,9 +661,11 @@ priv fn find_timer_box(mask: [u8], width: i32, height: i32) -> Option<HudBox> {
                 }
                 let cx = (first.a + last.b).to_f64() / 2.0
                 let center_pen = std.f64.abs(cx - width.to_f64() / 2.0) / width.to_f64()
-                let asp1 = (runs[s + 1].b - runs[s + 1].a + 1).to_f32() / rh.to_f32()
-                let asp5 = (runs[s + 5].b - runs[s + 5].a + 1).to_f32() / rh.to_f32()
-                let score = 10.0 - 2.0 * std.f64.abs((nwin - 8).to_f64()) - 10.0 * center_pen + (if asp1 < 0.5 { 2.0 } else { -2.0 }) + (if asp5 < 0.55 { 2.0 } else { -2.0 }) + 0.3 * std.num.min(rh, 30).to_f64() / 30.0
+                let colon = s + (nwin - 7).to_u64()
+                let dot = s + (nwin - 4).to_u64()
+                let asp_colon = (runs[colon].b - runs[colon].a + 1).to_f32() / rh.to_f32()
+                let asp_dot = (runs[dot].b - runs[dot].a + 1).to_f32() / rh.to_f32()
+                let score = 10.0 - 2.0 * std.f64.abs((nwin - 8).to_f64()) - 10.0 * center_pen + (if asp_colon < 0.5 { 2.0 } else { -2.0 }) + (if asp_dot < 0.55 { 2.0 } else { -2.0 }) + 0.3 * std.num.min(rh, 30).to_f64() / 30.0
                 if score > best_score {
                     best_score = score
                     best = .Some(HudBox {
@@ -886,7 +913,7 @@ priv fn select_timer_cells(imgs: Vec<Vec<f32>>, aspects: Vec<f32>) -> Option<Vec
             let aspect = aspects[ci]
             score += match j {
                 1 => if is_colon_like(url_img, aspect, CELL_W, CELL_H) { 2.0 } else { -2.0 },
-                5 => if is_dot_like(url_img, aspect, CELL_W, CELL_H) { 2.0 } else { -2.0 },
+                4 => if is_dot_like(url_img, aspect, CELL_W, CELL_H) { 2.0 } else { -2.0 },
                 _ => if is_colon_like(url_img, aspect, CELL_W, CELL_H) || is_dot_like(url_img, aspect, CELL_W, CELL_H) { -1.0 } else { 0.5 },
             }
         }

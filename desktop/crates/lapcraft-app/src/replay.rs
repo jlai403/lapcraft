@@ -559,14 +559,6 @@ fn run_hud_sync(
         let (prep, read_result, probe) = match frame {
             Some(frame) => {
                 let gray = gray_from_rgba(&frame.rgba, frame.width as i32, frame.height as i32);
-                let crop = bounds.and_then(|box_| {
-                    let rect = frame_rect(box_, frame.width as i32, frame.height as i32);
-                    let x0 = (rect.x0 - 4).max(0);
-                    let y0 = (rect.y0 - 4).max(0);
-                    let x1 = (rect.x1 + 4).min(frame.width as i32 - 1);
-                    let y1 = (rect.y1 + 4).min(frame.height as i32 - 1);
-                    frame.crop(x0, y0, x1, y1)
-                });
                 let prep = if let Some(calibration) = calibration.as_ref() {
                     prepare(
                         &gray,
@@ -588,6 +580,18 @@ fn run_hud_sync(
                     }
                     prepared
                 };
+                let crop = prep
+                    .as_ref()
+                    .map(|prepared| prepared.bounds)
+                    .or(bounds)
+                    .and_then(|box_| {
+                        let rect = frame_rect(box_, frame.width as i32, frame.height as i32);
+                        let x0 = (rect.x0 - 4).max(0);
+                        let y0 = (rect.y0 - 4).max(0);
+                        let x1 = (rect.x1 + 4).min(frame.width as i32 - 1);
+                        let y1 = (rect.y1 + 4).min(frame.height as i32 - 1);
+                        frame.crop(x0, y0, x1, y1)
+                    });
                 let found = prep.as_ref().and_then(|prepared| {
                     read(
                         prepared,

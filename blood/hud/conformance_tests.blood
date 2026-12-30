@@ -224,6 +224,37 @@ test "calibrated box maps back inside the timer band" {
     }
 }
 
+test "prepare with calibration resegments each frame" {
+    provide { std.sys.Host } {
+        let text = read_json("../conformance/hud1080/frames.json")?
+        let fixtures = std.json.decode<Vec<FrameFixture>>(text)?
+        let fixture = fixtures[0]
+        let (gray, width, height) = decode_grayscale("../conformance/hud1080/${fixture.file}")?
+        let cal_opt = calibrate(gray, width, height)
+        let .Some(cal) = cal_opt else { assert false; return }
+        let slots: Vec<HudBox> = []
+        for i in 0..cal.slots.len() {
+            let slot = cal.slots[i]
+            if i == 0 {
+                slots.push(HudBox { x0: slot.x0 + 24, y0: slot.y0, x1: slot.x1, y1: slot.y1 })
+            } else {
+                slots.push(slot)
+            }
+        }
+        let prep_opt = prepare_with(gray, width, height, cal.bounds, move slots)
+        let .Some(prep) = prep_opt else { assert false; return }
+        let fresh_opt = prepare(gray, width, height)
+        let .Some(fresh) = fresh_opt else { assert false; return }
+        assert prep.cells.len() == TIMER_CELLS
+        assert std.i32.abs(prep.cells[0].x0 - fresh.cells[0].x0) <= 2
+        assert std.i32.abs(prep.bounds.x0 - fresh.bounds.x0) <= 2
+        let glyphs = Glyphs.from_bytes(read_bytes("../conformance/hud/atlas-v2.bin")?)?
+        let found_opt = read(prep, glyphs, fixture.lap_time_ms, fixture.span_ms, fixture.clip_ms, 2_000, 500)
+        let .Some(found) = found_opt else { assert false; return }
+        assert std.i32.abs(found.timer_ms - fixture.timer_ms) <= 15
+    }
+}
+
 @derive(std.Json, Copy)
 priv struct ImpliedStartCase {
     clip_ms: i64
