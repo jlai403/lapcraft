@@ -203,6 +203,11 @@ Long-form implementation details behind `AGENTS.md`. `DESIGN.md`, `docs/specs/` 
 - The Community screen covers signed-out and signed-in states, search-first browse with kind, sort and pagination, two-step publish that enqueues a durable job, replay upload progress, cancel and retry, server-backed Yours with Download, Upload replay and Unpublish, account identity retry, fetched lap locked replay and download, error states, settings sync toggle and analytics consent. Library, edit, player and Community resolve the account id on load and before account-scoped actions; player and edit show the Published badge and only offer Publish, Upload replay and Unpublish for an unpublished lap or the owning account. A new browse filter supersedes the in-flight request and only the latest query result is applied. Cancelling a fetch sets its cancel flag, drops the task and ignores its completion. Every action has a palette command and keyboard shortcut, and community links open in the browser without anonymous API requests.
 - Reference-machine acceptance and preview API integration remain open until the M5 Pro and Linux T2 passes run.
 
+## Desktop local builds
+
+- `desktop/scripts/build.sh` wraps cargo for local builds (`./scripts/build.sh`, `./scripts/build.sh test --workspace`, `./scripts/build.sh run -p lapcraft`). Before running cargo it keeps the newest 3 hash directories per crate under `target/*/build` and `target/*/incremental`, removes stale `*.tmp*` files in build directories, and serializes concurrent wrapper builds with `flock` when available. `LAPCRAFT_TARGET_KEEP` changes the per-crate retention count; Cargo rebuilds any removed hash on demand.
+- `[profile.dev]` uses `debug = "line-tables-only"` so development backtraces stay useful without full DWARF bloat.
+
 ## Desktop package size
 
 - Release builds use one codegen unit, fat LTO and symbol stripping. The macOS package script copies one real FFmpeg dylib per library family and creates symlinks for the other soname aliases, then prints app, binary, framework, resource and DMG sizes in the packaging log.
