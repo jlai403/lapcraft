@@ -1,0 +1,8 @@
+[package]
+name = "lapcraft-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lapcraft-media = { path = "../lapcraft-media" }

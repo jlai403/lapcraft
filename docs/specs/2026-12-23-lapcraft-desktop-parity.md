@@ -52,14 +52,14 @@ Proof terms:
 
 | ID | Android capability | Desktop requirement | Proof |
 | --- | --- | --- | --- |
-| PB-1 | Primary player with labelled lap time, ruler, play/pause, previous/next brake point, plus/minus one frame, loop and speed 0.5/1/1.5/2. Exact seeks are latest-wins and wait for a rendered frame; no queued backlog. | Same mapping and controls with keyboard equivalents. Ruler supports zoom and brake/throttle/apex/exit markers. | Domain, Media, UI |
+| PB-1 | Primary player with labelled lap time, ruler, play/pause, previous/next brake point, plus/minus one frame, loop and speed 0.5/1/1.5/2. Exact seeks are latest-wins and wait for a rendered frame; no queued backlog. | Same mapping and controls with keyboard equivalents, in a footer pinned to the bottom of the window with round transport buttons, loop toggle, speed stepper and frame ruler. Dragging the ruler steps frames, zooms with Z and ticks the macOS trackpad haptic. The ruler supports brake/throttle/apex/exit markers. | Domain, Media, UI, OS |
 | PB-2 | Charts and map follow the cursor; readouts and points interpolate between samples, gear snaps, video frame and cursor line agree. | Same sample interpolation and track progress mapping. | Conformance, UI |
 | PB-3 | Synthetic lap clock plays charts, map, HUD and cursor when a lap has no replay. Frame steps are hidden. | Same synthetic behavior without needing a clip. | Domain, UI |
-| PB-4 | Player overlays include optional telemetry HUD with the last 2 s of throttle/brake, collapsible header with track, driver, car, lap stats and ghost summary, speed/gear and throttle/brake charts, RPM bar, tyre heatmap and steering wheel only when steering was recorded. | Same content, visibility and missing-steering behavior. | Domain, UI |
-| PB-5 | Track map shows driven line, pedal-strength coloring, dashed grey ghost for the fastest lap on the same track, Follow, Ghost and Reset controls, and vertical legend. | Same map, ghost selection and controls. | Domain, UI |
+| PB-4 | Player overlays include optional telemetry HUD with the last 2 s of throttle/brake, collapsible header with track, driver, car, lap stats and ghost summary, speed/gear and throttle/brake charts, RPM bar, tyre heatmap and steering wheel only when steering was recorded. | Same content, visibility and missing-steering behavior, with combined Throttle / Brake traces before the Speed / Gear chart. | Domain, UI |
+| PB-5 | Track map shows driven line, pedal-strength coloring, dashed grey ghost for the fastest lap on the same track, Follow (on by default; driver-perspective tilt zoomed to the next ~2 s), Ghost and Reset controls, and vertical legend. | Same map, ghost selection and controls, with the same driver-perspective tilt and speed-based zoom while Follow is on and a centered follow view in Compare. | Domain, UI |
 | PB-6 | Replay plays with game audio; speed changes affect audio and clock together. | Audio follows the video clock, is muted cleanly when no audio track exists, and stays aligned through pause, seek, speed, loop and step. | Media, OS |
 | CMP-1 | Compare is available for two laps on the same track and, when the primary is tagged, the same event. The first pick is Primary; later picks and filters apply that scope. The reference can be changed. | Same eligibility and selection, including from the player and library, keyboard-only. | Domain, Conformance, UI |
-| CMP-2 | Primary owns the clock and cursor. Reference is matched by driven-path place alignment, falls back to lap-time progress when alignment is unavailable, seeks frame exactly and never plays audio. Charts, map dots, readouts and delta use the same aligned instant. | Same ported alignment and shared transport, with two exact decoders that keep pace. | Conformance, Media, Domain |
+| CMP-2 | Primary owns the clock and cursor. Reference is matched by driven-path place alignment, falls back to lap-time progress when alignment is unavailable, seeks frame exactly and never plays audio. Charts, map dots, readouts and delta use the same aligned instant. | Same ported alignment and shared transport, with two exact decoders that keep pace and overlaid BRK, THR, SPD, RPM and GEAR charts. | Conformance, Media, Domain |
 | CMP-3 | Reference is read-only and no unrelated playback state leaks into it. | Same. | Domain, UI |
 
 ## Library, identity and metadata
@@ -83,7 +83,7 @@ Proof terms:
 
 | ID | Android capability | Desktop requirement | Proof |
 | --- | --- | --- | --- |
-| SET-1 | Display and playback: units, telemetry HUD, default speed, chart window. Touch haptics is Android-only. | Same settings except haptics. Every control is keyboard accessible and changes apply live where Android applies them live. | Domain, UI |
+| SET-1 | Display and playback: units, telemetry HUD, default speed, chart window. Touch haptics is Android-only. | Same settings except haptics. The frame ruler gives macOS trackpad haptics without a setting. Every control is keyboard accessible and changes apply live where Android applies them live. | Domain, UI |
 | SET-2 | PS5 IPv4 address is edited only in Settings; validation, clear action, and Record/sync guidance when unset. | Same, with capture menu bar guidance when unset. | Domain, UI, OS |
 | SET-3 | Replay defaults for preset, keyframe interval, resolution, codec and audio. | Same defaults, captions and estimates, used by imports. | Domain, UI |
 | SET-4 | Event tags toggle, refresh, last-fetched state and region-aware schedule cache. | Same network rules and refresh behavior. Network only on explicit actions or enabled scheduled refresh matching Android. | Domain, API |
@@ -107,6 +107,13 @@ Proof terms:
 | COM-7 | Fetch stores a read-only library lap with telemetry; Video is locked until Download replay completes. Local remove is allowed; fetched laps are excluded from export and cannot publish. | Same read-only projection, replay download with progress/cancel, and local remove. | API, Store, UI |
 | COM-8 | Account session expiry, signed-out, suspended and unavailable-server states show clear errors without losing local laps; no background community polling. | Same. No request before sign-in or user action. | API, Domain, UI |
 | COM-9 | Community lap links resolve to account-gated content in the web app. | Open the same account-gated web links in the browser when an Android-supported community link is followed. No anonymous API fetch. | Domain, OS |
+| COM-10 | Published state is account-scoped: `PublishedRef` carries the account id and lap schema v4 stores it. Sign-in, sign-out and account switches keep the device-local library. Only the owning account gets Published, Unpublish and Upload replay; another account gets Published by another account and Edit only. Yours loads every `GET /v1/me/laps` page, binds legacy refs only when their id is listed without clearing missing refs, and Download restores an owned lap as captured with its published ref and account id, idempotently. | Same records, actions, pagination, reconcile and restore behavior; delete copy warns that a published community copy stays until unpublished even when signed out. | Conformance, Domain, Store, API, UI |
+| COM-11 | Background publish and replay upload jobs persist before network work, survive screen and app backgrounding, resume on app open, keep the account id and reserved server id, run serially, check publish and telemetry conflicts against server state, and upload replay parts with resume, retry, progress and cancel. Cancel affects only the job. | Same durable job file, startup resume, reserved id and account rules, conflict checks, serial worker owned by the running process across window close and screen changes, replay part resume and cancel, and no duplicate notices or analytics when a window reopens over retained terminal jobs. | API, Domain, Store, UI, OS |
+| COM-12 | Auto-publish is local and off by default, prompted once after the first successful manual publish, queues only new owner captured laps with a track id and telemetry and replays saved for captured laps published by the active account, never existing laps or edits, and turning it off cancels automatic jobs only. | Same prompt and queue rules, settings sync exclusion, prompt flags written by the UI main thread, and automatic-job-only cancel. | Domain, Store, API, UI |
+
+COM-10 to COM-12 have automated fixture, domain, store, API and UI test
+coverage in `desktop/`. Their reference-machine acceptance remains open until
+`desktop/acceptance/own-laps-publish.md` runs on the M5 Pro and Linux T2.
 
 Report submission and the moderation queue are deferred in the current
 Android app and therefore not in the desktop parity gate. Reports become a
@@ -118,7 +125,7 @@ exposed there. Admin tools are web-only.
 
 | ID | Requirement | Proof |
 | --- | --- | --- |
-| DESK-1 | First run explains local-first use, asks for the PS5 address only when needed, and never enables analytics or signs in on its own. | UI, Domain |
+| DESK-1 | First run imports two sample laps, explains local-first use with an annotation tour through Library, a lap, Compare, Record, Community, Settings and the command palette, asks for the PS5 address only when needed, and never enables analytics or signs in on its own. | UI, Domain |
 | DESK-2 | Keyboard-only operation from first run through every matrix row, including native dialogs, sheets, frame ruler, trim strip and community flows. | UI, Keyboard pass |
 | DESK-3 | Command palette and shortcut help cover every command with a visible path, and shortcuts do not fire while typing. | Domain, UI |
 | DESK-4 | Preview and stable install and update side by side without sharing app data, accounts, feed or library. | OS, Domain |
@@ -133,10 +140,9 @@ exposed there. Admin tools are web-only.
 | Share sheet and receiving `ACTION_SEND` | Replaced by native file picker, drag and drop and open-with. |
 | PlayStation App launch option | Omitted; the Files source is available. |
 | Foreground-service notification and Android notification permission | Replaced by running-process capture and the macOS menu bar item. Linux has no tray in v1. |
-| Haptic feedback and swipe gestures | Not applicable. The same actions are visible, keyboard-accessible controls. |
+| Touch swipe gestures | Not applicable. The same actions are visible, keyboard-accessible controls; the frame ruler also emits a macOS trackpad haptic per frame step. |
 | Android APK update manager and browser release page | Replaced by desktop self-update channels. |
 | Android package signing, installer, Play Protect and store metadata | Not applicable to desktop packages. |
-| Android preview seed-lap auto-import | Desktop starts empty and can import the sample archive explicitly. |
 | Android share targets, `FileProvider` roots and scoped-storage plumbing | Replaced by desktop files, dialogs and portals. |
 | Old Android `sessions/` layout migration | Not applicable to a new desktop install. Current archives and lap records are imported. |
 

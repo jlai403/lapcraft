@@ -1,0 +1,592 @@
+{
+    "matchKey": [
+        {
+            "tag": {
+                "id": "daily-Daily Race A-2026-11-16",
+                "kind": "daily",
+                "label": "Daily Race A!",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": null,
+                "endMs": null
+            },
+            "expected": "daily-Daily Race A-2026-11-16"
+        },
+        {
+            "tag": {
+                "id": "polyphony: 2026/11 round-1 (A)",
+                "kind": "time-trial",
+                "label": "Feed Event!",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": null,
+                "endMs": null
+            },
+            "expected": "polyphony: 2026/11 round-1 (A)"
+        },
+        {
+            "tag": {
+                "id": "manual-1700000000000",
+                "kind": "daily",
+                "label": "Daily Race A!",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": null,
+                "endMs": null
+            },
+            "expected": "manual-dailyracea"
+        },
+        {
+            "tag": {
+                "id": "manual-1700000000001",
+                "kind": "daily",
+                "label": "daily-race-a",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": null,
+                "endMs": null
+            },
+            "expected": "manual-dailyracea"
+        },
+        {
+            "tag": {
+                "id": "manual-1700000000002",
+                "kind": "daily",
+                "label": "  Sunday Cup: Stage 2! ",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": null,
+                "endMs": null
+            },
+            "expected": "manual-sundaycupstage2"
+        }
+    ],
+    "normalizedDaily": [
+        {
+            "tag": {
+                "id": "daily-legacy-monday",
+                "kind": "daily",
+                "label": "Daily Race A",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794787200000,
+                "endMs": 1795391999000
+            },
+            "expected": {
+                "id": "daily-legacy-monday",
+                "kind": "daily",
+                "label": "Daily Race A",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794812400000,
+                "endMs": 1795417199000
+            }
+        },
+        {
+            "tag": {
+                "id": "daily-fixture-2026-11-16 00:00:00",
+                "kind": "daily",
+                "label": "Daily Race B",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": null,
+                "endMs": null
+            },
+            "expected": {
+                "id": "daily-fixture-2026-11-16 00:00:00",
+                "kind": "daily",
+                "label": "Daily Race B",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794812400000,
+                "endMs": 1795417199000
+            }
+        },
+        {
+            "tag": {
+                "id": "daily-normalized",
+                "kind": "daily",
+                "label": "Daily Race C",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794812400000,
+                "endMs": 1795417199000
+            },
+            "expected": {
+                "id": "daily-normalized",
+                "kind": "daily",
+                "label": "Daily Race C",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794812400000,
+                "endMs": 1795417199000
+            }
+        },
+        {
+            "tag": {
+                "id": "daily-tuesday",
+                "kind": "daily",
+                "label": "Daily Race D",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794873600000,
+                "endMs": 1795478399000
+            },
+            "expected": {
+                "id": "daily-tuesday",
+                "kind": "daily",
+                "label": "Daily Race D",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794873600000,
+                "endMs": 1795478399000
+            }
+        },
+        {
+            "tag": {
+                "id": "time-trial-monday",
+                "kind": "time-trial",
+                "label": "Time Trial A",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794787200000,
+                "endMs": 1795391999000
+            },
+            "expected": {
+                "id": "time-trial-monday",
+                "kind": "time-trial",
+                "label": "Time Trial A",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1794787200000,
+                "endMs": 1795391999000
+            }
+        },
+        {
+            "tag": {
+                "id": "daily-fixture-2026-11-23 00:00:00",
+                "kind": "daily",
+                "label": "Daily Race E",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1795392000000,
+                "endMs": 1796021999000
+            },
+            "expected": {
+                "id": "daily-fixture-2026-11-23 00:00:00",
+                "kind": "daily",
+                "label": "Daily Race E",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": 1795417200000,
+                "endMs": 1796021999000
+            }
+        }
+    ],
+    "status": [
+        {
+            "tag": {
+                "id": "daily-upcoming",
+                "kind": "daily",
+                "label": "Daily Race G",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": true,
+                "startMs": 1795417200000,
+                "endMs": 1796021999000
+            },
+            "nowMs": 1794916800000,
+            "cacheIds": [],
+            "expected": "Upcoming"
+        },
+        {
+            "tag": {
+                "id": "daily-current",
+                "kind": "daily",
+                "label": "Daily Race H",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": true,
+                "startMs": 1794812400000,
+                "endMs": 1795417199000
+            },
+            "nowMs": 1794916800000,
+            "cacheIds": [],
+            "expected": "Current"
+        },
+        {
+            "tag": {
+                "id": "daily-lapsed",
+                "kind": "daily",
+                "label": "Daily Race I",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": true,
+                "startMs": 1794207600000,
+                "endMs": 1794812399000
+            },
+            "nowMs": 1794916800000,
+            "cacheIds": [],
+            "expected": "Lapsed"
+        },
+        {
+            "tag": {
+                "id": "daily-auto",
+                "kind": "daily",
+                "label": "Daily Race F",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": true,
+                "startMs": null,
+                "endMs": null
+            },
+            "nowMs": 1794916800000,
+            "cacheIds": [],
+            "expected": "Lapsed"
+        },
+        {
+            "tag": {
+                "id": "daily-auto",
+                "kind": "daily",
+                "label": "Daily Race F",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": true,
+                "startMs": null,
+                "endMs": null
+            },
+            "nowMs": 1794916800000,
+            "cacheIds": [
+                "daily-auto"
+            ],
+            "expected": "Current"
+        },
+        {
+            "tag": {
+                "id": "manual-1700000000000",
+                "kind": "daily",
+                "label": "Daily Race J",
+                "series": null,
+                "round": null,
+                "carClass": null,
+                "auto": false,
+                "startMs": null,
+                "endMs": null
+            },
+            "nowMs": 1794916800000,
+            "cacheIds": [],
+            "expected": "Unknown"
+        }
+    ],
+    "dates": [
+        {
+            "epochMs": 1794812400000,
+            "isoWeekOf": 47,
+            "weekStartLabel": "Week of Nov 16",
+            "startOfIsoWeek": 1794787200000
+        },
+        {
+            "epochMs": 1794906000000,
+            "isoWeekOf": 47,
+            "weekStartLabel": "Week of Nov 16",
+            "startOfIsoWeek": 1794787200000
+        },
+        {
+            "epochMs": 1796083200000,
+            "isoWeekOf": 49,
+            "weekStartLabel": "Week of Nov 30",
+            "startOfIsoWeek": 1795996800000
+        },
+        {
+            "epochMs": 1798759800000,
+            "isoWeekOf": 53,
+            "weekStartLabel": "Week of Dec 28",
+            "startOfIsoWeek": 1798416000000
+        },
+        {
+            "epochMs": 1798761600000,
+            "isoWeekOf": 53,
+            "weekStartLabel": "Week of Dec 28",
+            "startOfIsoWeek": 1798416000000
+        },
+        {
+            "epochMs": 1799020800000,
+            "isoWeekOf": 1,
+            "weekStartLabel": "Week of Jan 4",
+            "startOfIsoWeek": 1799020800000
+        }
+    ],
+    "eventRangeLabel": [
+        {
+            "startMs": 1796081400000,
+            "endMs": 1796085000000,
+            "offsetSeconds": 0,
+            "expected": "Nov 30 – Dec 1"
+        },
+        {
+            "startMs": 1798759800000,
+            "endMs": 1798763400000,
+            "offsetSeconds": 0,
+            "expected": "Dec 31 – Jan 1"
+        },
+        {
+            "startMs": 1796049000000,
+            "endMs": 1796052600000,
+            "offsetSeconds": 32400,
+            "expected": "Nov 30 – Dec 1"
+        },
+        {
+            "startMs": 1798727400000,
+            "endMs": 1798731000000,
+            "offsetSeconds": 32400,
+            "expected": "Dec 31 – Jan 1"
+        },
+        {
+            "startMs": 1798675200000,
+            "endMs": 1798711200000,
+            "offsetSeconds": 32400,
+            "expected": "Dec 31"
+        },
+        {
+            "startMs": 1794812400000,
+            "endMs": 1795388400000,
+            "offsetSeconds": 0,
+            "expected": "Nov 16 – Nov 22"
+        },
+        {
+            "startMs": 1798759800000,
+            "endMs": 1798759800000,
+            "offsetSeconds": 0,
+            "expected": "Dec 31"
+        }
+    ],
+    "repairedFrom": [
+        {
+            "tag": {
+                "id": "champ-22-1800-r4",
+                "kind": "championship",
+                "label": "World Series 2026 - Exhibition 3 R4",
+                "series": "Manufacturers Cup",
+                "round": 4,
+                "carClass": "Gr.3",
+                "auto": true,
+                "startMs": 1795248000000,
+                "endMs": 1795298399000
+            },
+            "events": [
+                {
+                    "id": "champ-22-1801-r4",
+                    "kind": "championship",
+                    "label": "World Series 2026 - Exhibition 3 R4",
+                    "series": "Manufacturers Cup",
+                    "round": 4,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1795273200000,
+                    "endMs": 1795323599000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": 3,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft"
+                    ],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "createdAtMs": 1795284000000,
+            "expected": {
+                "id": "champ-22-1801-r4",
+                "kind": "championship",
+                "label": "World Series 2026 - Exhibition 3 R4",
+                "series": "Manufacturers Cup",
+                "round": 4,
+                "carClass": "Gr.3",
+                "auto": true,
+                "startMs": 1795273200000,
+                "endMs": 1795323599000
+            }
+        },
+        {
+            "tag": {
+                "id": "champ-22-1800-r4",
+                "kind": "championship",
+                "label": "World Series 2026 - Exhibition 3 R4",
+                "series": "Manufacturers Cup",
+                "round": 4,
+                "carClass": "Gr.3",
+                "auto": true,
+                "startMs": 1795248000000,
+                "endMs": 1795298399000
+            },
+            "events": [
+                {
+                    "id": "champ-22-1801-r4",
+                    "kind": "championship",
+                    "label": "World Series 2026 - Exhibition 3 R4",
+                    "series": "Manufacturers Cup",
+                    "round": 4,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1795273200000,
+                    "endMs": 1795323599000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": 3,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft"
+                    ],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                },
+                {
+                    "id": "champ-22-1802-r4",
+                    "kind": "championship",
+                    "label": "World Series 2026 - Exhibition 3 R4",
+                    "series": "Manufacturers Cup",
+                    "round": 4,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1795273200000,
+                    "endMs": 1795323599000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": 3,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft"
+                    ],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "createdAtMs": 1795284000000,
+            "expected": null
+        },
+        {
+            "tag": {
+                "id": "champ-22-1800-r4",
+                "kind": "championship",
+                "label": "World Series 2026 - Exhibition 3 R4",
+                "series": "Manufacturers Cup",
+                "round": 4,
+                "carClass": "Gr.3",
+                "auto": false,
+                "startMs": 1795248000000,
+                "endMs": 1795298399000
+            },
+            "events": [
+                {
+                    "id": "champ-22-1801-r4",
+                    "kind": "championship",
+                    "label": "World Series 2026 - Exhibition 3 R4",
+                    "series": "Manufacturers Cup",
+                    "round": 4,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1795273200000,
+                    "endMs": 1795323599000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": 3,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft"
+                    ],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "createdAtMs": 1795284000000,
+            "expected": null
+        },
+        {
+            "tag": {
+                "id": "champ-22-1801-r4",
+                "kind": "championship",
+                "label": "World Series 2026 - Exhibition 3 R4",
+                "series": "Manufacturers Cup",
+                "round": 4,
+                "carClass": "Gr.3",
+                "auto": true,
+                "startMs": 1795248000000,
+                "endMs": 1795298399000
+            },
+            "events": [
+                {
+                    "id": "champ-22-1801-r4",
+                    "kind": "championship",
+                    "label": "World Series 2026 - Exhibition 3 R4",
+                    "series": "Manufacturers Cup",
+                    "round": 4,
+                    "carClass": "Gr.3",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1795273200000,
+                    "endMs": 1795323599000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": 3,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft"
+                    ],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                }
+            ],
+            "createdAtMs": 1795284000000,
+            "expected": null
+        }
+    ]
+}

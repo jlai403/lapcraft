@@ -44,8 +44,9 @@ adapted to a keyboard-first desktop:
   overrides, HUD auto-sync, manual start selection, review frames, trimming,
   compaction and re-encoding, replacement, removal and recovery.
 - Playback: a primary player with audio, exact frame seeks, speed, loop,
-  brake-point skips, frame steps, a zoomable ruler, charts, track map, HUD
-  overlay, readouts, ghost and a synthetic clock when there is no replay.
+  brake-point skips, frame steps, a zoomable ruler, charts, a driver-perspective
+  track map with Follow on by default, HUD overlay, readouts, ghost and a
+  synthetic clock when there is no replay.
 - Comparison: selection under the track and event scope, place alignment,
   frame-exact reference seeking, shared transport, aligned charts, map dots
   and deltas.
@@ -72,8 +73,9 @@ Android-only plumbing is replaced, not emulated:
 - The foreground service and its notification become capture owned by the
   running desktop process, plus the macOS menu bar item. Linux has no tray
   or background daemon in v1.
-- Haptic feedback and touch gestures are Android-only. Desktop interactions
-  use the keyboard, pointer, context menus and visible controls.
+- Touch gestures are Android-only. The frame ruler gives a macOS trackpad
+  haptic tick per frame step while dragging, with visible keyboard and pointer
+  equivalents elsewhere.
 - The APK update check and browser download are replaced by desktop update
   channels described below.
 - The administrator console remains the signed-in web app at `/admin`, as it
@@ -82,9 +84,10 @@ Android-only plumbing is replaced, not emulated:
   writes current lap records, telemetry codecs and library archives. Legacy
   clip offsets stored inside a current record are honored as specified for
   Android.
-- Android preview builds may populate an empty library with seed laps.
-  Desktop starts empty and offers archive import; sample laps can be imported
-  explicitly. This is not a capability gap.
+- Like Android, desktop imports two sample Suzuka laps once on a fresh empty
+  library and opens a guided tour through Library, a lap, Compare, Record,
+  Community, Settings and the command palette. Deleting the sample laps is
+  final.
 - No admin, server, Android UI or Android core behavior changes are required.
   Changes to shared formats or API contracts require their existing review
   processes, not a desktop-only fork.
@@ -192,10 +195,14 @@ sign-in, community publishing and all confirmations.
   innermost layer.
 - Every pointer target has a focusable equivalent and a named command. Drag
   and drop is never the only path.
-- Frequent actions have shortcuts, shown in menus, the command palette and
-  shortcut help. Single-key shortcuts do not fire while typing in a text
-  field. Command modifiers follow the platform (Command on macOS, Control
-  elsewhere).
+- Frequent actions have shortcuts, listed in shortcut help and the command
+  palette. The only persistent shortcut hint is the sidebar `Commands` key
+  for the palette. Single-key shortcuts do not fire while typing in a text
+  field. Command modifiers follow the platform (Command on macOS, Super on
+  Linux, Control on Windows).
+- The first-run annotation tour points at each screen, opens a sample lap,
+  picks the second sample lap for Compare and ends by opening the command
+  palette. It can be replayed from Settings or the palette.
 - Custom widgets such as the frame ruler, trim strip, chart cursor, track
   map and timeline expose keyboard operations and accessibility names.
 - Native file dialogs and portals are used so their own keyboard behavior
@@ -241,7 +248,9 @@ decode diagnostics match Android.
   ruler.
 - The player and comparison use the same clock, seek and trim contracts as
   Android. A synthetic lap clock keeps charts, map and HUD usable with no
-  clip.
+  clip. The player footer is pinned to the bottom of the window with round
+  transport buttons, a loop toggle, speed stepper and frame ruler; comparison
+  uses the compact footer row.
 - Copy diagnostics provides clipboard text.
 - Menus, shortcut help and the command palette expose the same commands as
   visible controls; they do not create separate behavior.

@@ -1,14 +1,17 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lapcraft_domain::Sample;
 use lapcraft_formats::{
-    BRAKE_BALANCE_LEVELS, LapOrigin, LapRecord, PublishedRef, TCS_LEVELS, TyreCompound,
-    decode_telemetry, encode_telemetry, validate_record,
+    BRAKE_BALANCE_LEVELS, LapOrigin, LapRecord, TCS_LEVELS, TyreCompound, decode_telemetry,
+    encode_telemetry, validate_record,
 };
 use serde::Serialize;
 use thiserror::Error;
+
+use crate::published::PublishedState;
 
 #[derive(Debug, Error)]
 pub enum LapError {
@@ -26,6 +29,10 @@ pub enum LapError {
     MissingSource,
     #[error("empty clip file")]
     EmptyClip,
+    #[error("fetched lap is read-only")]
+    ReadOnly,
+    #[error("published lap id is retired")]
+    PublishedIdRetired,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -50,10 +57,17 @@ pub struct LapSummary {
     pub pending_bytes: u64,
     pub lap_count: i32,
     pub origin: LapOrigin,
-    pub published: Option<PublishedRef>,
+    #[serde(skip)]
+    pub published_state: PublishedState,
 }
 
 impl LapSummary {
+    pub fn can_compare_with(&self, primary: &Self) -> bool {
+        self.track_key() == primary.track_key()
+            && self.event.as_ref().map(|event| event.match_key())
+                == primary.event.as_ref().map(|event| event.match_key())
+    }
+
     pub fn track_key(&self) -> String {
         if self.track_id.trim().is_empty() {
             self.track_label.trim().to_lowercase()
@@ -94,15 +108,19 @@ impl LapStore {
             .is_ok_and(|dir| dir.join("lap.json").is_file())
     }
 
-    pub fn list_ids(&self) -> Vec<String> {
-        let mut entries: Vec<String> = fs::read_dir(self.laps_dir())
+    pub(crate) fn unsorted_lap_ids(&self) -> Vec<String> {
+        fs::read_dir(self.laps_dir())
             .into_iter()
             .flatten()
             .flatten()
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
             .filter(|name| !name.starts_with('.') && valid_id(name))
-            .collect();
+            .collect()
+    }
+
+    pub fn list_ids(&self) -> Vec<String> {
+        let mut entries = self.unsorted_lap_ids();
         entries.sort_by(|left, right| {
             let left_time = self
                 .load(left)
@@ -130,12 +148,79 @@ impl LapStore {
         let dir = self.lap_dir(id)?;
         fs::create_dir_all(&dir)?;
         let mut stored = record.clone();
-        stored.schema_version = 3;
+        stored.schema_version = 4;
         let text = stored
             .to_json_pretty()
             .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
         write_atomic(&dir.join("lap.json"), text.as_bytes())?;
         Ok(())
+    }
+
+    pub(crate) fn write_lap_files(
+        &self,
+        dir: &Path,
+        record: &LapRecord,
+        telemetry: &[u8],
+    ) -> Result<(), LapError> {
+        let existed = dir.exists();
+        fs::create_dir_all(dir)?;
+        let result = (|| -> Result<(), LapError> {
+            write_atomic(&dir.join("lap.gt7lap"), telemetry)?;
+            let text = record
+                .to_json_pretty()
+                .map_err(|error| LapError::InvalidRecord(error.to_string()))?;
+            write_atomic(&dir.join("lap.json"), text.as_bytes())?;
+            Ok(())
+        })();
+        if result.is_err() && !existed {
+            let _ = fs::remove_dir_all(dir);
+        }
+        result
+    }
+
+    pub fn update_fetched(
+        &self,
+        id: &str,
+        record: &LapRecord,
+    ) -> Result<Option<LapRecord>, LapError> {
+        self.lap_dir(id)?;
+        if self.is_published_id_retired(id) {
+            return Err(LapError::PublishedIdRetired);
+        }
+        let Some(existing) = self.load(id) else {
+            return Ok(None);
+        };
+        if existing.origin != LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
+        let mut stored = record.clone();
+        stored.schema_version = 4;
+        stored.origin = LapOrigin::Fetched;
+        self.reject_retired_published_ref(&stored)?;
+        validate_record(&stored).map_err(LapError::InvalidRecord)?;
+        self.save(id, &stored)?;
+        Ok(Some(LapRecord {
+            schema_version: 4,
+            ..stored
+        }))
+    }
+
+    pub fn fetched_replay_target(&self, id: &str) -> Result<PathBuf, LapError> {
+        let Some(record) = self.load(id) else {
+            return Err(LapError::MissingRecord);
+        };
+        if record.origin != LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
+        let dir = self.lap_dir(id)?;
+        fs::create_dir_all(&dir)?;
+        Ok(dir.join("replay.mp4"))
+    }
+
+    pub fn fetched_replay_staging_path(&self, id: &str) -> Result<PathBuf, LapError> {
+        let mut path = self.fetched_replay_target(id)?.into_os_string();
+        path.push(".tmp");
+        Ok(PathBuf::from(path))
     }
 
     pub fn read_samples(&self, id: &str) -> Result<Vec<Sample>, LapError> {
@@ -145,6 +230,12 @@ impl LapStore {
     }
 
     pub fn write_samples(&self, id: &str, samples: &[Sample]) -> Result<(), LapError> {
+        if self
+            .load(id)
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            return Err(LapError::ReadOnly);
+        }
         let dir = self.lap_dir(id)?;
         fs::create_dir_all(&dir)?;
         write_atomic(&dir.join("lap.gt7lap"), &encode_telemetry(samples))?;
@@ -201,6 +292,33 @@ impl LapStore {
         })
     }
 
+    pub fn set_event(
+        &self,
+        id: &str,
+        event: Option<lapcraft_formats::EventTag>,
+    ) -> Result<Option<LapRecord>, LapError> {
+        self.update(id, |record| record.event = event)
+    }
+
+    pub fn update_metadata(
+        &self,
+        id: &str,
+        update: impl FnOnce(&mut LapRecord),
+    ) -> Result<Option<LapRecord>, LapError> {
+        let Some(mut record) = self.load(id) else {
+            return Ok(None);
+        };
+        if record.origin == LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
+        update(&mut record);
+        validate_record(&record).map_err(LapError::InvalidRecord)?;
+        self.save(id, &record)?;
+        Ok(Some(LapRecord {
+            schema_version: 4,
+            ..record
+        }))
+    }
     pub fn rename_track(&self, id: &str, label: String) -> Result<Option<LapRecord>, LapError> {
         self.update(id, |record| record.track_label = label)
     }
@@ -209,6 +327,12 @@ impl LapStore {
         let dir = self.lap_dir(id)?;
         if !self.has_lap(id) {
             return Err(LapError::MissingRecord);
+        }
+        if self
+            .load(id)
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            return Err(LapError::ReadOnly);
         }
         if !source.is_file() {
             return Err(LapError::MissingSource);
@@ -230,6 +354,12 @@ impl LapStore {
     }
 
     pub fn discard_source(&self, id: &str) -> Result<bool, LapError> {
+        if self
+            .load(id)
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            return Err(LapError::ReadOnly);
+        }
         let dir = self.lap_dir(id)?;
         let existed = dir.join("source.mp4").is_file();
         let _ = fs::remove_file(dir.join("source.mp4"));
@@ -247,6 +377,9 @@ impl LapStore {
         let Some(record) = self.load(id) else {
             return Ok(None);
         };
+        if record.origin == LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
         if !trimmed.is_file() {
             return Err(LapError::MissingSource);
         }
@@ -321,11 +454,18 @@ impl LapStore {
         if !dir.is_dir() {
             return Ok(false);
         }
+        let record = self.load(id);
+        if record
+            .as_ref()
+            .is_some_and(|record| record.origin == LapOrigin::Fetched)
+        {
+            return Err(LapError::ReadOnly);
+        }
         let had_clip = ["replay.mp4", "source.mp4", "raw.mp4"]
             .iter()
             .any(|name| dir.join(name).is_file());
         delete_replay_artifacts(&dir);
-        if let Some(record) = self.load(id) {
+        if let Some(record) = record {
             self.save(
                 id,
                 &LapRecord {
@@ -337,13 +477,13 @@ impl LapStore {
         Ok(had_clip)
     }
 
-    pub fn summaries(&self) -> Vec<LapSummary> {
+    pub fn summaries(&self, account_id: Option<&str>) -> Vec<LapSummary> {
         let mut summaries: Vec<LapSummary> = self
             .list_ids()
             .into_iter()
             .filter_map(|id| {
                 let _ = self.recover_replay_artifacts(&id);
-                self.summary(&id)
+                self.summary_with_account(&id, account_id)
             })
             .collect();
         summaries.sort_by(|left, right| {
@@ -356,6 +496,10 @@ impl LapStore {
     }
 
     pub fn summary(&self, id: &str) -> Option<LapSummary> {
+        self.summary_with_account(id, None)
+    }
+
+    pub fn summary_with_account(&self, id: &str, account_id: Option<&str>) -> Option<LapSummary> {
         let record = self.load(id)?;
         let dir = self.lap_dir(id).ok()?;
         let size = |name: &str| {
@@ -366,6 +510,7 @@ impl LapStore {
         };
         let replay = dir.join("replay.mp4");
         let pending = dir.join("source.mp4");
+        let published_state = PublishedState::from_record(&record, account_id);
         Some(LapSummary {
             lap_id: id.to_owned(),
             lap_time_ms: record.lap_time_ms,
@@ -387,7 +532,7 @@ impl LapStore {
             pending_bytes: size("source.mp4"),
             lap_count: record.lap_count,
             origin: record.origin,
-            published: record.published,
+            published_state,
         })
     }
 
@@ -399,10 +544,13 @@ impl LapStore {
         let Some(mut record) = self.load(id) else {
             return Ok(None);
         };
+        if record.origin == LapOrigin::Fetched {
+            return Err(LapError::ReadOnly);
+        }
         update(&mut record);
         self.save(id, &record)?;
         Ok(Some(LapRecord {
-            schema_version: 3,
+            schema_version: 4,
             ..record
         }))
     }
@@ -426,6 +574,8 @@ fn replace_file(temp: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -434,16 +584,23 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file");
-    let temp = path.with_file_name(format!("{file_name}.tmp"));
-    fs::write(&temp, bytes)?;
+    let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!("{file_name}.{}.{}.tmp", std::process::id(), unique));
+    if let Err(error) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
     if fs::rename(&temp, path).is_err() {
         let _ = fs::remove_file(path);
-        fs::rename(&temp, path)?;
+        if let Err(error) = fs::rename(&temp, path) {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
     }
     Ok(())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 {
         return false;
@@ -473,4 +630,47 @@ fn delete_replay_artifacts(dir: &Path) {
         let _ = fs::remove_file(dir.join(name));
     }
     delete_scrub_artifacts(dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    static PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn write_atomic_uses_unique_sibling_temp_files_under_concurrency() {
+        let root = std::env::temp_dir().join(format!(
+            "lapcraft-storage-atomic-{}-{}",
+            std::process::id(),
+            PATH_COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("settings.json");
+        let payloads = (0..8u8)
+            .map(|index| vec![b'a' + index; 16_384])
+            .collect::<Vec<_>>();
+        let handles = payloads
+            .iter()
+            .cloned()
+            .map(|payload| {
+                let target = target.clone();
+                thread::spawn(move || write_atomic(&target, &payload).unwrap())
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let final_bytes = fs::read(&target).unwrap();
+        assert_eq!(final_bytes.len(), 16_384);
+        assert!(payloads.contains(&final_bytes));
+        let entries = fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0], "settings.json");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

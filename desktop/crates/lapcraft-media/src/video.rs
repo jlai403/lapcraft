@@ -124,6 +124,16 @@ impl VideoDecoder {
         Ok(())
     }
 
+    pub fn frame_after(&mut self, position: Duration) -> Result<Option<VideoFrame>, MediaError> {
+        self.seek_raw(position)?;
+        while let Some(frame) = self.decode_next()? {
+            if frame.timestamp > position {
+                return Ok(Some(frame));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn frame_before(&mut self, position: Duration) -> Result<Option<VideoFrame>, MediaError> {
         if position.is_zero() {
             return Ok(None);

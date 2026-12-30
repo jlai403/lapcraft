@@ -1,13 +1,23 @@
 [package]
 name = "lapcraft-app"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.22"
 lapcraft-domain = { path = "../lapcraft-domain" }
+lapcraft-community = { path = "../lapcraft-community" }
 lapcraft-formats = { path = "../lapcraft-formats" }
 lapcraft-media = { path = "../lapcraft-media" }
 lapcraft-storage = { path = "../lapcraft-storage" }
-time = { version = "0.3", features = ["formatting"] }
+ring = "0.17"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+lapcraft-conformance = { path = "../lapcraft-conformance" }

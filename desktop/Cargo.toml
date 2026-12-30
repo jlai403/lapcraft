@@ -3,14 +3,24 @@ resolver = "3"
 members = [
   "crates/lapcraft",
   "crates/lapcraft-app",
+  "crates/lapcraft-community",
   "crates/lapcraft-conformance",
   "crates/lapcraft-domain",
   "crates/lapcraft-formats",
   "crates/lapcraft-media",
+  "crates/lapcraft-playback",
+  "crates/lapcraft-platform",
   "crates/lapcraft-storage",
   "crates/lapcraft-ui",
 ]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

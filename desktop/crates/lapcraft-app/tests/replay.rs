@@ -7,9 +7,10 @@ use lapcraft_app::{
     ReplayEvent, ReplayHandle, ReplaySaveOutcome, discard_pending, frame_step, lap_span_ms,
     remove_replay, snap_to_frame, start_replay_import, start_replay_save, sync_preview,
 };
+use lapcraft_domain::Sample;
 use lapcraft_formats::{
-    LapRecord, ReplayAudio, ReplayCodec, ReplayKeyframes, ReplayPreset, ReplayResolution,
-    replay_profile,
+    LapOrigin, LapRecord, PublishedRef, ReplayAudio, ReplayCodec, ReplayKeyframes, ReplayPreset,
+    ReplayResolution, encode_telemetry, replay_profile,
 };
 use lapcraft_storage::LapStore;
 
@@ -243,6 +244,66 @@ fn save_without_pending_source_fails_and_keeps_existing_replay() {
         })
     ));
     assert_eq!(fs::read(dir.join("replay.mp4")).unwrap(), b"old-clip");
+}
+
+#[test]
+fn fetched_lap_blocks_replay_import_save_and_remove() {
+    let root = temp_root("fetched-replay");
+    let store = LapStore::new(&root);
+    let id = "lap-fetched";
+    let mut record = LapRecord::new("2026-12-11T20:00:00Z", 1_000);
+    record.origin = LapOrigin::Fetched;
+    record.published = Some(PublishedRef {
+        id: id.to_owned(),
+        published_at: Some("2026-12-12T00:00:00Z".to_owned()),
+        account_id: None,
+    });
+    store
+        .fetch_lap(
+            id,
+            &record,
+            &encode_telemetry(&[Sample::test_sample(0, 1, 0)]),
+        )
+        .unwrap();
+    let dir = root.join("laps").join(id);
+    let source = fixture().join("color_bars_320x180_30fps.mp4");
+
+    let handle = start_replay_import(&root, id, Some(source.clone()));
+    let events = wait_events(&handle, Duration::from_secs(5));
+    match events.last() {
+        Some(ReplayEvent::Failed { message, .. }) => assert!(message.contains("read-only")),
+        other => panic!("unexpected import events: {other:?}"),
+    }
+    assert!(!dir.join("source.mp4").exists());
+    assert!(!dir.join("replay.mp4").exists());
+
+    fs::copy(&source, dir.join("source.mp4")).unwrap();
+    let profile = replay_profile(
+        ReplayPreset::Original,
+        ReplayKeyframes::Frame,
+        ReplayAudio::Stereo,
+        ReplayResolution::FullHd,
+        ReplayCodec::Hevc,
+    );
+    let handle = start_replay_save(&root, id, 0, profile);
+    let events = wait_events(&handle, Duration::from_secs(5));
+    match events.last() {
+        Some(ReplayEvent::SaveFinished {
+            outcome: ReplaySaveOutcome::Failed { message },
+            ..
+        }) => assert!(message.contains("read-only")),
+        other => panic!("unexpected save events: {other:?}"),
+    }
+    assert!(!dir.join("replay.mp4").exists());
+
+    fs::write(dir.join("replay.mp4"), b"downloaded-clip").unwrap();
+    let error = remove_replay(&root, id).unwrap_err();
+    assert!(error.contains("read-only"));
+    assert_eq!(
+        fs::read(dir.join("replay.mp4")).unwrap(),
+        b"downloaded-clip"
+    );
+    assert_eq!(store.load(id).unwrap().lead_in_ms, 0);
 }
 
 #[test]

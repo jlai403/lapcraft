@@ -90,6 +90,30 @@ claiming the gate passed.
       details, result.
 - [ ] Resize the tiled window and repeat the keyboard checklist.
 
+### Task 4 keyboard-only pass and palette review
+
+Status: automated palette and shortcut checks pass; hardware pass not run.
+
+Reviewed on the virtualized Debian host:
+
+- [x] Palette labels are unique, non-empty and reachable by filter; 106 commands cover every flow.
+- [x] Single-key shortcuts are scoped to `Shell && !TextInput`; text fields own `TextInput` bindings, so typing in Settings, Edit lap, search and palette fields does not trigger global shortcuts.
+- [x] Help shows the platform command modifier on macOS and Linux and lists the first-run, update, edit, replay, compare, settings and community shortcuts.
+- [x] First-run intro has Open Record and Import backup actions; Enter and `C` open Record, `I` opens Import backup, palette Go to Record and Import library backup and sidebar navigation complete the intro without signing in, enabling analytics or requesting a PS5 address.
+- [x] Package script syntax checks cover `package-macos.sh`, `package-linux-appimage.sh` and `build-ffmpeg-macos.sh`; behavior checks cover compiled build info rejection for channel, version, build and key, cross-compiled record fallback, base64 32-byte key decoding and AppImage dependency closure.
+- [x] Package script docs and help copy use the actual build identity and Gatekeeper Open Anyway instructions without telling users to disable Gatekeeper globally.
+
+Manual keyboard-only pass, pointer unused, on M5 Pro and T2 Omarchy:
+
+- [ ] First run: Tab reaches Open Record and Import backup; Enter and C open Record, I opens import; palette and sidebar routes complete the intro; Escape closes overlays with focus restored.
+- [ ] Record: set the PS5 address in Settings, connect, capture and cancel by keyboard; unset address points to Settings.
+- [ ] Library: search, sort, grouping, edit lap fields and suggestions, archive import/export, CSV export and delete confirmations.
+- [ ] Replay: import, auto-sync, manual start and ruler, review frames, quality controls and save or discard.
+- [ ] Player and compare: transport, speed, loop, brake points, ruler zoom, map follow, ghost, header and compare selection.
+- [ ] Settings, About and updates: every toggle, field save, data source, acknowledgements, diagnostics, manual update check and update prompt.
+- [ ] Community: sign in, browse search, filters, publish, upload retry, unpublish, fetch, download and settings sync.
+- [ ] Windows CI `desktop-check-windows` compiles the workspace; no runtime claim.
+
 ### Windows compile check
 
 Status: not run locally. The Windows job in

@@ -321,6 +321,17 @@ impl ReplayImages {
 }
 
 pub fn to_render_image(frame: lapcraft_media::FrameImage) -> Option<Arc<RenderImage>> {
-    let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)?;
+    rgba_render_image(frame.width, frame.height, frame.rgba)
+}
+
+pub(crate) fn rgba_render_image(
+    width: u32,
+    height: u32,
+    mut rgba: Vec<u8>,
+) -> Option<Arc<RenderImage>> {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, rgba)?;
     Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }

@@ -199,3 +199,214 @@ pub fn format_lap_time(ms: i32) -> String {
     let millis = ms % 1_000;
     format!("{minutes}:{seconds:02}.{millis:03}")
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LapEventType {
+    Brake,
+    Throttle,
+    Apex,
+    Exit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LapEvent {
+    pub kind: LapEventType,
+    pub time_ms: i32,
+}
+
+const MIN_EVENT_GAP_MS: i32 = 600;
+const BRAKE_ON: i32 = 1;
+const THROTTLE_ON: i32 = 60;
+const TURN_STEERING: f32 = 0.35;
+const TURN_CURVATURE: f32 = 0.08;
+const TURN_WINDOW_MS: i32 = 250;
+
+pub fn lap_events(samples: &[Sample], start_nanos: i64) -> Vec<LapEvent> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let times: Vec<i32> = samples
+        .iter()
+        .map(|sample| lap_time_ms(sample, start_nanos))
+        .collect();
+    let mut events = Vec::new();
+    let mut last_time: [Option<i32>; 4] = [None; 4];
+    let mut add = |kind: LapEventType, time_ms: i32| {
+        let slot = &mut last_time[event_index(kind)];
+        if slot.is_some_and(|previous| time_ms - previous < MIN_EVENT_GAP_MS) {
+            return;
+        }
+        *slot = Some(time_ms);
+        events.push(LapEvent { kind, time_ms });
+    };
+
+    let mut previous: Option<&Sample> = None;
+    for sample in samples {
+        let time_ms = lap_time_ms(sample, start_nanos);
+        if sample.brake >= BRAKE_ON && previous.is_none_or(|before| before.brake < BRAKE_ON) {
+            add(LapEventType::Brake, time_ms);
+        }
+        if sample.throttle >= THROTTLE_ON
+            && previous.is_none_or(|before| before.throttle < THROTTLE_ON)
+        {
+            add(LapEventType::Throttle, time_ms);
+        }
+        previous = Some(sample);
+    }
+
+    let steering_available = samples.iter().any(|sample| sample.steering.is_some());
+    let curvature = if steering_available {
+        None
+    } else {
+        Some(curvature_at(samples, &times))
+    };
+    let threshold = if steering_available {
+        TURN_STEERING
+    } else {
+        TURN_CURVATURE
+    };
+    let signal_at = |index: usize| -> f32 {
+        if steering_available {
+            samples[index].steering.unwrap_or(0.0).abs()
+        } else {
+            curvature.as_ref().map_or(0.0, |values| values[index].abs())
+        }
+    };
+
+    let mut in_corner = false;
+    let mut apex_index = 0;
+    let mut apex_value = 0.0f32;
+    for index in 0..samples.len() {
+        let value = signal_at(index);
+        if !in_corner {
+            if value >= threshold {
+                in_corner = true;
+                apex_index = index;
+                apex_value = value;
+            }
+            continue;
+        }
+        if value > apex_value {
+            apex_value = value;
+            apex_index = index;
+        }
+        if value < threshold {
+            add(LapEventType::Apex, times[apex_index]);
+            add(LapEventType::Exit, times[index]);
+            in_corner = false;
+        }
+    }
+    if in_corner {
+        add(LapEventType::Apex, times[apex_index]);
+        add(LapEventType::Exit, *times.last().unwrap());
+    }
+    events.sort_by_key(|event| event.time_ms);
+    events
+}
+
+fn event_index(kind: LapEventType) -> usize {
+    match kind {
+        LapEventType::Brake => 0,
+        LapEventType::Throttle => 1,
+        LapEventType::Apex => 2,
+        LapEventType::Exit => 3,
+    }
+}
+
+fn curvature_at(samples: &[Sample], times: &[i32]) -> Vec<f32> {
+    let heading = |from: usize, to: usize| -> f32 {
+        (samples[to].position_z - samples[from].position_z)
+            .atan2(samples[to].position_x - samples[from].position_x)
+    };
+    let index_at = |time: i32| -> usize {
+        match times.binary_search(&time) {
+            Ok(index) => index,
+            Err(index) => index.min(times.len() - 1),
+        }
+    };
+    (0..samples.len())
+        .map(|index| {
+            let before = index_at(times[index] - TURN_WINDOW_MS);
+            let after = index_at(times[index] + TURN_WINDOW_MS);
+            if before == index || after == index {
+                0.0
+            } else {
+                wrap_angle(heading(index, after) - heading(before, index))
+            }
+        })
+        .collect()
+}
+
+fn wrap_angle(angle: f32) -> f32 {
+    let pi = std::f32::consts::PI;
+    let two_pi = pi * 2.0;
+    let mut wrapped = angle;
+    while wrapped > pi {
+        wrapped -= two_pi;
+    }
+    while wrapped < -pi {
+        wrapped += two_pi;
+    }
+    wrapped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event_sample(time_nanos: i64, throttle: i32, brake: i32) -> Sample {
+        let mut sample = Sample::test_sample(time_nanos, 1, 0);
+        sample.throttle = throttle;
+        sample.brake = brake;
+        sample
+    }
+
+    #[test]
+    fn lap_events_finds_brake_and_throttle_transitions_with_minimum_gap() {
+        let samples = vec![
+            event_sample(0, 0, 0),
+            event_sample(100_000_000, 200, 0),
+            event_sample(200_000_000, 200, 120),
+            event_sample(300_000_000, 0, 120),
+            event_sample(400_000_000, 0, 0),
+            event_sample(800_000_000, 0, 80),
+        ];
+        let events = lap_events(&samples, 0);
+        let brakes: Vec<i32> = events
+            .iter()
+            .filter(|event| event.kind == LapEventType::Brake)
+            .map(|event| event.time_ms)
+            .collect();
+        assert_eq!(brakes, vec![200, 800]);
+        let throttles: Vec<i32> = events
+            .iter()
+            .filter(|event| event.kind == LapEventType::Throttle)
+            .map(|event| event.time_ms)
+            .collect();
+        assert_eq!(throttles, vec![100]);
+    }
+
+    #[test]
+    fn lap_events_uses_steering_for_apex_and_exit_when_recorded() {
+        let mut samples = Vec::new();
+        for (index, steering) in [0.0, 0.0, 0.5, 0.8, 0.4, 0.0, 0.0].into_iter().enumerate() {
+            let mut sample = Sample::test_sample(index as i64 * 100_000_000, 1, index as i32);
+            sample.throttle = 200;
+            sample.steering = Some(steering);
+            samples.push(sample);
+        }
+        let events = lap_events(&samples, 0);
+        let apex: Vec<i32> = events
+            .iter()
+            .filter(|event| event.kind == LapEventType::Apex)
+            .map(|event| event.time_ms)
+            .collect();
+        let exit: Vec<i32> = events
+            .iter()
+            .filter(|event| event.kind == LapEventType::Exit)
+            .map(|event| event.time_ms)
+            .collect();
+        assert_eq!(apex, vec![300]);
+        assert_eq!(exit, vec![500]);
+    }
+}

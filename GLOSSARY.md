@@ -54,6 +54,10 @@ _Avoid_: upload, share, sync
 A lap stored on the community server and owned by the account that published it. Only that account sees its Published state and Yours entry, and only it can upload the replay or unpublish it. It is listed as soon as it is published, and unpublishing deletes it from the server; deleting the local copy leaves the server lap published.
 _Avoid_: cloud lap, shared lap, unlisted lap
 
+**Published state**:
+A lap's account-scoped local state and the actions it allows, such as publish, unpublish, upload replay and download replay. It is distinct from a Published lap on the server.
+_Avoid_: cloud status, publish flag
+
 **Unpublish**:
 Removing a published lap from the server for good. The local lap is untouched and the old link stops working.
 _Avoid_: delete, remove (those act on the device)

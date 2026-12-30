@@ -1,0 +1,847 @@
+{
+    "dailies": [
+        {
+            "name": "this week and next week dailies",
+            "thisWeek": "{\"data\":[\n  {\"race_type\":\"A\",\"track_name\":\"Suzuka Circuit\",\"begin_date\":\"2026-11-16 00:00:00\",\n   \"end_date\":\"2026-11-22 23:59:59\",\"car_class\":\"Gr.4\",\"laps\":5,\n   \"raw_payload\":{\"regulation\":{\"tire\":\"Racing\",\n     \"required_compounds\":[\"Soft\",\"Medium\"],\"compounds\":[\"Hard\"]}},\n   \"meta_car\":{\"name\":\"MAZDA3 Gr.4\"},\n   \"other_cars\":[{\"name\":\"Honda Civic Type R Gr.4\"}]},\n  {\"race_type\":\"B\",\"track_name\":\"Deep Forest Raceway\",\"begin_date\":\"2026-11-16 00:00:00\",\n   \"end_date\":\"2026-11-22 23:59:59\",\"car_class\":\"Gr.3\",\"laps\":\"3\",\n   \"raw_payload\":{\"regulation\":{\"tire\":\"Sports\",\"compounds\":[\"Sports Soft\"]}},\n   \"meta_car\":{\"name\":\"Nissan GT-R NISMO GT3\"},\n   \"other_cars\":[{\"name\":\"Toyota GR Supra Racing Concept\"}]},\n  {\"race_type\":\"Daily Race C\",\"track_name\":\"Monza\",\"begin_date\":\"2026-11-16 00:00:00\",\n   \"end_date\":\"2026-11-22 23:59:59\",\"car_class\":\"Gr.1\",\"laps\":7}\n]}",
+            "nextWeek": "{\"data\":[\n  {\"race_type\":\"B\",\"track_name\":\"Tsukuba Circuit\",\"begin_date\":\"2026-11-23 00:00:00\",\n   \"end_date\":\"2026-11-29 23:59:59\",\"car_class\":\"Gr.2\"}\n]}",
+            "ownerDaily": "{\"results\":[\n  {\"race_type\":\"B\",\"track_name\":\"Suzuka Circuit\",\"car_name\":\"Wrong Track Car\"},\n  {\"race_type\":\"A\",\"track_name\":\"Suzuka Circuit\",\"car_name\":\"MAZDA3 Gr.4\"},\n  {\"race_type\":\"B\",\"track_name\":\"Deep Forest Raceway\",\"car_name\":\"Nissan GT-R NISMO GT3\"},\n  {\"race_type\":\"Daily Race C\",\"track_name\":\"Monza\",\"car_name\":\"Toyota GR010 Hybrid\"},\n  {\"race_type\":\"B\",\"track_name\":\"Tsukuba Circuit\",\"car_name\":\"Honda NSX GT500\"}\n]}",
+            "expected": [
+                {
+                    "id": "daily-Daily Race A-2026-11-16 00:00:00",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.4",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "MAZDA3 Gr.4",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": 5,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft",
+                        "Medium"
+                    ],
+                    "cars": [
+                        "MAZDA3 Gr.4",
+                        "Honda Civic Type R Gr.4"
+                    ]
+                },
+                {
+                    "id": "daily-Daily Race B-2026-11-16 00:00:00",
+                    "kind": "daily",
+                    "label": "Daily Race B · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.3",
+                    "trackName": "Deep Forest Raceway",
+                    "ownerCarName": "Nissan GT-R NISMO GT3",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": 3,
+                    "tyreFamily": "Sports",
+                    "tyreCompounds": [
+                        "Sports Soft"
+                    ],
+                    "cars": [
+                        "Nissan GT-R NISMO GT3",
+                        "Toyota GR Supra Racing Concept"
+                    ]
+                },
+                {
+                    "id": "daily-Daily Race C-2026-11-16 00:00:00",
+                    "kind": "daily",
+                    "label": "Daily Race C · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.1",
+                    "trackName": "Monza",
+                    "ownerCarName": "Toyota GR010 Hybrid",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": 7,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "daily-Daily Race B-2026-11-23 00:00:00",
+                    "kind": "daily",
+                    "label": "Daily Race B · W48",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.2",
+                    "trackName": "Tsukuba Circuit",
+                    "ownerCarName": "Honda NSX GT500",
+                    "startMs": 1795417200000,
+                    "endMs": 1796021999000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ]
+        },
+        {
+            "name": "malformed week body returns empty",
+            "thisWeek": "{not json",
+            "nextWeek": null,
+            "ownerDaily": null,
+            "expected": []
+        },
+        {
+            "name": "null week inputs return empty",
+            "thisWeek": null,
+            "nextWeek": null,
+            "ownerDaily": null,
+            "expected": []
+        },
+        {
+            "name": "malformed next week keeps this week",
+            "thisWeek": "{\"data\":[\n  {\"race_type\":\"A\",\"track_name\":\"Suzuka Circuit\",\"begin_date\":\"2026-11-16 00:00:00\",\n   \"end_date\":\"2026-11-22 23:59:59\",\"car_class\":\"Gr.4\",\"laps\":5,\n   \"raw_payload\":{\"regulation\":{\"tire\":\"Racing\",\n     \"required_compounds\":[\"Soft\",\"Medium\"],\"compounds\":[\"Hard\"]}},\n   \"meta_car\":{\"name\":\"MAZDA3 Gr.4\"},\n   \"other_cars\":[{\"name\":\"Honda Civic Type R Gr.4\"}]},\n  {\"race_type\":\"B\",\"track_name\":\"Deep Forest Raceway\",\"begin_date\":\"2026-11-16 00:00:00\",\n   \"end_date\":\"2026-11-22 23:59:59\",\"car_class\":\"Gr.3\",\"laps\":\"3\",\n   \"raw_payload\":{\"regulation\":{\"tire\":\"Sports\",\"compounds\":[\"Sports Soft\"]}},\n   \"meta_car\":{\"name\":\"Nissan GT-R NISMO GT3\"},\n   \"other_cars\":[{\"name\":\"Toyota GR Supra Racing Concept\"}]},\n  {\"race_type\":\"Daily Race C\",\"track_name\":\"Monza\",\"begin_date\":\"2026-11-16 00:00:00\",\n   \"end_date\":\"2026-11-22 23:59:59\",\"car_class\":\"Gr.1\",\"laps\":7}\n]}",
+            "nextWeek": "[1,2,3]",
+            "ownerDaily": null,
+            "expected": [
+                {
+                    "id": "daily-Daily Race A-2026-11-16 00:00:00",
+                    "kind": "daily",
+                    "label": "Daily Race A · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.4",
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": 5,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Soft",
+                        "Medium"
+                    ],
+                    "cars": [
+                        "MAZDA3 Gr.4",
+                        "Honda Civic Type R Gr.4"
+                    ]
+                },
+                {
+                    "id": "daily-Daily Race B-2026-11-16 00:00:00",
+                    "kind": "daily",
+                    "label": "Daily Race B · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.3",
+                    "trackName": "Deep Forest Raceway",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": 3,
+                    "tyreFamily": "Sports",
+                    "tyreCompounds": [
+                        "Sports Soft"
+                    ],
+                    "cars": [
+                        "Nissan GT-R NISMO GT3",
+                        "Toyota GR Supra Racing Concept"
+                    ]
+                },
+                {
+                    "id": "daily-Daily Race C-2026-11-16 00:00:00",
+                    "kind": "daily",
+                    "label": "Daily Race C · W47",
+                    "series": null,
+                    "round": null,
+                    "carClass": "Gr.1",
+                    "trackName": "Monza",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417199000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": 7,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ]
+        }
+    ],
+    "timeTrials": [
+        {
+            "name": "time trial tracks, labels and owner cars",
+            "ttLive": "{\"data\":[\n  {\"event_id\":901,\"title\":\"Time Trial\",\"track_name\":\"Suzuka Circuit\",\n   \"begin_date\":\"2026-11-16 07:00:00\",\"end_date\":\"2026-11-23 07:00:00\",\n   \"car_name\":\"Honda NSX\",\n   \"regulation\":{\"tire\":\"Racing\",\"compounds\":[\"Racing Soft\"]}},\n  {\"event_id\":902,\"title\":\"Time Trial\",\"track\":\"Brands Hatch\",\n   \"begin_date\":\"2026-11-16 07:00:00\",\"end_date\":\"2026-11-23 07:00:00\",\n   \"car_name\":\"Toyota GR Supra Racing Concept\",\n   \"regulation\":{\"tire\":\"Sports\",\"compounds\":[\"Sports Medium\"]}},\n  {\"event_id\":\"903\",\"title\":\"Time Trial 3\",\n   \"begin_date\":\"2026-11-16 07:00:00\",\"end_date\":\"2026-11-23 07:00:00\"},\n  {\"event_id\":904,\"title\":\"   \",\"begin_date\":\"2026-11-16 07:00:00\"}\n]}",
+            "ownerTt": "{\"results\":[\n  {\"event_id\":901,\"car_name\":\"Honda NSX\"},\n  {\"event_id\":\"903\",\"car_name\":\"MAZDA3 Gr.4\"}\n]}",
+            "expected": [
+                {
+                    "id": "tt-901",
+                    "kind": "time-trial",
+                    "label": "Time Trial · Suzuka Circuit",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Suzuka Circuit",
+                    "ownerCarName": "Honda NSX",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417200000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": "Racing",
+                    "tyreCompounds": [
+                        "Racing Soft"
+                    ],
+                    "cars": [
+                        "Honda NSX"
+                    ]
+                },
+                {
+                    "id": "tt-902",
+                    "kind": "time-trial",
+                    "label": "Time Trial · Brands Hatch",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": "Brands Hatch",
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1795417200000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": "Sports",
+                    "tyreCompounds": [
+                        "Sports Medium"
+                    ],
+                    "cars": [
+                        "Toyota GR Supra Racing Concept"
+                    ]
+                },
+                {
+                    "id": "tt-903",
+                    "kind": "time-trial",
+                    "label": "Time Trial 3",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": "MAZDA3 Gr.4",
+                    "startMs": 1794812400000,
+                    "endMs": 1795417200000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "tt-904",
+                    "kind": "time-trial",
+                    "label": "Time Trial",
+                    "series": null,
+                    "round": null,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1794812400000,
+                    "endMs": 1794812400000,
+                    "source": "gridstats",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ]
+        },
+        {
+            "name": "malformed time trial body returns empty",
+            "ttLive": "{not json",
+            "ownerTt": null,
+            "expected": []
+        },
+        {
+            "name": "null time trial body returns empty",
+            "ttLive": null,
+            "ownerTt": null,
+            "expected": []
+        }
+    ],
+    "polyphonyActive": [
+        {
+            "name": "manufacturers cup merges leagues and maps car classes",
+            "raw": "{\"result\":[\n  {\"championship_title_map\":{\"GB\":\"World Series 2026 - Exhibition 3\"},\n   \"season_title_map\":{\"GB\":\"Manufacturers Cup\"},\n   \"season_id\":1801,\"series_id\":22,\n   \"rounds\":[\n     {\"round_id\":1,\"car_class\":\"CAR_CLASS_GR1\",\n      \"start_date\":\"2026-11-21T15:00:00Z\",\"end_date\":\"2026-11-21T20:59:59Z\"},\n     {\"round_id\":2,\"car_class\":\"CAR_CLASS_GR2\",\n      \"start_date\":\"2026-11-21T16:00:00Z\",\"end_date\":\"2026-11-21T21:59:59Z\"},\n     {\"round_id\":3,\"car_class\":\"CAR_CLASS_GR3\",\n      \"start_date\":\"2026-11-21T17:00:00Z\",\"end_date\":\"2026-11-21T22:59:59Z\"},\n     {\"round_id\":4,\"car_class\":\"CAR_CLASS_GR4\",\n      \"start_date\":\"2026-11-21T18:00:00Z\",\"end_date\":\"2026-11-21T23:59:59Z\"},\n     {\"round_id\":5,\"car_class\":\"CAR_CLASS_GRB\",\n      \"start_date\":\"2026-11-21T19:00:00Z\",\"end_date\":\"2026-11-22T00:59:59Z\"},\n     {\"round_id\":6,\"car_class\":\"CAR_CLASS_GRX\",\n      \"start_date\":\"2026-11-21T20:00:00Z\",\"end_date\":\"2026-11-22T01:59:59Z\"},\n     {\"round_id\":7,\"car_class\":\"CAR_CLASS_GRN\",\n      \"start_date\":\"2026-11-21T21:00:00Z\",\"end_date\":\"2026-11-22T02:59:59Z\"},\n     {\"round_id\":8,\"car_class\":\"CAR_CLASS_INVALID\",\n      \"start_date\":\"2026-11-21T22:00:00Z\",\"end_date\":\"2026-11-22T03:59:59Z\"}\n   ]},\n  {\"championship_title_map\":{\"GB\":\"World Series 2026 - Exhibition 3\"},\n   \"season_title_map\":{\"GB\":\"Manufacturers Cup\"},\n   \"season_id\":1801,\"series_id\":22,\n   \"rounds\":[\n     {\"round_id\":3,\"car_class\":\"CAR_CLASS_GR2\",\n      \"start_date\":\"2026-11-21T12:00:00Z\",\"end_date\":\"2026-11-22T04:59:59Z\"}\n   ]}\n]}",
+            "expected": [
+                {
+                    "id": "champ-22-1801-r1",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup 2026 - Exhibition 3 · R1",
+                    "series": "Manufacturers Cup",
+                    "round": 1,
+                    "carClass": "Gr.1",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795273200000,
+                    "endMs": 1795294799000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-22-1801-r2",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup 2026 - Exhibition 3 · R2",
+                    "series": "Manufacturers Cup",
+                    "round": 2,
+                    "carClass": "Gr.2",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795276800000,
+                    "endMs": 1795298399000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-22-1801-r3",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup 2026 - Exhibition 3 · R3",
+                    "series": "Manufacturers Cup",
+                    "round": 3,
+                    "carClass": "Gr.3",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795262400000,
+                    "endMs": 1795323599000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-22-1801-r4",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup 2026 - Exhibition 3 · R4",
+                    "series": "Manufacturers Cup",
+                    "round": 4,
+                    "carClass": "Gr.4",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795284000000,
+                    "endMs": 1795305599000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-22-1801-r5",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup 2026 - Exhibition 3 · R5",
+                    "series": "Manufacturers Cup",
+                    "round": 5,
+                    "carClass": "Gr.B",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795287600000,
+                    "endMs": 1795309199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-22-1801-r6",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup 2026 - Exhibition 3 · R6",
+                    "series": "Manufacturers Cup",
+                    "round": 6,
+                    "carClass": "Gr.X",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795291200000,
+                    "endMs": 1795312799000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-22-1801-r7",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup 2026 - Exhibition 3 · R7",
+                    "series": "Manufacturers Cup",
+                    "round": 7,
+                    "carClass": "Gr.N",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795294800000,
+                    "endMs": 1795316399000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-22-1801-r8",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup 2026 - Exhibition 3 · R8",
+                    "series": "Manufacturers Cup",
+                    "round": 8,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795298400000,
+                    "endMs": 1795319999000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ]
+        },
+        {
+            "name": "title and season maps drive labels",
+            "raw": "{\"result\":[\n  {\"championship_title_map\":{\"US\":\"World Series 2026 - Exhibition 3\"},\n   \"season_title_map\":{\"US\":\"Nations Cup\"},\n   \"season_id\":1805,\"series_id\":22,\n   \"rounds\":[\n     {\"round_id\":1,\"car_class\":\"CAR_CLASS_INVALID\",\n      \"start_date\":\"2026-11-29T01:00:00Z\",\"end_date\":\"2026-11-29T05:59:59Z\"}\n   ]},\n  {\"championship_title_map\":{\"GB\":\"World Series GB\",\"US\":\"World Series US\"},\n   \"season_title_map\":{\"GB\":\"Manufacturers Cup\",\"US\":\"Nations Cup\"},\n   \"season_id\":1806,\"series_id\":23,\n   \"rounds\":[\n     {\"round_id\":2,\n      \"start_date\":\"2026-12-05T00:00:00Z\",\"end_date\":\"2026-12-05T04:59:59Z\"}\n   ]},\n  {\"championship_title_map\":{\"GB\":\"World Series - Manufacturers Cup\"},\n   \"season_title_map\":{\"GB\":\"2023/24 Exhibition Series | Season 3\"},\n   \"season_id\":858,\"series_id\":10,\n   \"rounds\":[\n     {\"round_id\":1,\"car_class\":\"CAR_CLASS_GR3\",\n      \"start_date\":\"2023-10-01T00:00:00Z\",\"end_date\":\"2023-10-01T04:59:59Z\"}\n   ]},\n  {\"championship_title_map\":{\"US\":\"TOYOTA GAZOO Racing GT Cup\"},\n   \"season_title_map\":{\"US\":\"2024 Series\"},\n   \"season_id\":951,\"series_id\":12,\n   \"rounds\":[\n     {\"round_id\":2,\"car_class\":\"CAR_CLASS_GR4\",\n      \"start_date\":\"2024-01-01T00:00:00Z\",\"end_date\":\"2024-01-01T04:59:59Z\"}\n   ]},\n  {\"season_id\":952,\"series_id\":13,\n   \"rounds\":[\n     {\"round_id\":1,\n      \"start_date\":\"2024-02-01T00:00:00Z\",\"end_date\":\"2024-02-01T04:59:59Z\"},\n     {\"round_id\":2,\"end_date\":\"2024-02-02T04:59:59Z\"}\n   ]}\n]}",
+            "expected": [
+                {
+                    "id": "champ-22-1805-r1",
+                    "kind": "championship",
+                    "label": "Nations Cup 2026 - Exhibition 3 · R1",
+                    "series": "Nations Cup",
+                    "round": 1,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1795914000000,
+                    "endMs": 1795931999000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-23-1806-r2",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup GB · R2",
+                    "series": "Manufacturers Cup",
+                    "round": 2,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1796428800000,
+                    "endMs": 1796446799000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-10-858-r1",
+                    "kind": "championship",
+                    "label": "Manufacturers Cup · 2023/24 Exhibition Series | Season 3 · R1",
+                    "series": "2023/24 Exhibition Series | Season 3",
+                    "round": 1,
+                    "carClass": "Gr.3",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1696118400000,
+                    "endMs": 1696136399000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-12-951-r2",
+                    "kind": "championship",
+                    "label": "TOYOTA GAZOO Racing GT Cup · R2",
+                    "series": "2024 Series",
+                    "round": 2,
+                    "carClass": "Gr.4",
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1704067200000,
+                    "endMs": 1704085199000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                },
+                {
+                    "id": "champ-13-952-r1",
+                    "kind": "championship",
+                    "label": "World Series · R1",
+                    "series": null,
+                    "round": 1,
+                    "carClass": null,
+                    "trackName": null,
+                    "ownerCarName": null,
+                    "startMs": 1706745600000,
+                    "endMs": 1706763599000,
+                    "source": "polyphony-cdn",
+                    "fetchedAtMs": 0,
+                    "laps": null,
+                    "tyreFamily": null,
+                    "tyreCompounds": [],
+                    "cars": []
+                }
+            ]
+        },
+        {
+            "name": "malformed polyphony body returns empty",
+            "raw": "{not json",
+            "expected": []
+        },
+        {
+            "name": "polyphony root must be an object",
+            "raw": "[]",
+            "expected": []
+        }
+    ],
+    "regions": [
+        {
+            "country": "GB",
+            "expected": 2
+        },
+        {
+            "country": "IE",
+            "expected": 2
+        },
+        {
+            "country": "BE",
+            "expected": 2
+        },
+        {
+            "country": "LU",
+            "expected": 2
+        },
+        {
+            "country": "NL",
+            "expected": 2
+        },
+        {
+            "country": "FR",
+            "expected": 2
+        },
+        {
+            "country": "DE",
+            "expected": 2
+        },
+        {
+            "country": "AT",
+            "expected": 2
+        },
+        {
+            "country": "CH",
+            "expected": 2
+        },
+        {
+            "country": "IT",
+            "expected": 2
+        },
+        {
+            "country": "PT",
+            "expected": 2
+        },
+        {
+            "country": "DK",
+            "expected": 2
+        },
+        {
+            "country": "FI",
+            "expected": 2
+        },
+        {
+            "country": "NO",
+            "expected": 2
+        },
+        {
+            "country": "SE",
+            "expected": 2
+        },
+        {
+            "country": "ES",
+            "expected": 2
+        },
+        {
+            "country": "RU",
+            "expected": 2
+        },
+        {
+            "country": "AE",
+            "expected": 2
+        },
+        {
+            "country": "ZA",
+            "expected": 2
+        },
+        {
+            "country": "PL",
+            "expected": 2
+        },
+        {
+            "country": "GR",
+            "expected": 2
+        },
+        {
+            "country": "SA",
+            "expected": 2
+        },
+        {
+            "country": "CZ",
+            "expected": 2
+        },
+        {
+            "country": "TR",
+            "expected": 2
+        },
+        {
+            "country": "IN",
+            "expected": 2
+        },
+        {
+            "country": "HR",
+            "expected": 2
+        },
+        {
+            "country": "SI",
+            "expected": 2
+        },
+        {
+            "country": "KW",
+            "expected": 2
+        },
+        {
+            "country": "IL",
+            "expected": 2
+        },
+        {
+            "country": "UA",
+            "expected": 2
+        },
+        {
+            "country": "BG",
+            "expected": 2
+        },
+        {
+            "country": "HU",
+            "expected": 2
+        },
+        {
+            "country": "QA",
+            "expected": 2
+        },
+        {
+            "country": "RO",
+            "expected": 2
+        },
+        {
+            "country": "BH",
+            "expected": 2
+        },
+        {
+            "country": "LB",
+            "expected": 2
+        },
+        {
+            "country": "OM",
+            "expected": 2
+        },
+        {
+            "country": "MT",
+            "expected": 2
+        },
+        {
+            "country": "CY",
+            "expected": 2
+        },
+        {
+            "country": "SK",
+            "expected": 2
+        },
+        {
+            "country": "IS",
+            "expected": 2
+        },
+        {
+            "country": "JP",
+            "expected": 4
+        },
+        {
+            "country": "HK",
+            "expected": 4
+        },
+        {
+            "country": "TW",
+            "expected": 4
+        },
+        {
+            "country": "SG",
+            "expected": 4
+        },
+        {
+            "country": "MY",
+            "expected": 4
+        },
+        {
+            "country": "KR",
+            "expected": 4
+        },
+        {
+            "country": "ID",
+            "expected": 4
+        },
+        {
+            "country": "TH",
+            "expected": 4
+        },
+        {
+            "country": "CN",
+            "expected": 4
+        },
+        {
+            "country": "AU",
+            "expected": 5
+        },
+        {
+            "country": "NZ",
+            "expected": 5
+        },
+        {
+            "country": "US",
+            "expected": 6
+        },
+        {
+            "country": "CA",
+            "expected": 6
+        },
+        {
+            "country": "MX",
+            "expected": 6
+        },
+        {
+            "country": "BR",
+            "expected": 7
+        },
+        {
+            "country": "CL",
+            "expected": 7
+        },
+        {
+            "country": "AR",
+            "expected": 7
+        },
+        {
+            "country": "PE",
+            "expected": 7
+        },
+        {
+            "country": "CO",
+            "expected": 7
+        },
+        {
+            "country": "PA",
+            "expected": 7
+        },
+        {
+            "country": "CR",
+            "expected": 7
+        },
+        {
+            "country": "EC",
+            "expected": 7
+        },
+        {
+            "country": "GT",
+            "expected": 7
+        },
+        {
+            "country": "SV",
+            "expected": 7
+        },
+        {
+            "country": "PY",
+            "expected": 7
+        },
+        {
+            "country": "HN",
+            "expected": 7
+        },
+        {
+            "country": "UY",
+            "expected": 7
+        },
+        {
+            "country": "BO",
+            "expected": 7
+        },
+        {
+            "country": "NI",
+            "expected": 7
+        },
+        {
+            "country": "ZZ",
+            "expected": 2
+        },
+        {
+            "country": "",
+            "expected": 2
+        },
+        {
+            "country": "jp",
+            "expected": 4
+        },
+        {
+            "country": "us",
+            "expected": 6
+        },
+        {
+            "country": "br",
+            "expected": 7
+        },
+        {
+            "country": "gb",
+            "expected": 2
+        }
+    ]
+}

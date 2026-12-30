@@ -310,3 +310,164 @@ fn straight_samples() -> Vec<Sample> {
     }
     samples
 }
+
+#[test]
+fn track_alignment_maps_reference_progress_to_primary_path() {
+    let primary = straight_samples();
+    let mut reference = Vec::new();
+    for index in 0..=10 {
+        let mut sample = Sample::test_sample(index * 200_000_000, 1, index as i32);
+        sample.position_x = index as f32 * 20.0;
+        reference.push(sample);
+    }
+    let alignment = lapcraft_domain::clip::TrackProgress::align(&primary, &reference, 0).unwrap();
+    assert!((alignment.axis_percent_of_sample(0) - 0.0).abs() < 0.001);
+    assert!((alignment.axis_percent_of_sample(10) - 100.0).abs() < 0.001);
+    let mid = alignment.reference_time_at(50.0, 2_000);
+    assert!((mid - 1_000).abs() <= 25);
+    assert_eq!(alignment.reference_time_at(0.0, 2_000), 0);
+    assert_eq!(alignment.reference_time_at(100.0, 2_000), 2_000);
+}
+
+#[test]
+fn track_alignment_rejects_a_broken_primary_path() {
+    let mut primary = straight_samples();
+    primary[10].position_x += 500.0;
+    let reference = straight_samples();
+    assert!(lapcraft_domain::clip::TrackProgress::align(&primary, &reference, 0).is_none());
+}
+
+fn positioned_sample(x: f64, z: f64, time_ms: i64) -> Sample {
+    let mut sample = Sample::test_sample(time_ms * 1_000_000, 1, 0);
+    sample.position_x = x as f32;
+    sample.position_z = z as f32;
+    sample
+}
+
+fn lap_along(points: &[(f64, f64)], step_m: f64) -> Vec<Sample> {
+    let lengths: Vec<f64> = points
+        .windows(2)
+        .map(|pair| (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1))
+        .collect();
+    let total: f64 = lengths.iter().sum();
+    let mut out = vec![positioned_sample(points[0].0, points[0].1, 0)];
+    let mut next = step_m;
+    while next <= total {
+        let mut segment = 0;
+        let mut base = 0.0;
+        while base + lengths[segment] < next {
+            base += lengths[segment];
+            segment += 1;
+        }
+        let t = (next - base) / lengths[segment];
+        let start = points[segment];
+        let end = points[segment + 1];
+        out.push(positioned_sample(
+            start.0 + (end.0 - start.0) * t,
+            start.1 + (end.1 - start.1) * t,
+            next.round() as i64,
+        ));
+        next += step_m;
+    }
+    out
+}
+
+fn straight_line(from_x: f64, to_x: f64, z: f64) -> Vec<Sample> {
+    lap_along(&[(from_x, z), (to_x, z)], 1.0)
+}
+
+#[test]
+fn track_alignment_lands_detours_on_place_not_own_distance() {
+    let primary = straight_line(0.0, 1_000.0, 0.0);
+    let detour = [
+        (0.0, 0.0),
+        (400.0, 0.0),
+        (600.0, 200.0),
+        (800.0, 0.0),
+        (1_000.0, 0.0),
+    ];
+    let reference = lap_along(&detour, 1.0);
+    let index = reference
+        .iter()
+        .position(|sample| sample.position_x >= 200.0)
+        .unwrap();
+    let aligned = lapcraft_domain::clip::TrackProgress::align(&primary, &reference, 0).unwrap();
+    let axis = aligned.axis_percent_of_sample(index);
+    assert!((axis - 20.0).abs() <= 1.0, "axis={axis}");
+    let own = lapcraft_domain::clip::TrackProgress::percent_at(
+        &reference,
+        0,
+        (reference[index].time_nanos / 1_000_000) as i32,
+    );
+    assert!((own - axis).abs() > 2.0);
+    assert_eq!(
+        aligned.reference_time_at(20.0, 1_166),
+        (reference[index].time_nanos / 1_000_000) as i32
+    );
+}
+
+#[test]
+fn track_alignment_follows_crossing_tracks_monotonically() {
+    let points: Vec<(f64, f64)> = (0..=1_000)
+        .map(|step| {
+            let t = step as f64 / 1_000.0 * 2.0 * std::f64::consts::PI;
+            (100.0 * t.sin(), 100.0 * (2.0 * t).sin())
+        })
+        .collect();
+    let lap = lap_along(&points, 1.0);
+    let alignment = lapcraft_domain::clip::TrackProgress::align(&lap, &lap, 0).unwrap();
+    let mut previous = 0.0f32;
+    for index in 0..lap.len() {
+        let actual = alignment.axis_percent_of_sample(index);
+        assert!(actual >= previous, "axis went backwards at {index}");
+        assert!(actual - previous < 5.0, "axis jumped at {index}");
+        previous = actual;
+    }
+    assert!((previous - 100.0).abs() <= 0.5);
+}
+
+#[test]
+fn track_alignment_handles_spin_and_teleport() {
+    let primary = straight_line(0.0, 1_000.0, 0.0);
+    let spin = vec![
+        positioned_sample(0.0, 0.0, 0),
+        positioned_sample(250.0, 0.0, 250),
+        positioned_sample(500.0, 0.0, 500),
+        positioned_sample(480.0, 0.0, 516),
+        positioned_sample(400.0, 0.0, 532),
+        positioned_sample(520.0, 0.0, 548),
+        positioned_sample(750.0, 0.0, 764),
+        positioned_sample(1_000.0, 0.0, 1_014),
+    ];
+    let alignment = lapcraft_domain::clip::TrackProgress::align(&primary, &spin, 0).unwrap();
+    let mut previous = 0.0f32;
+    for index in 0..spin.len() {
+        let actual = alignment.axis_percent_of_sample(index);
+        assert!(actual >= previous);
+        previous = actual;
+    }
+    assert!((previous - 100.0).abs() <= 0.5);
+
+    let teleport = vec![
+        positioned_sample(0.0, 0.0, 0),
+        positioned_sample(250.0, 0.0, 250),
+        positioned_sample(500.0, 0.0, 500),
+        positioned_sample(900.0, 0.0, 516),
+        positioned_sample(1_000.0, 0.0, 616),
+    ];
+    let aligned = lapcraft_domain::clip::TrackProgress::align(&primary, &teleport, 0).unwrap();
+    assert!((aligned.axis_percent_of_sample(1) - 25.0).abs() <= 1.0);
+    assert!((aligned.axis_percent_of_sample(3) - 90.0).abs() <= 1.0);
+    assert!((aligned.axis_percent_of_sample(4) - 100.0).abs() <= 0.5);
+}
+
+#[test]
+fn track_alignment_rejects_stationary_and_empty_laps() {
+    let primary = straight_line(0.0, 1_000.0, 0.0);
+    let stationary = vec![
+        positioned_sample(10.0, 10.0, 0),
+        positioned_sample(10.0, 10.0, 16),
+    ];
+    assert!(lapcraft_domain::clip::TrackProgress::align(&stationary, &primary, 0).is_none());
+    assert!(lapcraft_domain::clip::TrackProgress::align(&primary, &[], 0).is_none());
+}
