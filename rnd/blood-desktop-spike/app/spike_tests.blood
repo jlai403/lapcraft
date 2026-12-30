@@ -1,0 +1,90 @@
+namespace spike_tests
+
+test "engine decodes demo frames and synthetic telemetry" {
+    provide { spike.SpikeEngine } {
+        let engine = spike.SpikeEngine.engine_new(c"site/public/media/demo.mp4")
+        assert engine != 0u64
+        defer spike.SpikeEngine.engine_free(engine)
+        assert spike.SpikeEngine.duration_ms(engine) > 20000u32
+        assert spike.SpikeEngine.frame_width(engine) == 960u32
+        assert spike.SpikeEngine.frame_height(engine) == 540u32
+        assert spike.SpikeEngine.sample_count(engine) > 1000u32
+        let first = spike.SpikeEngine.sample_at_ms(engine, 0u32)
+        assert first.gear >= 1u32
+        let bytes = 960u64 * 540u64 * 4u64
+        let a = Vec.filled<u8>(bytes, 0u8)
+        let b = Vec.filled<u8>(bytes, 0u8)
+        assert spike.SpikeEngine.render_frame(engine, 0u32, mut a) == bytes.to_u32()
+        assert spike.SpikeEngine.render_frame(engine, 5000u32, mut b) == bytes.to_u32()
+        let sum_a: u64 = 0u64
+        let sum_b: u64 = 0u64
+        for i in 0..2000u64 {
+            let at = i * 1013u64
+            sum_a += a[at].to_u64()
+            sum_b += b[at].to_u64()
+        }
+        assert sum_a != sum_b
+    }
+}
+
+test "headless layout places stage, hud and timeline" {
+    provide { spike.SpikeEngine, ui.WindowHost } {
+        let engine = spike.SpikeEngine.engine_new(c"site/public/media/demo.mp4")
+        assert engine != 0u64
+        defer spike.SpikeEngine.engine_free(engine)
+        let state = spike.new_app(engine, 0u64, 1u32, 960u32, 540u32, spike.SpikeEngine.duration_ms(engine))
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<spike.Msg>(512u64, spike.W.to_f32(), spike.H.to_f32())
+        w.prefer(.Instant)
+        let text = ui.OutlineText { advance: 8.0 }
+        let kind = w.step_with(state, mut sh, text, spike.draw)
+        assert !(kind is ui.engine.FrameKind.Idle)
+        let root = ui.key("root")
+        let stage = w.rect_of(root.child("main").child("stage"))
+        let timeline = w.rect_of(root.child("main").child("timeline"))
+        let transport = w.rect_of(root.child("main").child("transport"))
+        assert stage is .Some(_)
+        assert timeline is .Some(_)
+        assert transport is .Some(_)
+        let .Some(sr) = stage else { assert false; return }
+        let .Some(tr) = timeline else { assert false; return }
+        assert sr.w == spike.STAGE_W && sr.h == spike.STAGE_H
+        assert tr.w == spike.STAGE_W && tr.h == spike.TL_H
+        assert tr.y > sr.y + sr.h
+    }
+}
+
+test "timeline click seeks and frame sync fills live telemetry" {
+    provide { spike.SpikeEngine, ui.WindowHost } {
+        let engine = spike.SpikeEngine.engine_new(c"site/public/media/demo.mp4")
+        assert engine != 0u64
+        defer spike.SpikeEngine.engine_free(engine)
+        let duration = spike.SpikeEngine.duration_ms(engine)
+        let state = spike.new_app(engine, 0u64, 1u32, 960u32, 540u32, duration)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<spike.Msg>(512u64, spike.W.to_f32(), spike.H.to_f32())
+        w.prefer(.Instant)
+        let text = ui.OutlineText { advance: 8.0 }
+        let _ = w.step_with(state, mut sh, text, spike.draw)
+        let timeline = w.rect_of(ui.key("root").child("main").child("timeline"))
+        let .Some(tr) = timeline else { assert false; return }
+        w.input_with(
+            mut state,
+            .Down { x: tr.x + tr.w * 0.5, y: tr.y + 20.0 },
+            spike.draw,
+            |mut s, move m, move c| spike.on(mut s, m, c),
+        )
+        let half = duration / 2u32
+        let delta = if state.position_ms > half { state.position_ms - half } else { half - state.position_ms }
+        assert delta < 100u32
+        assert state.speed_kph > 0.0
+        ui.dispatch_with(mut w, mut state, .TogglePlay, spike.draw, |mut s, move m, move c| spike.on(mut s, m, c))
+        assert state.playing
+        let gen = state.play_gen
+        let before = state.position_ms
+        ui.dispatch_with(mut w, mut state, .Tick(gen), spike.draw, |mut s, move m, move c| spike.on(mut s, m, c))
+        assert state.position_ms == before + 33u32
+        ui.dispatch_with(mut w, mut state, .Back, spike.draw, |mut s, move m, move c| spike.on(mut s, m, c))
+        assert state.position_ms == before + 33u32 - 1000u32
+    }
+}

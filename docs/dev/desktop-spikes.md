@@ -244,3 +244,20 @@ machines. Measure wall time from the chosen FFmpeg path to the default desktop
 replay preset: 1080p HEVC at about 5 Mbps, 0.1 second keyframes, stereo AAC.
 Record wall time and whether hardware acceleration was used. This is a
 baseline measurement, not a preset change, and is currently open.
+
+## Blood UI spike
+
+Status: run on the virtualised Debian host only; real hardware pass open.
+Reference: `rnd/blood-desktop-spike/README.md`.
+
+A throwaway screen tested whether Blood's `pkg/ui` could replace GPUI while
+keeping the Rust engine. The Blood app linked a Rust static library over the C
+ABI, decoded `site/public/media/demo.mp4` into an uploaded image, overlaid
+traffic and showed a canvas speed trace with click-to-seek and keyboard
+transport. On the virtualised host the seam worked, the 960x540 frame path cost
+3.5 ms per frame, backward seeks cost 247 ms at p50, and the headless wgpu
+render at 2x showed 125 strokes and 1 image with a 142 us submit p50 on
+llvmpipe. Per-frame image updates needed the older `Window.run_with` and raw
+`WindowHost.image` because `ui.app.run` callbacks have no window handle.
+Hardware performance, audio, IME, native menus, file dialogs and packaging
+remain unverified. The desktop stays on GPUI.
