@@ -1,0 +1,18 @@
+[package]
+name = "lapcraft-spike-engine"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[lib]
+name = "lapcraft_spike_engine"
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+lapcraft-domain = { path = "../../../desktop/crates/lapcraft-domain" }
+lapcraft-media = { path = "../../../desktop/crates/lapcraft-media" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = "thin"

@@ -1,0 +1,19 @@
+Package {
+    name: "spike"
+    version: "0.1.0"
+    entry: "spike.main"
+    caps: []
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["spike_*"]
+        common: Link { lib_dirs: ["vendor/lib"], libs: ["lapcraft_spike_engine"] }
+        linux: Link { libs: ["avcodec", "avformat", "avutil", "swscale", "swresample", "asound", "m", "dl", "pthread"] }
+        macos: Link {
+            ld_flags: ["-L/opt/homebrew/lib"]
+            libs: ["avcodec", "avformat", "avutil", "swscale", "swresample"]
+            frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "Security"]
+        }
+    } }
+}

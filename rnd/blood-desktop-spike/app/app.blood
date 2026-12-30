@@ -1,0 +1,509 @@
+namespace spike
+
+pub const W: u64 = 1180u64
+pub const H: u64 = 880u64
+pub const STAGE_W: f32 = 903.0
+pub const STAGE_H: f32 = 507.9375
+pub const TL_H: f32 = 128.0
+pub const TL_PAD: f32 = 14.0
+const TIMELINE_STEPS: u64 = 120u64
+const FRAME_MS: u32 = 33u32
+
+const NAV: [str; 4] = ["Library", "Community", "Record", "Settings"]
+
+@repr(C) @derive(Copy)
+pub struct SpikeSample {
+    pub time_ms: u32
+    pub speed_kph: f32
+    pub throttle: f32
+    pub brake: f32
+    pub gear: u32
+}
+
+pub extern service SpikeEngine {
+    fn engine_new(path: std.ffi.CStr) -> u64 = "spike_engine_new"
+    fn engine_free(handle: u64) = "spike_engine_free"
+    fn duration_ms(handle: u64) -> u32 = "spike_duration_ms"
+    fn frame_width(handle: u64) -> u32 = "spike_frame_width"
+    fn frame_height(handle: u64) -> u32 = "spike_frame_height"
+    fn sample_count(handle: u64) -> u32 = "spike_sample_count"
+    fn sample_at(handle: u64, index: u32) -> SpikeSample = "spike_sample_at"
+    fn sample_at_ms(handle: u64, time_ms: u32) -> SpikeSample = "spike_sample_at_ms"
+    fn render_frame(handle: u64, time_ms: u32, mut out: [u8]) -> u32 = "spike_render_frame"
+}
+
+@derive(Copy, Eq)
+pub enum Nav { Library, Community, Record, Settings }
+
+@derive(Copy, Eq)
+pub enum Msg {
+    SelectNav(Nav)
+    TogglePlay
+    Tick(u64)
+    SeekPct(u32)
+    Back
+    Forward
+    Quit
+}
+
+@derive(Copy)
+pub struct TracePoint { pub speed_kph: f32 }
+
+pub struct App {
+    pub engine: u64
+    pub host: u64
+    pub image: u32
+    pub frame_w: u32
+    pub frame_h: u32
+    pub frame_bytes: u32
+    pub pixels: Vec<u8>
+    pub duration_ms: u32
+    pub position_ms: u32 = 0u32
+    pub playing: bool = false
+    pub play_gen: u64 = 0u64
+    pub nav: Nav = .Library
+    pub speed_kph: f32 = 0.0
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub gear: u32 = 1u32
+    pub trace: Vec<TracePoint> = []
+    pub trace_max: f32 = 1.0
+}
+
+fn c_bg() -> ui.Color { ui.Color.from_rgb(0x0d1114u32, 1.0) }
+fn c_panel() -> ui.Color { ui.Color.from_rgb(0x12181cu32, 1.0) }
+fn c_raised() -> ui.Color { ui.Color.from_rgb(0x1a2226u32, 1.0) }
+fn c_hairline() -> ui.Color { ui.Color.from_rgb(0x2c3944u32, 1.0) }
+fn c_soft() -> ui.Color { ui.Color.from_rgb(0x1e262bu32, 1.0) }
+fn c_text() -> ui.Color { ui.Color.from_rgb(0xf8fafcu32, 1.0) }
+fn c_muted() -> ui.Color { ui.Color.from_rgb(0x94a3b8u32, 1.0) }
+fn c_dim() -> ui.Color { ui.Color.from_rgb(0x7a8a9au32, 1.0) }
+fn c_mint() -> ui.Color { ui.Color.from_rgb(0x34d399u32, 1.0) }
+fn c_amber() -> ui.Color { ui.Color.from_rgb(0xfbbf24u32, 1.0) }
+fn c_red() -> ui.Color { ui.Color.from_rgb(0xf43f5eu32, 1.0) }
+fn c_black() -> ui.Color { ui.Color.from_rgb(0x000000u32, 1.0) }
+
+pub fn nav_at(index: u64) -> Nav {
+    match index {
+        0u64 => .Library
+        1u64 => .Community
+        2u64 => .Record
+        _ => .Settings
+    }
+}
+
+fn section_title(nav: Nav) -> str {
+    match nav {
+        .Library => "Library"
+        .Community => "Community"
+        .Record => "Record"
+        .Settings => "Settings"
+    }
+}
+
+fn two_digits(value: u32) -> str {
+    if value < 10u32 { "0${value}" } else { "${value}" }
+}
+
+pub fn fmt_time(ms: u32) -> str {
+    let total_s = ms / 1000u32
+    let minutes = total_s / 60u32
+    let seconds = total_s % 60u32
+    let centis = (ms % 1000u32) / 10u32
+    "${minutes}:${two_digits(seconds)}.${two_digits(centis)}"
+}
+
+fn kmh_value(speed_kph: f32) -> u64 {
+    if speed_kph <= 0.0 { 0u64 } else { speed_kph.to_u64() }
+}
+
+fn clamp_unit(value: f32) -> f32 {
+    if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+}
+
+fn build_trace(engine: u64) -> (Vec<TracePoint>, f32) needs { SpikeEngine } {
+    let count = SpikeEngine.sample_count(engine).to_u64()
+    let trace: Vec<TracePoint> = []
+    let peak: f32 = 1.0
+    for i in 0..TIMELINE_STEPS {
+        let index = if count > 0u64 {
+            ((i * (count - 1u64)) / (TIMELINE_STEPS - 1u64)).to_u32()
+        } else {
+            0u32
+        }
+        let sample = SpikeEngine.sample_at(engine, index)
+        if sample.speed_kph > peak { peak = sample.speed_kph }
+        trace.push(TracePoint { speed_kph: sample.speed_kph })
+    }
+    (trace, peak)
+}
+
+pub fn new_app(engine: u64, host: u64, image: u32, frame_w: u32, frame_h: u32, duration_ms: u32) -> App needs { SpikeEngine } {
+    let bytes = frame_w.to_u64() * frame_h.to_u64() * 4u64
+    let (trace, trace_max) = build_trace(engine)
+    let sample = SpikeEngine.sample_at_ms(engine, 0u32)
+    App {
+        engine
+        host
+        image
+        frame_w
+        frame_h
+        frame_bytes: bytes.to_u32()
+        pixels: Vec.filled<u8>(bytes, 0u8)
+        duration_ms
+        speed_kph: sample.speed_kph
+        throttle: sample.throttle
+        brake: sample.brake
+        gear: sample.gear
+        trace
+        trace_max
+    }
+}
+
+pub fn sync_frame(mut s: App) needs { SpikeEngine, ui.WindowHost } {
+    let written = SpikeEngine.render_frame(s.engine, s.position_ms, mut s.pixels)
+    if s.host != 0u64 && written == s.frame_bytes {
+        let image = ui.WindowHost.image(s.host, s.image.to_u64(), s.pixels.view_of(), s.frame_w.to_u64(), s.frame_h.to_u64())
+        if image != 0u64 { s.image = image.to_u32() }
+    }
+    let sample = SpikeEngine.sample_at_ms(s.engine, s.position_ms)
+    s.speed_kph = sample.speed_kph
+    s.throttle = sample.throttle
+    s.brake = sample.brake
+    s.gear = sample.gear
+}
+
+pub fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { SpikeEngine, ui.WindowHost } {
+    match msg {
+        .SelectNav(nav) => s.nav = nav
+        .TogglePlay => {
+            s.playing = !s.playing
+            s.play_gen += 1u64
+            if s.playing {
+                if s.position_ms >= s.duration_ms {
+                    s.position_ms = 0u32
+                    sync_frame(mut s)
+                }
+                cmds.after(std.time.millis(FRAME_MS.to_i64()), .Tick(s.play_gen))
+            }
+        }
+        .Tick(gen) => {
+            if gen == s.play_gen && s.playing {
+                let next = s.position_ms + FRAME_MS
+                if next >= s.duration_ms {
+                    s.position_ms = s.duration_ms
+                    s.playing = false
+                    s.play_gen += 1u64
+                } else {
+                    s.position_ms = next
+                    cmds.after(std.time.millis(FRAME_MS.to_i64()), .Tick(s.play_gen))
+                }
+                sync_frame(mut s)
+            }
+        }
+        .SeekPct(pct) => {
+            let clamped = if pct > 10000u32 { 10000u32 } else { pct }
+            s.position_ms = ((s.duration_ms.to_u64() * clamped.to_u64()) / 10000u64).to_u32()
+            sync_frame(mut s)
+        }
+        .Back => {
+            s.position_ms = if s.position_ms > 1000u32 { s.position_ms - 1000u32 } else { 0u32 }
+            sync_frame(mut s)
+        }
+        .Forward => {
+            let target = s.position_ms + 1000u32
+            s.position_ms = if target > s.duration_ms { s.duration_ms } else { target }
+            sync_frame(mut s)
+        }
+        .Quit => cmds.quit()
+    }
+    cmds
+}
+
+pub fn paint_timeline(trace: [TracePoint], peak_kph: f32, position_ms: u32, duration_ms: u32, width: f32, height: f32, mut c: ui.canvas.Ctx) {
+    let left = TL_PAD
+    let right = width - TL_PAD
+    let top: f32 = 12.0
+    let bottom = height - 14.0
+    let plot_w = right - left
+    let plot_h = bottom - top
+    let baseline = ui.canvas.StrokeStyle { width: 1.0, ink: c_hairline() }
+    c.line(ui.canvas.Pt.new(left, bottom), ui.canvas.Pt.new(right, bottom), baseline)
+    for i in 1..4u64 {
+        let grid = ui.canvas.StrokeStyle { width: 1.0, ink: c_soft() }
+        let x = left + plot_w * i.to_f32() / 4.0
+        c.line(ui.canvas.Pt.new(x, top), ui.canvas.Pt.new(x, bottom), grid)
+    }
+    if peak_kph <= 0.0 { return }
+    let count = trace.len()
+    if count > 1u64 {
+        let line_style = ui.canvas.StrokeStyle { width: 1.8, ink: c_mint(), caps: ui.CAP_ROUND }
+        let steps = count - 1u64
+        for i in 0..steps {
+            let x0 = left + plot_w * i.to_f32() / steps.to_f32()
+            let x1 = left + plot_w * (i + 1u64).to_f32() / steps.to_f32()
+            let v0 = clamp_unit(trace[i].speed_kph / peak_kph)
+            let v1 = clamp_unit(trace[i + 1u64].speed_kph / peak_kph)
+            let y0 = bottom - v0 * plot_h
+            let y1 = bottom - v1 * plot_h
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), line_style)
+        }
+    }
+    let frac = if duration_ms > 0u32 {
+        clamp_unit(position_ms.to_f32() / duration_ms.to_f32())
+    } else {
+        0.0
+    }
+    let play_x = left + plot_w * frac
+    let progress = ui.canvas.StrokeStyle { width: 2.0, ink: c_mint(), caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(left, bottom), ui.canvas.Pt.new(play_x, bottom), progress)
+    let playhead = ui.canvas.StrokeStyle { width: 2.0, ink: c_amber() }
+    c.line(ui.canvas.Pt.new(play_x, top - 4.0), ui.canvas.Pt.new(play_x, bottom), playhead)
+    c.tri_solid(
+        ui.canvas.Pt.new(play_x - 5.0, top - 6.0),
+        ui.canvas.Pt.new(play_x + 5.0, top - 6.0),
+        ui.canvas.Pt.new(play_x, top + 2.0),
+        c_amber(),
+        0u32,
+    )
+}
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: .Some(c_bg()) })
+    let sidebar_st = v.style(ui.Style { bg: .Some(c_panel()) })
+    let main_st = v.style(ui.Style {
+        bg: .Some(c_bg())
+        pad: ui.Insets.xy(28.0, 24.0)
+    })
+    let nav_on = v.style(ui.Style { radius: 8.0, bg: .Some(c_raised()), pad: ui.Insets.xy(12.0, 0.0) })
+    let nav_off = v.style(ui.Style {
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 0.0)
+        hover_bg: .Some(c_raised())
+    })
+    let nav_text_on = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let nav_text_off = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let dot_on = v.style(ui.Style { bg: .Some(c_mint()), radius: 3.0 })
+    let dot_off = v.style(ui.Style { bg: .Some(c_panel()), radius: 3.0 })
+    let brand_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD) })
+    let brand_dot = v.style(ui.Style { bg: .Some(c_mint()), radius: 4.0 })
+    let tiny_muted = v.style(ui.Style { color: .Some(c_dim()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let div_st = v.style(ui.Style { bg: .Some(c_hairline()) })
+
+    v.row("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+        v.key(ui.KeyIn.Space, ui.Mods {}, .TogglePlay)
+        v.key(ui.KeyIn.Left, ui.Mods {}, .Back)
+        v.key(ui.KeyIn.Right, ui.Mods {}, .Forward)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Quit)
+
+        v.col("sidebar", ui.Box {
+            w: .Fixed { pt: 220.0 }
+            h: .Fill
+            gap: 22.0
+            style: sidebar_st
+            pad: ui.Insets.xy(16.0, 20.0)
+        }) { mut v =>
+            v.row("brand", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, gap: 9.0 }) { mut v =>
+                v.rect("mark", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: brand_dot })
+                v.text("name", "LapCraft", brand_st)
+            }
+            v.col("nav", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                for i in 0..4u64 {
+                    let nav = nav_at(i)
+                    let selected = s.nav == nav
+                    let item_style = if selected { nav_on } else { nav_off }
+                    let item_text = if selected { nav_text_on } else { nav_text_off }
+                    let dot_style = if selected { dot_on } else { dot_off }
+                    v.row_ix(i, ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 36.0 }
+                        align: .Center
+                        gap: 10.0
+                        style: item_style
+                    }) { mut v =>
+                        v.on_click(.SelectNav(nav))
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_style })
+                        v.text("label", NAV[i], item_text)
+                    }
+                }
+            }
+            v.space()
+            v.col("sidebar-foot", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.text("foot-1", "Desktop spike", tiny_muted)
+                v.text("foot-2", "Rust engine, Blood UI", tiny_muted)
+            }
+        }
+        v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: div_st })
+        v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: main_st }) { mut v =>
+            if s.nav is .Library {
+                draw_library(s, mut v)
+            } else {
+                draw_placeholder(s, mut v)
+            }
+        }
+    }
+}
+
+fn draw_placeholder(s: App, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    let meta_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let panel_st = v.style(ui.Style { bg: .Some(c_panel()), radius: 14.0, border_w: 1.0, border: .Some(c_soft()) })
+    v.row("header", ui.Box { w: .Fill, align: .Center }) { mut v =>
+        v.text("title", section_title(s.nav), title_st)
+        v.space()
+        v.text("meta", "Blood spike", meta_st)
+    }
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, gap: 8.0, style: panel_st }) { mut v =>
+        v.text("empty-title", "Only Library is built in this spike", meta_st)
+        v.text("empty-body", "The player, timeline and Rust media bridge live in Library.", meta_st)
+    }
+}
+
+fn draw_library(s: App, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    let meta_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let tiny_st = v.style(ui.Style { color: .Some(c_dim()), font: ui.Font.sized(10.0, ui.FACE_MEDIUM) })
+    let label_st = v.style(ui.Style { color: .Some(c_muted()), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    let stage_st = v.style(ui.Style { radius: 14.0, bg: .Some(c_black()), clip_children: true })
+    let hud_st = v.style(ui.Style {
+        radius: 10.0
+        bg: .Some(ui.Color.from_rgb(0x000000u32, 0.58))
+        pad: ui.Insets.xy(14.0, 10.0)
+    })
+    let speed_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.sized(22.0, ui.FACE_BOLD) })
+    let gear_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    let thr_st = v.style(ui.Style { bg: .Some(c_mint()), radius: 2.0 })
+    let brk_st = v.style(ui.Style { bg: .Some(c_red()), radius: 2.0 })
+    let primary_st = v.style(ui.Style {
+        radius: 8.0
+        bg: .Some(c_mint())
+        hover_bg: .Some(ui.Color.from_rgb(0x6ee7b7u32, 1.0))
+        color: .Some(c_bg())
+        pad: ui.Insets.xy(16.0, 8.0)
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+    let ghost_st = v.style(ui.Style {
+        radius: 8.0
+        bg: .Some(c_raised())
+        hover_bg: .Some(c_hairline())
+        color: .Some(c_text())
+        pad: ui.Insets.xy(14.0, 8.0)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    let time_st = v.style(ui.Style { color: .Some(c_text()), font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO) })
+    let tl_canvas_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        radius: 12.0
+        border_w: 1.0
+        border: .Some(c_soft())
+    })
+    let tick_st = v.style(ui.Style { color: .Some(c_dim()), font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO) })
+
+    v.row("header", ui.Box { w: .Fill, align: .Center }) { mut v =>
+        v.text("title", "Lap review", title_st)
+        v.space()
+        v.text("meta", "Suzuka · Lap 3", meta_st)
+    }
+
+    v.stack("stage", ui.Box { w: .Fill, h: .Fixed { pt: STAGE_H }, style: stage_st }) { mut v =>
+        v.image("video", ui.Size { w: STAGE_W, h: STAGE_H }, ui.ImageId { raw: s.image })
+        v.col("hud-layer", ui.Box {
+            w: .Fixed { pt: STAGE_W }
+            h: .Fixed { pt: STAGE_H }
+            justify: .End
+            pad: ui.Insets.all(18.0)
+        }) { mut v =>
+            v.row("hud", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 16.0, style: hud_st }) { mut v =>
+                v.col("speed-col", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("speed", "${kmh_value(s.speed_kph)} km/h", speed_st)
+                    v.text("speed-label", "Speed", tiny_st)
+                }
+                v.text("gear", "Gear ${s.gear}", gear_st)
+                v.col("pedals", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.row("thr-row", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("thr-label", "Thr", tiny_st)
+                        v.rect("thr-bar", ui.Box {
+                            w: .Fixed { pt: 4.0 + 56.0 * clamp_unit(s.throttle) }
+                            h: .Fixed { pt: 4.0 }
+                            style: thr_st
+                        })
+                    }
+                    v.row("brk-row", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("brk-label", "Brk", tiny_st)
+                        v.rect("brk-bar", ui.Box {
+                            w: .Fixed { pt: 4.0 + 56.0 * clamp_unit(s.brake) }
+                            h: .Fixed { pt: 4.0 }
+                            style: brk_st
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    v.row("transport", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+        let play_label = if s.playing { "Pause" } else { "Play" }
+        v.button_styled("play", play_label, primary_st, .TogglePlay)
+        v.button_styled("back", "Back 1s", ghost_st, .Back)
+        v.button_styled("fwd", "Forward 1s", ghost_st, .Forward)
+        v.spacer("tgap", .Fixed(8.0), .Fixed(1.0))
+        v.text("time", "${fmt_time(s.position_ms)} / ${fmt_time(s.duration_ms)}", time_st)
+        v.space()
+        v.text("source", "demo.mp4 · 960x540", meta_st)
+    }
+
+    v.row("tl-head", ui.Box { w: .Fill, align: .Center }) { mut v =>
+        v.text("tl-title", "Speed trace", label_st)
+        v.space()
+        v.text("tl-hint", "Click the timeline to seek", tiny_st)
+    }
+    let trace = s.trace.view_of()
+    let peak = s.trace_max
+    let position = s.position_ms
+    let duration = s.duration_ms
+    v.canvas_styled("timeline", ui.Size { w: STAGE_W, h: TL_H }, tl_canvas_st, |mut c, _t| {
+        paint_timeline(trace, peak, position, duration, STAGE_W, TL_H, mut c)
+    })
+    v.on_input(|move e| -> ui.Reply<Msg> {
+        match e.kind {
+            ui.InputKind.Down { .. } => {
+                let plot_w = e.rect.w - TL_PAD * 2.0
+                if plot_w > 0.0 {
+                    let frac = clamp_unit((e.x - TL_PAD) / plot_w)
+                    .Send(.SeekPct((frac * 10000.0).to_u32()))
+                } else {
+                    .Pass
+                }
+            }
+            _ => .Pass
+        }
+    })
+    v.row("tl-ticks", ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
+        v.text("t0", "0:00", tick_st)
+        v.text("t1", fmt_time(duration / 2u32), tick_st)
+        v.text("t2", fmt_time(duration), tick_st)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, SpikeEngine } {
+        let sh = ui.Window.open(W.to_f32(), H.to_f32(), "LapCraft spike", .Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        let engine = SpikeEngine.engine_new(c"site/public/media/demo.mp4")
+        if engine == 0u64 { return 3u8 }
+        defer SpikeEngine.engine_free(engine)
+        let frame_w = SpikeEngine.frame_width(engine)
+        let frame_h = SpikeEngine.frame_height(engine)
+        let duration_ms = SpikeEngine.duration_ms(engine)
+        let state = new_app(engine, sh.core.host_handle(), 0u32, frame_w, frame_h, duration_ms)
+        let written = SpikeEngine.render_frame(engine, 0u32, mut state.pixels)
+        if written != state.frame_bytes { return 4u8 }
+        let image = sh.upload_image(state.pixels.view_of(), frame_w.to_u64(), frame_h.to_u64())
+        if image.is_none() { return 5u8 }
+        state.image = image.raw
+        let w = ui.Scene.open<Msg>(64u64, W.to_f32(), H.to_f32())
+        sh.run_with(mut w, mut state, 16u64, draw, |mut s, move m, move c| on(mut s, m, c))
+        0u8
+    }
+}
