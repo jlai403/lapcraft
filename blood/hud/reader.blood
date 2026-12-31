@@ -1063,19 +1063,7 @@ priv fn scan(table: Vec<Vec<f32>>, glyphs: Glyphs, lo_ms: i32, hi_ms: i32) -> Op
             best_score = score
             best_ms = ms
         }
-        ms += 5
-    }
-    let center = best_ms
-    let from = std.num.max(lo_ms, center - 5)
-    let to = std.num.min(hi_ms, center + 5)
-    let m = from
-    while m <= to {
-        let score = score_text(format_timer(m), table, glyphs)
-        if score > best_score {
-            best_score = score
-            best_ms = m
-        }
-        m += 1
+        ms += 1
     }
     let best_alt = -1e9
     ms = lo_ms
@@ -1086,7 +1074,7 @@ priv fn scan(table: Vec<Vec<f32>>, glyphs: Glyphs, lo_ms: i32, hi_ms: i32) -> Op
                 best_alt = score
             }
         }
-        ms += 5
+        ms += 1
     }
     let margin = if best_alt > -1e8 { best_score - best_alt } else { 0.0 }
     .Some(Read { timer_ms: best_ms, score: best_score, margin })

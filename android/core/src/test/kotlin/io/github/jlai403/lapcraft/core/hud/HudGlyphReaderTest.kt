@@ -152,7 +152,7 @@ class HudGlyphReaderTest {
                         it, glyphs, f.lapTimeMs, f.spanMs, f.clipMs, startMaxMs = 2_000L,
                     )
                     assertNotNull(read, "could not read ${f.file}")
-                    assertTrue(abs(read!!.timerMs - f.timerMs) <= 15, "${f.file}: ${read.timerMs} vs ${f.timerMs}")
+                    assertTrue(abs(read!!.timerMs - f.timerMs) <= 2, "${f.file}: ${read.timerMs} vs ${f.timerMs}")
                     reads.add(HudReadFixture(f.clipMs, read.timerMs, f.timerMs))
                 }
             }

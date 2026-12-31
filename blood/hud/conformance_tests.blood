@@ -196,7 +196,7 @@ test "reads clean 1080p frames and recovers the start" {
             let .Some(prep) = prep_opt else { assert false; return }
             let found_opt = read(prep, glyphs, fixture.lap_time_ms, fixture.span_ms, fixture.clip_ms, 2_000, 500)
             let .Some(found) = found_opt else { assert false; return }
-            assert std.i32.abs(found.timer_ms - fixture.timer_ms) <= 15
+            assert std.i32.abs(found.timer_ms - fixture.timer_ms) <= 2
             reads.push(HudRead { clip_ms: fixture.clip_ms, timer_ms: found.timer_ms, margin: found.margin, score: found.score })
         }
         let vote_opt = vote(reads, fixtures[0].lap_time_ms, fixtures[0].span_ms, 40.0, 5.0, -1_000.0, .Some(2_000.0), .None, true)
@@ -251,7 +251,7 @@ test "prepare with calibration resegments each frame" {
         let glyphs = Glyphs.from_bytes(read_bytes("../conformance/hud/atlas-v2.bin")?)?
         let found_opt = read(prep, glyphs, fixture.lap_time_ms, fixture.span_ms, fixture.clip_ms, 2_000, 500)
         let .Some(found) = found_opt else { assert false; return }
-        assert std.i32.abs(found.timer_ms - fixture.timer_ms) <= 15
+        assert std.i32.abs(found.timer_ms - fixture.timer_ms) <= 2
     }
 }
 
