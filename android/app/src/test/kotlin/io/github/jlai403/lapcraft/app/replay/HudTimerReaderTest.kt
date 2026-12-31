@@ -72,6 +72,40 @@ class HudTimerReaderTest {
         assertEquals(HudGlyphReader.Box(691, 172, 1227, 344), rect)
     }
 
+    @Test
+    fun `initial probes spread across the whole lap`() {
+        val indices = HudTimerReader.initialProbeIndices(20)
+
+        assertEquals(10, indices.size)
+        assertEquals(0, indices.first())
+        assertEquals(19, indices.last())
+        assertEquals(indices.sorted(), indices)
+        assertTrue(indices.zipWithNext().all { (a, b) -> a < b })
+    }
+
+    @Test
+    fun `calibration agrees when boxes and slots stay close`() {
+        val candidates = listOf(
+            calibration(10, 20, 108, 60),
+            calibration(14, 18, 120, 62),
+            calibration(8, 22, 112, 58),
+        )
+
+        assertTrue(HudTimerReader.calibrationsAgree(candidates))
+    }
+
+    @Test
+    fun `calibration disagrees when a slot moves too far`() {
+        val base = calibration(10, 20, 108, 60)
+        val moved = base.copy(
+            slots = base.slots.mapIndexed { index, slot ->
+                if (index == 4) slot.copy(x1 = slot.x1 + 40) else slot
+            },
+        )
+
+        assertTrue(!HudTimerReader.calibrationsAgree(listOf(base, base, moved)))
+    }
+
     private fun calibration(x0: Int, y0: Int, x1: Int, y1: Int): HudGlyphReader.Calibration {
         val box = HudGlyphReader.Box(x0, y0, x1, y1)
         return HudGlyphReader.Calibration(box, List(HudGlyphReader.TIMER_CELLS) { box })

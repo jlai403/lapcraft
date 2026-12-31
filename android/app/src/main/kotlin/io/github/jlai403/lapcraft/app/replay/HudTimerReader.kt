@@ -2,19 +2,40 @@ package io.github.jlai403.lapcraft.app.replay
 
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import io.github.jlai403.lapcraft.app.Diagnostics
 import io.github.jlai403.lapcraft.core.clip.HudRead
 import io.github.jlai403.lapcraft.core.clip.HudSync
+import io.github.jlai403.lapcraft.core.clip.HudVote
 import io.github.jlai403.lapcraft.core.hud.HudGlyphReader
 import io.github.jlai403.lapcraft.core.hud.HudGlyphs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+data class HudSyncTimings(
+    val totalMs: Long = 0,
+    val keyframesMs: Long = 0,
+    val calibrationMs: Long = 0,
+    val probesMs: Long = 0,
+    val probeDecodeMs: Long = 0,
+    val probePrepareMs: Long = 0,
+    val probeReadMs: Long = 0,
+    val probeBitmapMs: Long = 0,
+    val probeAnalyzeMs: Long = 0,
+    val voteMs: Long = 0,
+    val workers: Int = 1,
+    val probesDecoded: Int = 0,
+)
 
 data class HudSyncResult(
     val startMs: Long,
@@ -23,6 +44,7 @@ data class HudSyncResult(
     val rmsMs: Double = 0.0,
     val reads: List<HudRead> = emptyList(),
     val keyframes: Boolean = false,
+    val timings: HudSyncTimings = HudSyncTimings(),
 )
 
 data class HudProbe(
@@ -50,6 +72,13 @@ object HudTimerReader {
     const val STRATA = 4
     const val VERIFY_SLACK_MS = 30
     const val VERIFY_KEEP_MS = 10
+    private const val MAX_PROBE_WORKERS = 3
+    private const val INITIAL_PROBES = 10
+    private const val EARLY_INLIERS = 6
+    private const val EARLY_RMS_MS = 25.0
+    private const val CALIBRATION_TOLERANCE = 32
+    private val FIRST_CALIBRATION_FRACTIONS = floatArrayOf(0.15f, 0.43f, 0.71f)
+    private val MORE_CALIBRATION_FRACTIONS = floatArrayOf(0.29f, 0.57f, 0.85f)
 
     /** Land this far past a keyframe's timestamp so the retriever cannot snap back a GOP. */
     private const val KEYFRAME_SLACK_MS = 2L
@@ -70,18 +99,64 @@ object HudTimerReader {
         onProbe: suspend (HudProbe) -> Unit = {},
     ): HudSyncResult? = withContext(Dispatchers.IO) {
         if (lapTimeMs <= 0 || spanMs <= 0 || clipDurationMs <= 0) return@withContext null
+        val startedNs = System.nanoTime()
+        var keyframesMs = 0L
+        var calibrationMs = 0L
+        var probeWallMs = 0L
+        var probeDecodeMs = 0L
+        var probePrepareMs = 0L
+        var probeReadMs = 0L
+        var probeBitmapMs = 0L
+        var probeAnalyzeMs = 0L
+        var voteMs = 0L
+        var workers = 1
+        var probesDecoded = 0
+        fun elapsedMs(since: Long): Long =
+            ((System.nanoTime() - since) / 1_000_000L).coerceAtLeast(0L)
+        fun logFailure(reason: String) {
+            Diagnostics.log(
+                "hud sync: failed reason=$reason workers=$workers totalMs=${elapsedMs(startedNs)} " +
+                    "keyframesMs=$keyframesMs calibrationMs=$calibrationMs probesMs=$probeWallMs " +
+                    "probeDecodeMs=$probeDecodeMs probePrepareMs=$probePrepareMs " +
+                    "probeReadMs=$probeReadMs probeBitmapMs=$probeBitmapMs " +
+                    "probeAnalyzeMs=$probeAnalyzeMs probesDecoded=$probesDecoded voteMs=$voteMs",
+            )
+        }
         val retriever = MediaMetadataRetriever()
+        val workerRetrievers = ArrayList<MediaMetadataRetriever>()
         try {
             retriever.setDataSource(file.absolutePath)
             val size = readSize(retriever)
             val startMax = maxOf(1_200L, clipDurationMs - spanMs + 600L)
             val glyphs = atlas
+            val total = probes.coerceAtLeast(1)
+            val extraTarget = minOf(
+                MAX_PROBE_WORKERS - 1,
+                total - 1,
+                Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+            )
+            repeat(extraTarget.coerceAtLeast(0)) {
+                val extra = MediaMetadataRetriever()
+                if (runCatching { extra.setDataSource(file.absolutePath) }.isSuccess) {
+                    workerRetrievers.add(extra)
+                } else {
+                    runCatching { extra.release() }
+                }
+            }
+            val poolRetrievers = ArrayList<MediaMetadataRetriever>(workerRetrievers.size + 1)
+            poolRetrievers.add(retriever)
+            poolRetrievers.addAll(workerRetrievers)
+            workers = poolRetrievers.size
+            val pool = Channel<MediaMetadataRetriever>(Channel.UNLIMITED)
+            poolRetrievers.forEach { pool.trySend(it) }
+            val keyframesStartNs = System.nanoTime()
             val keyframes = readKeyframeTimes(file)
-            val calibrated = calibrate(retriever, size, clipDurationMs, keyframes)
+            keyframesMs = elapsedMs(keyframesStartNs)
+            val calibrationStartNs = System.nanoTime()
+            val calibrated = calibrate(pool, size, clipDurationMs, keyframes)
+            calibrationMs = elapsedMs(calibrationStartNs)
             val calibration = calibrated?.calibration
             val cropBox = cropBoxFor(calibrated)
-            var box: HudGlyphReader.Box? = calibration?.box
-            val total = probes.coerceAtLeast(1)
             val positions = probePositions(clipDurationMs, spanMs, total)
             val lapStart = maxOf(0L, clipDurationMs - spanMs)
             val onKeyframes = HudSync.keyframeProbes(
@@ -91,50 +166,102 @@ object HudTimerReader {
             val syncOnly = onKeyframes.isNotEmpty()
             val reads = ArrayList<HudRead>(points.size)
             val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(points.size)
+            val ownedPreps = ConcurrentLinkedQueue<HudGlyphReader.Prepared>()
             try {
-                for ((index, clipMs) in points.withIndex()) {
-                    currentCoroutineContext().ensureActive()
-                    val frame = decodeFrame(retriever, clipMs, size, syncOnly) ?: continue
-                    var opened: HudGlyphReader.Prepared? = null
-                    try {
-                        val prep = if (calibration != null) {
-                            HudGlyphReader.prepare(
-                                frame.gray, frame.width, frame.height,
-                                calibration.box, calibration.slots,
-                            )
-                        } else {
-                            HudGlyphReader.prepare(frame.gray, frame.width, frame.height, box)
-                                ?.also { if (box == null) box = it.box }
+                val probeStartNs = System.nanoTime()
+                var processed = 0
+                val decodeBatch: suspend (List<Int>) -> Unit = { indices ->
+                    coroutineScope {
+                        val tasks = indices.map { index ->
+                            val clipMs = points[index]
+                            async {
+                                val worker = pool.receive()
+                                try {
+                                    readProbe(
+                                        worker, clipMs, size, syncOnly, calibration, glyphs,
+                                        lapTimeMs, spanMs, startMax, cropBox, ownedPreps,
+                                    )
+                                } finally {
+                                    pool.trySend(worker)
+                                }
+                            }
                         }
-                        opened = prep
-                        val read = prep?.let {
-                            HudGlyphReader.read(it, glyphs, lapTimeMs, spanMs, clipMs, startMax)
+                        for (task in tasks) {
+                            currentCoroutineContext().ensureActive()
+                            val outcome = task.await()
+                            processed += 1
+                            if (outcome != null) {
+                                probesDecoded += 1
+                                probeDecodeMs += outcome.decodeMs
+                                probePrepareMs += outcome.prepareMs
+                                probeReadMs += outcome.readMs
+                                probeBitmapMs += outcome.bitmapMs
+                                probeAnalyzeMs += outcome.analyzeMs
+                                onProbe(
+                                    HudProbe(
+                                        outcome.clipMs,
+                                        outcome.read?.timerMs,
+                                        outcome.thumb,
+                                        outcome.crop,
+                                        outcome.read?.score ?: 0f,
+                                        outcome.read?.margin ?: 0f,
+                                    ),
+                                )
+                                val read = outcome.read
+                                val prep = outcome.prep
+                                if (read != null && prep != null) {
+                                    reads.add(HudRead(outcome.clipMs, read.timerMs, read.margin, read.score))
+                                    prepared.add(outcome.clipMs to prep)
+                                }
+                            }
+                            onProgress(processed, points.size)
                         }
-                        val thumb = scaleThumb(frame.bitmap)
-                        val crop = cropTimer(frame.bitmap, cropBox)
-                        onProbe(HudProbe(clipMs, read?.timerMs, thumb, crop, read?.score ?: 0f, read?.margin ?: 0f))
-                        if (prep == null || read == null) {
-                            prep?.close()
-                            opened = null
-                            onProgress(index + 1, points.size)
-                            continue
-                        }
-                        reads.add(HudRead(clipMs, read.timerMs, read.margin, read.score))
-                        prepared.add(clipMs to prep)
-                        opened = null
-                        onProgress(index + 1, points.size)
-                    } finally {
-                        opened?.close()
-                        frame.bitmap.recycle()
                     }
                 }
-                if (reads.size < 3) return@withContext null
-                var voteReads = reads
-                var vote = HudSync.vote(
+                val initialIndices = initialProbeIndices(points.size)
+                val initialSet = initialIndices.toSet()
+                val extraIndices = points.indices.filter { it !in initialSet }
+                decodeBatch(initialIndices)
+                val earlyVoteStartNs = System.nanoTime()
+                val earlyVote = if (reads.size >= 3) {
+                    HudSync.vote(reads, lapTimeMs, spanMs, startMaxMs = startMax.toDouble())
+                } else {
+                    null
+                }
+                var voteMsTotal = elapsedMs(earlyVoteStartNs)
+                val strongEarlyVote = earlyVote != null &&
+                    earlyVote.inliers >= EARLY_INLIERS &&
+                    earlyVote.inliers * 3 >= earlyVote.total * 2 &&
+                    earlyVote.rmsMs <= EARLY_RMS_MS
+                val earlyVoteResult: HudVote? = if (strongEarlyVote) earlyVote else null
+                if (strongEarlyVote) {
+                    onProgress(points.size, points.size)
+                } else {
+                    decodeBatch(extraIndices)
+                }
+                probeWallMs = elapsedMs(probeStartNs)
+                if (reads.size < 3) {
+                    logFailure("reads")
+                    return@withContext null
+                }
+                val voteStartNs = System.nanoTime()
+                val initialVote = earlyVoteResult ?: HudSync.vote(
                     reads, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
-                ) ?: return@withContext null
-                if (vote.inliers < 3) return@withContext null
-
+                )
+                if (initialVote == null) {
+                    voteMsTotal += elapsedMs(voteStartNs)
+                    voteMs = voteMsTotal
+                    logFailure("vote")
+                    return@withContext null
+                }
+                if (initialVote.inliers < 3) {
+                    voteMsTotal += elapsedMs(voteStartNs)
+                    voteMs = voteMsTotal
+                    logFailure("inliers")
+                    return@withContext null
+                }
+                var voteReads = reads
+                var vote = initialVote
                 val ratio = lapTimeMs.toDouble() / spanMs
                 val refined = ArrayList<HudRead>(prepared.size)
                 for ((clip, prep) in prepared) {
@@ -153,19 +280,134 @@ object HudTimerReader {
                         voteReads = refined
                     }
                 }
+                voteMsTotal += elapsedMs(voteStartNs)
+                voteMs = voteMsTotal
                 if (vote.startMs < 0 || vote.startMs > clipDurationMs - spanMs + 2_000L) {
+                    logFailure("start-range")
                     return@withContext null
                 }
-                HudSyncResult(vote.startMs, vote.inliers, vote.total, vote.rmsMs, voteReads, syncOnly)
+                val result = HudSyncResult(
+                    vote.startMs,
+                    vote.inliers,
+                    vote.total,
+                    vote.rmsMs,
+                    voteReads,
+                    syncOnly,
+                    HudSyncTimings(
+                        totalMs = elapsedMs(startedNs),
+                        keyframesMs = keyframesMs,
+                        calibrationMs = calibrationMs,
+                        probesMs = probeWallMs,
+                        probeDecodeMs = probeDecodeMs,
+                        probePrepareMs = probePrepareMs,
+                        probeReadMs = probeReadMs,
+                        probeBitmapMs = probeBitmapMs,
+                        probeAnalyzeMs = probeAnalyzeMs,
+                        voteMs = voteMs,
+                        workers = workers,
+                        probesDecoded = probesDecoded,
+                    ),
+                )
+                Diagnostics.log(
+                    "hud sync: ok start=${result.startMs} ms inliers=${result.inliers}/${result.total} " +
+                        "rms=${"%.1f".format(result.rmsMs)} ms keyframes=${result.keyframes} " +
+                        "workers=${result.timings.workers} totalMs=${result.timings.totalMs} " +
+                        "keyframesMs=${result.timings.keyframesMs} " +
+                        "calibrationMs=${result.timings.calibrationMs} " +
+                        "probesMs=${result.timings.probesMs} " +
+                        "probeDecodeMs=${result.timings.probeDecodeMs} " +
+                        "probePrepareMs=${result.timings.probePrepareMs} " +
+                        "probeReadMs=${result.timings.probeReadMs} " +
+                        "probeBitmapMs=${result.timings.probeBitmapMs} " +
+                        "probeAnalyzeMs=${result.timings.probeAnalyzeMs} " +
+                        "probesDecoded=${result.timings.probesDecoded} " +
+                        "voteMs=${result.timings.voteMs}",
+                )
+                result
             } finally {
-                prepared.forEach { it.second.close() }
+                ownedPreps.forEach { runCatching { it.close() } }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Diagnostics.log("hud sync: failed error=${e::class.java.simpleName}: ${e.message}")
             null
         } finally {
+            workerRetrievers.forEach { runCatching { it.release() } }
             runCatching { retriever.release() }
+        }
+    }
+
+    private data class ProbeOutcome(
+        val clipMs: Long,
+        val read: HudGlyphReader.Read?,
+        val thumb: Bitmap?,
+        val crop: Bitmap?,
+        val prep: HudGlyphReader.Prepared?,
+        val decodeMs: Long,
+        val prepareMs: Long,
+        val readMs: Long,
+        val bitmapMs: Long,
+        val analyzeMs: Long,
+    )
+
+    private fun readProbe(
+        retriever: MediaMetadataRetriever,
+        clipMs: Long,
+        size: FrameSize,
+        syncOnly: Boolean,
+        calibration: HudGlyphReader.Calibration?,
+        glyphs: HudGlyphs,
+        lapTimeMs: Int,
+        spanMs: Int,
+        startMax: Long,
+        cropBox: HudGlyphReader.Box,
+        ownedPreps: ConcurrentLinkedQueue<HudGlyphReader.Prepared>,
+    ): ProbeOutcome? {
+        val decodeStartNs = System.nanoTime()
+        val frame = decodeFrame(retriever, clipMs, size, syncOnly) ?: return null
+        val decodeMs = ((System.nanoTime() - decodeStartNs) / 1_000_000L).coerceAtLeast(0L)
+        val analyzeStartNs = System.nanoTime()
+        var prep: HudGlyphReader.Prepared? = null
+        try {
+            val prepareStartNs = System.nanoTime()
+            prep = if (calibration != null) {
+                HudGlyphReader.prepare(
+                    frame.gray, frame.width, frame.height,
+                    calibration.box, calibration.slots,
+                )
+            } else {
+                HudGlyphReader.prepare(frame.gray, frame.width, frame.height)
+            }
+            val prepareMs = ((System.nanoTime() - prepareStartNs) / 1_000_000L).coerceAtLeast(0L)
+            val opened = prep
+            val readStartNs = System.nanoTime()
+            val read = opened?.let {
+                HudGlyphReader.read(it, glyphs, lapTimeMs, spanMs, clipMs, startMax)
+            }
+            val readMs = ((System.nanoTime() - readStartNs) / 1_000_000L).coerceAtLeast(0L)
+            val bitmapStartNs = System.nanoTime()
+            val thumb = scaleThumb(frame.bitmap)
+            val crop = cropTimer(frame.bitmap, cropBox)
+            val bitmapMs = ((System.nanoTime() - bitmapStartNs) / 1_000_000L).coerceAtLeast(0L)
+            val analyzeMs = ((System.nanoTime() - analyzeStartNs) / 1_000_000L).coerceAtLeast(0L)
+            if (opened == null || read == null) {
+                opened?.close()
+                prep = null
+                return ProbeOutcome(
+                    clipMs, read, thumb, crop, null,
+                    decodeMs, prepareMs, readMs, bitmapMs, analyzeMs,
+                )
+            }
+            ownedPreps.add(opened)
+            prep = null
+            return ProbeOutcome(
+                clipMs, read, thumb, crop, opened,
+                decodeMs, prepareMs, readMs, bitmapMs, analyzeMs,
+            )
+        } finally {
+            prep?.close()
+            frame.bitmap.recycle()
         }
     }
 
@@ -201,35 +443,96 @@ object HudTimerReader {
         )
     }
 
-    private fun calibrate(
-        retriever: MediaMetadataRetriever,
+    private suspend fun calibrate(
+        pool: Channel<MediaMetadataRetriever>,
         size: FrameSize,
         clipDurationMs: Long,
         keyframes: List<Long>,
     ): MergedCalibration? {
         val syncOnly = keyframes.isNotEmpty()
-        val points = ArrayList<Long>(CALIBRATION_FRAMES)
-        for (i in 0 until CALIBRATION_FRAMES) {
-            val frac = 0.15 + 0.70 * i / (CALIBRATION_FRAMES - 1).coerceAtLeast(1)
-            val target = (frac * clipDurationMs).roundToLong()
+        val firstPoints = calibrationPoints(FIRST_CALIBRATION_FRACTIONS, clipDurationMs, keyframes)
+        val first = calibrationBatch(pool, firstPoints, size, syncOnly)
+        if (calibrationsAgree(first)) return mergeCalibration(first)
+        val firstSet = firstPoints.toSet()
+        val morePoints = calibrationPoints(MORE_CALIBRATION_FRACTIONS, clipDurationMs, keyframes)
+            .filter { it !in firstSet }
+        val all = ArrayList<HudGlyphReader.Calibration>(first.size + morePoints.size)
+        all.addAll(first)
+        all.addAll(calibrationBatch(pool, morePoints, size, syncOnly))
+        if (all.isEmpty()) {
+            return if (syncOnly) calibrate(pool, size, clipDurationMs, emptyList()) else null
+        }
+        return mergeCalibration(all)
+    }
+
+    private fun calibrationPoints(
+        fractions: FloatArray,
+        clipDurationMs: Long,
+        keyframes: List<Long>,
+    ): List<Long> {
+        val syncOnly = keyframes.isNotEmpty()
+        val points = ArrayList<Long>(fractions.size)
+        for (fraction in fractions) {
+            val target = (fraction * clipDurationMs).roundToLong()
             val clipMs = if (syncOnly) keyframes.minByOrNull { abs(it - target) } else target
             val clamped = clipMs?.coerceIn(0L, (clipDurationMs - 1).coerceAtLeast(0L))
             if (clamped != null && clamped !in points) points.add(clamped)
         }
-        val candidates = ArrayList<HudGlyphReader.Calibration>(points.size)
-        for (clipMs in points) {
-            val frame = decodeFrame(retriever, clipMs, size, syncOnly) ?: continue
-            try {
-                val cal = HudGlyphReader.calibrate(frame.gray, frame.width, frame.height) ?: continue
-                candidates.add(cal)
-            } finally {
-                frame.bitmap.recycle()
+        return points
+    }
+
+    private suspend fun calibrationBatch(
+        pool: Channel<MediaMetadataRetriever>,
+        points: List<Long>,
+        size: FrameSize,
+        syncOnly: Boolean,
+    ): List<HudGlyphReader.Calibration> = coroutineScope {
+        val tasks = points.map { clipMs ->
+            async {
+                val worker = pool.receive()
+                try {
+                    val frame = decodeFrame(worker, clipMs, size, syncOnly)
+                    if (frame == null) {
+                        null
+                    } else {
+                        try {
+                            HudGlyphReader.calibrate(frame.gray, frame.width, frame.height)
+                        } finally {
+                            frame.bitmap.recycle()
+                        }
+                    }
+                } finally {
+                    pool.trySend(worker)
+                }
             }
         }
-        if (candidates.isEmpty()) {
-            return if (syncOnly) calibrate(retriever, size, clipDurationMs, emptyList()) else null
+        val candidates = ArrayList<HudGlyphReader.Calibration>(tasks.size)
+        for (task in tasks) {
+            task.await()?.let { candidates.add(it) }
         }
-        return mergeCalibration(candidates)
+        candidates
+    }
+
+    internal fun calibrationsAgree(candidates: List<HudGlyphReader.Calibration>): Boolean {
+        if (candidates.size < 3) return false
+        fun within(values: List<Int>): Boolean = values.max() - values.min() <= CALIBRATION_TOLERANCE
+        if (!within(candidates.map { it.box.x0 })) return false
+        if (!within(candidates.map { it.box.y0 })) return false
+        if (!within(candidates.map { it.box.x1 })) return false
+        if (!within(candidates.map { it.box.y1 })) return false
+        for (slot in 0 until HudGlyphReader.TIMER_CELLS) {
+            if (!within(candidates.map { it.slots[slot].x0 })) return false
+            if (!within(candidates.map { it.slots[slot].x1 })) return false
+        }
+        return true
+    }
+
+    internal fun initialProbeIndices(
+        count: Int,
+        initial: Int = INITIAL_PROBES,
+    ): List<Int> {
+        if (count <= initial || initial <= 1) return (0 until count).toList()
+        return (0 until initial).map { index -> index * (count - 1) / (initial - 1) }
     }
 
     internal fun mergeCalibration(candidates: List<HudGlyphReader.Calibration>): MergedCalibration {
