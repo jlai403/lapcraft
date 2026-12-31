@@ -31,7 +31,7 @@ if [ "$CHECK" -eq 0 ]; then
       -an -vf "fps=30,scale=540:-2" \
       -c:v libx264 -profile:v high -pix_fmt yuv420p \
       -g 1 -keyint_min 1 -sc_threshold 0 \
-      -crf 26 -movflags +faststart \
+      -crf 30 -movflags +faststart \
       "$MEDIA/scrub-portrait.mp4"
     ffmpeg -y -hide_banner -loglevel error -ss 0 -i "$MEDIA/scrub-portrait.mp4" -frames:v 1 -q:v 3 "$MEDIA/scrub-portrait-poster.jpg"
   fi

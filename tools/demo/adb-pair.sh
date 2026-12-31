@@ -28,4 +28,4 @@ adb connect "$SERIAL" >/dev/null 2>&1 || true
 adb -s "$SERIAL" shell getprop ro.product.model
 echo
 echo "Connected. Use this for capture.sh:"
-echo "  ADB_SERIAL=\"$SERIAL\" ./tools/demo/capture.sh --beat all"
+echo "  ADB_SERIAL=\"$SERIAL\" ./tools/demo/capture.sh --device --beat all"

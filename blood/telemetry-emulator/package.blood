@@ -1,0 +1,6 @@
+Package {
+    name: "lapcraft-telemetry-emulator"
+    entry: "lapcraft.emulator.main"
+    caps: [.Net, .Env, .Stdio, .Clock]
+    deps: [Dep { name: "lapcraft-telemetry", caps: [] }]
+}
