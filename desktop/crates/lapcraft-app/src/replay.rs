@@ -829,54 +829,6 @@ fn round_half_up(value: f64) -> i64 {
     (value + 0.5).floor() as i64
 }
 
-#[cfg(test)]
-mod hud_crop_tests {
-    use super::*;
-
-    fn calibration(x0: i32, y0: i32, x1: i32, y1: i32) -> Calibration {
-        let bounds = HudBox { x0, y0, x1, y1 };
-        Calibration {
-            bounds,
-            slots: vec![bounds; TIMER_CELLS],
-        }
-    }
-
-    #[test]
-    fn merged_calibration_crops_from_the_union_of_candidate_boxes() {
-        let merged = merge_calibration(vec![
-            calibration(10, 20, 108, 60),
-            calibration(14, 18, 120, 62),
-            calibration(8, 22, 112, 58),
-        ])
-        .unwrap();
-
-        assert_eq!(
-            merged.crop_box,
-            HudBox {
-                x0: 8,
-                y0: 18,
-                x1: 120,
-                y1: 62,
-            }
-        );
-    }
-
-    #[test]
-    fn missing_calibration_falls_back_to_the_whole_timer_band() {
-        let rect = frame_rect(WHOLE_BAND_BOX, 1920, 1080);
-
-        assert_eq!(
-            rect,
-            HudBox {
-                x0: 691,
-                y0: 172,
-                x1: 1227,
-                y1: 344,
-            }
-        );
-    }
-}
-
 pub fn sync_preview(
     data_dir: &Path,
     lap_id: &str,
@@ -960,5 +912,53 @@ pub fn frame_step(frame_times: &[i64], base_ms: i64, frames: i32, frame_duration
         0
     } else {
         (target_us + 999) / 1_000
+    }
+}
+
+#[cfg(test)]
+mod hud_crop_tests {
+    use super::*;
+
+    fn calibration(x0: i32, y0: i32, x1: i32, y1: i32) -> Calibration {
+        let bounds = HudBox { x0, y0, x1, y1 };
+        Calibration {
+            bounds,
+            slots: vec![bounds; TIMER_CELLS],
+        }
+    }
+
+    #[test]
+    fn merged_calibration_crops_from_the_union_of_candidate_boxes() {
+        let merged = merge_calibration(vec![
+            calibration(10, 20, 108, 60),
+            calibration(14, 18, 120, 62),
+            calibration(8, 22, 112, 58),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            merged.crop_box,
+            HudBox {
+                x0: 8,
+                y0: 18,
+                x1: 120,
+                y1: 62,
+            }
+        );
+    }
+
+    #[test]
+    fn missing_calibration_falls_back_to_the_whole_timer_band() {
+        let rect = frame_rect(WHOLE_BAND_BOX, 1920, 1080);
+
+        assert_eq!(
+            rect,
+            HudBox {
+                x0: 691,
+                y0: 172,
+                x1: 1227,
+                y1: 344,
+            }
+        );
     }
 }
