@@ -49,7 +49,7 @@ if [ -z "$files" ]; then
   exit 0
 fi
 
-if matches '^(tools/|\.githooks/)'; then
+if matches '^(tools/|\.githooks/|\.github/workflows/android\.yml$)'; then
   printf '\n== Tools ==\n'
   while IFS= read -r file; do
     bash -n "$file"
@@ -63,13 +63,13 @@ if matches '^(tools/|\.githooks/)'; then
   find tools -name '*.py' -type f -print0 | xargs -0 -n1 python3 -m py_compile
 fi
 
-if matches '^blood/'; then
+if matches '^(blood/|conformance/|\.github/workflows/blood\.yml$)'; then
   printf '\n== Blood ==\n'
   ./blood/ci.sh
   ./blood/jni/build.sh host /tmp/lapcraft-blood-host
 fi
 
-if matches '^(android/|blood/)'; then
+if matches '^(android/|blood/|\.github/workflows/android\.yml$)'; then
   printf '\n== Android ==\n'
   if [ -z "${ANDROID_HOME:-}" ] && [ -d /opt/android-sdk ]; then
     export ANDROID_HOME=/opt/android-sdk
@@ -80,7 +80,7 @@ if matches '^(android/|blood/)'; then
   )
 fi
 
-if matches '^(desktop/|blood/|conformance/)'; then
+if matches '^(desktop/|blood/|conformance/|docs/branding/launcher-icon-master\.jpg$|\.github/workflows/desktop\.yml$)'; then
   printf '\n== Desktop ==\n'
   (
     cd desktop
@@ -90,7 +90,7 @@ if matches '^(desktop/|blood/|conformance/)'; then
   )
 fi
 
-if matches '^api/'; then
+if matches '^(api/|\.github/workflows/api\.yml$)'; then
   printf '\n== API ==\n'
   (
     cd api
@@ -103,7 +103,7 @@ if matches '^api/'; then
   )
 fi
 
-if matches '^web/'; then
+if matches '^(web/|\.github/workflows/api\.yml$)'; then
   printf '\n== Web ==\n'
   (
     cd web
@@ -114,7 +114,7 @@ if matches '^web/'; then
   )
 fi
 
-if matches '^site/'; then
+if matches '^(site/|tools/site-assets\.sh$|\.github/workflows/site\.yml$)'; then
   printf '\n== Site ==\n'
   (
     cd site
