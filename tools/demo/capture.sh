@@ -6,6 +6,8 @@ TOOLS="$ROOT/tools/demo"
 BEATS="$TOOLS/beats"
 STILLS="$TOOLS/stills"
 PY="$TOOLS/demo.py"
+EMULATOR="$TOOLS/emulator.sh"
+TELEMETRY="$TOOLS/telemetry.sh"
 
 BEAT=""
 DRY_RUN=0
@@ -16,9 +18,14 @@ TOUCHES_REQUESTED=""
 LAP="1:36.131"
 LAP_SET=0
 STATUS_POLICY=""
-REFERENCE="1:34.208"
+REFERENCE="1:35.842"
 ADB_SERIAL=""
 CONNECT=""
+EMULATOR_REQUESTED=0
+DEVICE_REQUESTED=0
+USE_EMULATOR=0
+NEEDS_TELEMETRY=0
+TELEMETRY_PID=""
 
 log() { printf '%s\n' "$*"; }
 die() {
@@ -151,6 +158,11 @@ cleanup() {
     wait "$CAPTURE_PID" 2>/dev/null || true
     CAPTURE_PID=""
   fi
+  if [[ -n "${TELEMETRY_PID:-}" ]]; then
+    kill -TERM "$TELEMETRY_PID" 2>/dev/null || true
+    wait "$TELEMETRY_PID" 2>/dev/null || true
+    TELEMETRY_PID=""
+  fi
   if [[ -n "${STATUS_POLICY:-}" ]]; then
     restore_status_bar "$STATUS_POLICY"
     STATUS_POLICY=""
@@ -171,18 +183,30 @@ preflight() {
   if (( ! DRY_RUN )) && [[ ! -x "${ADB:-}" ]]; then
     die "adb is not on PATH or in ADB"
   fi
-  if [[ -n "${CONNECT:-}" ]]; then
-    run adb connect "$CONNECT"
-    [[ -z "${ADB_SERIAL:-}" ]] && export ADB_SERIAL="$CONNECT"
-  fi
-  if (( ! DRY_RUN )) && [[ -z "${ADB_SERIAL:-}" ]]; then
-    # adb mDNS serial is instance + service type, not the instance name alone; use it only when one phone answers.
-    local mdns
-    mdns="$(adb mdns services 2>/dev/null | awk '/_adb-tls-connect/ {printf "%s._adb-tls-connect._tcp\n", $1}')"
-    if [[ -n "$mdns" ]] && [[ "$(printf '%s\n' "$mdns" | wc -l)" -eq 1 ]]; then
-      ADB_SERIAL="$mdns"
+  if (( USE_EMULATOR )); then
+    if (( DRY_RUN )); then
+      printf 'DRY %s prepare\n' "$EMULATOR"
+      ADB_SERIAL="${ADB_SERIAL:-emulator-5554}"
       export ADB_SERIAL
-      log "serial $ADB_SERIAL, the only phone in adb mdns services"
+    else
+      ADB_SERIAL="$("$EMULATOR" prepare)" || die "emulator setup failed"
+      export ADB_SERIAL
+    fi
+    log "using emulator $ADB_SERIAL"
+  else
+    if [[ -n "${CONNECT:-}" ]]; then
+      run adb connect "$CONNECT"
+      [[ -z "${ADB_SERIAL:-}" ]] && export ADB_SERIAL="$CONNECT"
+    fi
+    if (( ! DRY_RUN )) && [[ -z "${ADB_SERIAL:-}" ]]; then
+      # adb mDNS serial is instance + service type, not the instance name alone; use it only when one phone answers.
+      local mdns
+      mdns="$(adb mdns services 2>/dev/null | awk '/_adb-tls-connect/ {printf "%s._adb-tls-connect._tcp\n", $1}')"
+      if [[ -n "$mdns" ]] && [[ "$(printf '%s\n' "$mdns" | wc -l)" -eq 1 ]]; then
+        ADB_SERIAL="$mdns"
+        export ADB_SERIAL
+        log "serial $ADB_SERIAL, the only phone in adb mdns services"
+      fi
     fi
   fi
   export SDL_VIDEODRIVER=dummy
@@ -199,6 +223,30 @@ preflight() {
   run adb shell settings put global stay_awake 1
   run adb shell settings put system screen_off_timeout 600000
   run mkdir -p "$BEATS" "$STILLS"
+  if (( NEEDS_TELEMETRY )); then
+    start_telemetry
+  fi
+}
+
+start_telemetry() {
+  if (( DRY_RUN )); then
+    printf 'DRY adb emu redir add udp:33740:33740\n'
+    printf 'DRY %s/telemetry.sh build\n' "$TOOLS"
+    printf 'DRY %s/telemetry.sh --host 127.0.0.1 &\n' "$TOOLS"
+    return
+  fi
+  adb emu redir del udp:33740 >/dev/null 2>&1 || true
+  adb emu redir add udp:33740:33740 >/dev/null || die "could not forward UDP 33740 from the emulator"
+  "$TELEMETRY" build >/dev/null
+  local logfile="$TOOLS/.build/telemetry.log"
+  mkdir -p "$TOOLS/.build"
+  "$TELEMETRY" --host 127.0.0.1 >"$logfile" 2>&1 &
+  TELEMETRY_PID=$!
+  sleep 0.4
+  if ! kill -0 "$TELEMETRY_PID" 2>/dev/null; then
+    cat "$logfile" >&2
+    die "GT7 telemetry emulator exited during startup"
+  fi
 }
 
 beat_limit() {
@@ -724,10 +772,10 @@ capture_sync_stills() {
 }
 
 usage() {
-  log "usage: capture.sh --beat 01|02|03|04|all [--touches on|off] [--lap '1:36.131'] [--reference '1:34.208'] [--serial ip:port] [--connect host:port] [--dry-run]"
-  log "       capture.sh --stills [marketing|sync|all] [--video] [--lap '1:58.519'] [--serial ip:port] [--connect host:port] [--dry-run]"
+  log "usage: capture.sh --beat 01|02|03|04|all [--touches on|off] [--lap '1:36.131'] [--reference '1:35.842'] [--emulator|--device] [--serial ip:port] [--connect host:port] [--dry-run]"
+  log "       capture.sh --stills [marketing|sync|all] [--video] [--lap '1:58.519'] [--emulator|--device] [--serial ip:port] [--connect host:port] [--dry-run]"
   log "beats: 01 Library and Record, 02 2x replay, 03 ruler scrubs, 04 compare playback then Telemetry tab"
-  log "stills: marketing Record, player, charts and compare; sync the landed Sync clip screen."
+  log "stills: marketing Record, player, charts and compare; sync the landed Sync clip screen (phone only)."
   log "        --video also records the sync read to beats/sync.mkv, then takes the still."
 }
 
@@ -739,6 +787,8 @@ while (( $# > 0 )); do
     --reference) REFERENCE="${2:-}"; shift 2 ;;
     --serial) ADB_SERIAL="${2:-}"; shift 2 ;;
     --connect) CONNECT="${2:-}"; shift 2 ;;
+    --emulator) EMULATOR_REQUESTED=1; shift ;;
+    --device) DEVICE_REQUESTED=1; shift ;;
     --stills)
       STILLS_ONLY=1
       case "${2:-}" in
@@ -763,7 +813,31 @@ fi
 if (( STILLS_ONLY )) && [[ "$STILLS_KIND" != "marketing" ]] && (( ! LAP_SET )); then
   die "--stills sync needs --lap '<time>', the lap time shown in the library"
 fi
-if [[ "$BEAT" == all ]]; then BEAT="01 02 04"; fi
+if (( EMULATOR_REQUESTED && DEVICE_REQUESTED )); then
+  die "--emulator and --device are mutually exclusive"
+fi
+if (( EMULATOR_REQUESTED )); then
+  USE_EMULATOR=1
+elif (( DEVICE_REQUESTED )) || [[ -n "$ADB_SERIAL" || -n "$CONNECT" ]]; then
+  USE_EMULATOR=0
+else
+  USE_EMULATOR=1
+fi
+if (( USE_EMULATOR )); then
+  APP_PKG="${APP_PKG:-io.github.jlai403.lapcraft.debug}"
+else
+  APP_PKG="${APP_PKG:-io.github.jlai403.lapcraft}"
+fi
+if (( USE_EMULATOR )) && (( STILLS_ONLY )) && [[ "$STILLS_KIND" == sync || "$STILLS_KIND" == all ]]; then
+  die "--stills sync needs a phone; pass --device or --serial"
+fi
+if (( STILLS_ONLY )); then
+  if [[ "$STILLS_KIND" == marketing || "$STILLS_KIND" == all ]]; then NEEDS_TELEMETRY=1; fi
+fi
+if [[ "$BEAT" == all ]]; then BEAT="01 02 03 04"; fi
+for beat in $BEAT; do
+  [[ "$beat" == 01 ]] && NEEDS_TELEMETRY=1
+done
 export ADB_SERIAL
 
 if (( ! DRY_RUN )); then
@@ -771,6 +845,10 @@ if (( ! DRY_RUN )); then
     command -v scrcpy >/dev/null || die "scrcpy is not on PATH"
   fi
   [[ -f "$PY" ]] || die "missing $PY"
+  if (( USE_EMULATOR )); then
+    [[ -x "$EMULATOR" ]] || die "missing $EMULATOR"
+    [[ -x "$TELEMETRY" ]] || die "missing $TELEMETRY"
+  fi
 fi
 
 if (( ! STILLS_ONLY )); then

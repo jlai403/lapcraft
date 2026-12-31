@@ -79,27 +79,31 @@ priv fn t_put_u32(mut v: Vec<u8>, at: u64, x: u32) {
 }
 
 priv fn t_make_packet(format: PacketFormat, lap_count: i16, magic: u32, speed: f32, last_lap_ms: i32, packet_id: i32) -> Vec<u8> {
-    let size = format.size()
-    let plain: Vec<u8> = []
-    for _ in 0..size {
-        plain.push(0)
+    let sample = Sample {
+        time_nanos: 0,
+        speed_mps: speed,
+        throttle: 0,
+        brake: 0,
+        gear: 0,
+        rpm: 0.0,
+        position_x: 0.0,
+        position_y: 0.0,
+        position_z: 0.0,
+        lap_count: lap_count.to_i32(),
+        best_lap_time_ms: 0,
+        last_lap_time_ms: last_lap_ms,
+        flags: 0,
+        car_code: 0,
+        fuel: 0.0,
+        tyre_temp_fl: 0.0,
+        tyre_temp_fr: 0.0,
+        tyre_temp_rl: 0.0,
+        tyre_temp_rr: 0.0,
+        packet_id: packet_id,
+        steering: .None,
+        current_lap_time_ms: 0,
     }
-    t_put_u32(mut plain, 0, magic)
-    t_put_u32(mut plain, 0x4C, speed.to_bits())
-    t_put_u32(mut plain, 0x70, packet_id.to_u32())
-    t_put_u32(mut plain, 0x74, lap_count.to_u16().to_u32())
-    t_put_u32(mut plain, 0x7C, last_lap_ms.to_u32())
-    let iv1: u32 = 0x11223344
-    let iv2 = iv1 ^ format.xor()
-    let nonce: Vec<u8> = []
-    for _ in 0..8 {
-        nonce.push(0)
-    }
-    t_put_u32(mut nonce, 0, iv2)
-    t_put_u32(mut nonce, 4, iv1)
-    let encrypted = apply_xor(KEY, nonce, plain)
-    t_put_u32(mut encrypted, 0x40, iv1)
-    encrypted
+    encode_packet_with_magic(format, sample, magic)
 }
 
 test "protocol constants match the GT7 wire format" {
@@ -125,6 +129,52 @@ test "packet C decrypts with the beef constant" {
     let encrypted = t_make_packet(.C, 3, MAGIC, 10.0, 0, 1)
     let .Some(plain) = decrypt(encrypted) else { assert false; return }
     assert t_bit_i16(plain, 0x74) == 3
+}
+
+test "encode_packet round trips every parsed field" {
+    let sample = Sample {
+        time_nanos: 0,
+        speed_mps: 65.5,
+        throttle: 100,
+        brake: 0,
+        gear: 6,
+        rpm: 9200.0,
+        position_x: -12.5,
+        position_y: 1.25,
+        position_z: 340.5,
+        lap_count: 3,
+        best_lap_time_ms: 95_842,
+        last_lap_time_ms: 96_131,
+        flags: 1,
+        car_code: 3529,
+        fuel: 42.5,
+        tyre_temp_fl: 80.0,
+        tyre_temp_fr: 81.0,
+        tyre_temp_rl: 82.0,
+        tyre_temp_rr: 83.0,
+        packet_id: 1234,
+        steering: .Some(0.5),
+        current_lap_time_ms: 0,
+    }
+    for format in [PacketFormat.A, PacketFormat.B, PacketFormat.Tilde, PacketFormat.C] {
+        let encrypted = encode_packet(format, sample)
+        let .Some(plain) = decrypt(encrypted) else { assert false; return }
+        let parsed = parse_packet(plain, 0)
+        assert parsed.speed_mps == 65.5
+        assert parsed.throttle == 100 && parsed.brake == 0 && parsed.gear == 6
+        assert parsed.rpm == 9200.0 && parsed.fuel == 42.5
+        assert parsed.position_x == -12.5 && parsed.position_y == 1.25 && parsed.position_z == 340.5
+        assert parsed.lap_count == 3 && parsed.best_lap_time_ms == 95_842 && parsed.last_lap_time_ms == 96_131
+        assert parsed.flags == 1 && parsed.car_code == 3529
+        assert parsed.tyre_temp_fl == 80.0 && parsed.tyre_temp_rr == 83.0
+        assert parsed.packet_id == 1234
+        if format == .A {
+            assert parsed.steering == .None
+        } else {
+            let .Some(v) = parsed.steering else { assert false; return }
+            assert std.f32.abs(v - 0.5) < 0.0001
+        }
+    }
 }
 
 test "all four formats decode to a sample" {

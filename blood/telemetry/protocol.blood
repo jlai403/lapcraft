@@ -73,6 +73,57 @@ fn p_put_u32(mut out: [u8], at: u64, v: u32) {
     out[at + 3] = ((v >> 24) & 255).to_u8()
 }
 
+fn p_put_u16(mut out: [u8], at: u64, v: u16) {
+    out[at] = (v & 255).to_u8()
+    out[at + 1] = ((v >> 8) & 255).to_u8()
+}
+
+pub fn encode_packet(format: PacketFormat, sample: Sample) -> Vec<u8> {
+    encode_packet_with_magic(format, sample, MAGIC)
+}
+
+pub fn encode_packet_with_magic(format: PacketFormat, sample: Sample, magic: u32) -> Vec<u8> {
+    let plain: Vec<u8> = []
+    for _ in 0..format.size() {
+        plain.push(0)
+    }
+    p_put_u32(mut plain, 0, magic)
+    p_put_u32(mut plain, 0x04, sample.position_x.to_bits())
+    p_put_u32(mut plain, 0x08, sample.position_y.to_bits())
+    p_put_u32(mut plain, 0x0C, sample.position_z.to_bits())
+    p_put_u32(mut plain, 0x3C, sample.rpm.to_bits())
+    p_put_u32(mut plain, 0x44, sample.fuel.to_bits())
+    p_put_u32(mut plain, 0x4C, sample.speed_mps.to_bits())
+    p_put_u32(mut plain, 0x60, sample.tyre_temp_fl.to_bits())
+    p_put_u32(mut plain, 0x64, sample.tyre_temp_fr.to_bits())
+    p_put_u32(mut plain, 0x68, sample.tyre_temp_rl.to_bits())
+    p_put_u32(mut plain, 0x6C, sample.tyre_temp_rr.to_bits())
+    p_put_u32(mut plain, 0x70, sample.packet_id.to_u32())
+    p_put_u16(mut plain, 0x74, sample.lap_count.to_u16())
+    p_put_u32(mut plain, 0x78, sample.best_lap_time_ms.to_u32())
+    p_put_u32(mut plain, 0x7C, sample.last_lap_time_ms.to_u32())
+    p_put_u16(mut plain, 0x8E, sample.flags.to_u16())
+    plain[0x90] = sample.gear.to_u8()
+    plain[0x91] = sample.throttle.to_u8()
+    plain[0x92] = sample.brake.to_u8()
+    p_put_u32(mut plain, 0x124, sample.car_code.to_u32())
+    if plain.len() >= 0x12C {
+        let steering = sample.steering ?? 0.0f32
+        p_put_u32(mut plain, 0x128, (std.f32.clamp(steering, -1.0f32, 1.0f32) * std.f32.PI).to_bits())
+    }
+    let iv1: u32 = 0x11223344
+    let iv2 = iv1 ^ format.xor()
+    let nonce: Vec<u8> = []
+    for _ in 0..8 {
+        nonce.push(0)
+    }
+    p_put_u32(mut nonce, 0, iv2)
+    p_put_u32(mut nonce, 4, iv1)
+    let encrypted = apply_xor(KEY, nonce, plain)
+    p_put_u32(mut encrypted, 0x40, iv1)
+    encrypted
+}
+
 pub fn decrypt(datagram: [u8]) -> Option<Vec<u8>> {
     if datagram.len() < 68 {
         return .None

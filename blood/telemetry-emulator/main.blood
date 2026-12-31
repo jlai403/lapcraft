@@ -1,0 +1,144 @@
+namespace lapcraft.emulator
+
+fn parse_count(text: str) -> Option<u64> {
+    if text.is_empty() {
+        return .None
+    }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' {
+            return .None
+        }
+        value = value * 10 + (c - '0').to_u64()
+    }
+    .Some(value)
+}
+
+fn usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: gt7-telemetry-emulator [--host 127.0.0.1] [--packets N]")
+}
+
+fn sample_at(tick: u64) -> lapcraft.telemetry.Sample {
+    let phase = tick % 300
+    let accelerating = phase < 200
+    let speed_mps = if accelerating {
+        58.0f32 + phase.to_f32() * 0.06f32
+    } else {
+        70.0f32 - (phase - 200).to_f32() * 0.12f32
+    }
+    lapcraft.telemetry.Sample {
+        time_nanos: 0,
+        speed_mps,
+        throttle: if accelerating { 100 } else { 0 },
+        brake: if accelerating { 0 } else { 65 },
+        gear: if accelerating { 6 } else { 5 },
+        rpm: 8400.0f32 + (phase % 60).to_f32() * 20.0f32,
+        position_x: tick.to_f32() * 0.5f32,
+        position_y: 0.0,
+        position_z: tick.to_f32() * 0.25f32,
+        lap_count: 3,
+        best_lap_time_ms: 95_842,
+        last_lap_time_ms: 96_131,
+        flags: 0,
+        car_code: 3529,
+        fuel: 42.0,
+        tyre_temp_fl: 80.0,
+        tyre_temp_fr: 80.0,
+        tyre_temp_rl: 82.0,
+        tyre_temp_rr: 82.0,
+        packet_id: tick.to_i32(),
+        steering: .Some(0.0),
+        current_lap_time_ms: 0,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let host = "127.0.0.1"
+        let packets: u64 = 0
+        let i: u64 = 0
+        while i < args.len() {
+            let arg = args[i]
+            if arg == "--host" && i + 1 < args.len() {
+                host = args[i + 1]
+                i += 2
+                continue
+            }
+            if arg == "--packets" && i + 1 < args.len() {
+                let parsed = parse_count(args[i + 1])
+                let .Some(value) = parsed else {
+                    usage()
+                    return 1
+                }
+                packets = value
+                i += 2
+                continue
+            }
+            if arg == "--help" || arg == "-h" {
+                usage()
+                return 0
+            }
+            usage()
+            return 1
+        }
+        let addr = try {
+            std.sys.SocketAddr.parse_ip(host, lapcraft.telemetry.PORT_RECEIVE)?
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("invalid host: $host")
+                return 1
+            },
+        }
+        let fd = try {
+            std.sys.Net.socket(.V4, .Datagram)?
+        } catch {
+            error => {
+                std.sys.Stdio.eprintln("could not open UDP socket: $error")
+                return 1
+            },
+        }
+        defer std.sys.Net.close_quiet(move fd)
+        let started = std.perf.now_ns()
+        let interval_ns: u64 = 16_666_666
+        let tick: u64 = 0
+        while packets == 0 || tick < packets {
+            let due = started + tick * interval_ns
+            let now = std.perf.now_ns()
+            if due > now {
+                std.time.sleep(std.time.nanos(due - now))
+            }
+            let datagram = lapcraft.telemetry.encode_packet(.A, sample_at(tick))
+            let sent = try {
+                std.sys.Net.send_to(fd, addr, datagram)?
+            } catch {
+                error => {
+                    std.sys.Stdio.eprintln("send failed: $error")
+                    return 1
+                },
+            }
+            if sent != datagram.len() {
+                std.sys.Stdio.eprintln("short datagram send: $sent of ${datagram.len()}")
+                return 1
+            }
+            tick += 1
+        }
+        0
+    }
+}
+
+test "sample sequence covers acceleration and braking" {
+    let first = sample_at(0)
+    let middle = sample_at(250)
+    assert first.speed_mps < middle.speed_mps
+    assert sample_at(50).throttle == 100 && sample_at(50).brake == 0
+    assert sample_at(250).throttle == 0 && sample_at(250).brake == 65
+}
+
+test "count parser accepts digits only" {
+    assert parse_count("60") == .Some(60)
+    assert parse_count("0") == .Some(0)
+    assert parse_count("") == .None
+    assert parse_count("12x") == .None
+}

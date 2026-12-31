@@ -13,6 +13,7 @@ DURATION=26
 
 CAPTIONS="$TOOLS/captions.srt"
 LAYOUT=wide
+PLATFORM=android
 DRY_RUN=0
 MUSIC=""
 
@@ -30,7 +31,26 @@ run() {
 }
 
 layout_vars() {
-  if [[ "$LAYOUT" == tall ]]; then
+  if [[ "$LAYOUT" == desktop ]]; then
+    W=1920
+    H=1080
+    DESKTOP_SCALE="-2:760"
+    CAPTION_FONT=44
+    MARGIN=80
+    CAPTION_ALIGN=1
+    CAPTION_MARGINV=36
+    CHAPTER_MARGINV=54
+    ICON_SIZE=360
+    TITLE_SIZE=88
+    TAGLINE_SIZE=40
+    ICON_Y=-90
+    TITLE_Y=150
+    TAGLINE_Y=230
+    OUTPUT="$TOOLS/master-desktop.mp4"
+    BEATS="$TOOLS/beats-desktop"
+    CAPTIONS="$TOOLS/captions-desktop.srt"
+    PLATFORM=desktop
+  elif [[ "$LAYOUT" == tall ]]; then
     W=1080
     H=1920
     PORTRAIT_SCALE="-2:1400"
@@ -82,7 +102,13 @@ segment() {
   [[ -f "$take" || $DRY_RUN -eq 1 ]] || die "missing $take, run capture.sh first"
 
   local scale font_size margin align margin_v
-  if [[ "$layout" == landscape ]]; then
+  if [[ "$layout" == desktop ]]; then
+    scale="$DESKTOP_SCALE"
+    font_size="$CAPTION_FONT"
+    margin="$MARGIN"
+    align="$CAPTION_ALIGN"
+    margin_v="$CAPTION_MARGINV"
+  elif [[ "$layout" == landscape ]]; then
     scale="$LANDSCAPE_SCALE"
     font_size="$LANDSCAPE_FONT"
     margin="$MARGIN"
@@ -173,8 +199,8 @@ hero() {
 }
 
 usage() {
-  log "usage: conform.sh [--layout wide|tall] [--music file.wav] [--dry-run]"
-  log "writes master.mp4 for wide, master-vertical.mp4 for tall"
+  log "usage: build-master.sh [--layout wide|tall|desktop] [--music file.wav] [--dry-run]"
+  log "writes master.mp4 for wide, master-vertical.mp4 for tall, master-desktop.mp4 for desktop"
 }
 
 while (( $# > 0 )); do
@@ -186,7 +212,7 @@ while (( $# > 0 )); do
     *) die "unknown option $1" ;;
   esac
 done
-[[ "$LAYOUT" == wide || "$LAYOUT" == tall ]] || die "layout must be wide or tall"
+[[ "$LAYOUT" == wide || "$LAYOUT" == tall || "$LAYOUT" == desktop ]] || die "layout must be wide, tall, or desktop"
 layout_vars
 
 if (( ! DRY_RUN )); then
@@ -198,10 +224,17 @@ mkdir -p "$WORK"
 : > "$WORK/list.txt"
 
 hero
-segment 01 01 2 5 portrait "01 CAPTURE"
-segment 02 02 7 4 portrait "02 REPLAY"
-segment 03 03 11 6 portrait "03 ANALYZE"
-segment 04 04 17 9 landscape "04 COMPARE" "$(compare_trim)"
+if [[ "$PLATFORM" == desktop ]]; then
+  segment 01 01 2 5 desktop "01 CAPTURE"
+  segment 02 02 7 4 desktop "02 REPLAY"
+  segment 03 03 11 6 desktop "03 ANALYZE"
+  segment 04 04 17 9 desktop "04 COMPARE"
+else
+  segment 01 01 2 5 portrait "01 CAPTURE"
+  segment 02 02 7 4 portrait "02 REPLAY"
+  segment 03 03 11 6 portrait "03 ANALYZE"
+  segment 04 04 17 9 landscape "04 COMPARE" "$(compare_trim)"
+fi
 
 run ffmpeg -y -f concat -safe 0 -i "$WORK/list.txt" -c copy "$WORK/joined.mp4"
 
