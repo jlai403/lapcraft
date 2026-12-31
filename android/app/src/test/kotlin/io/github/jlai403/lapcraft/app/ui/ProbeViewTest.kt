@@ -74,11 +74,19 @@ class ProbeViewTest {
         }
         compose.onNodeWithText("HUD 0:00.412").assertExists()
         compose.onNodeWithText("Clip 0:01.000 · Start 0:00.588").assertExists()
+        compose.onNodeWithText("score 0.00 · margin 0.00").assertExists()
     }
 
     @Test
-    fun `the HUD read is centered under the timer crop`() {
-        val probe = HudProbe(clipMs = 1_000, timerMs = 412, thumb = null, timerCrop = null)
+    fun `the probe readout is centered under the timer crop`() {
+        val probe = HudProbe(
+            clipMs = 1_000,
+            timerMs = 412,
+            thumb = null,
+            timerCrop = null,
+            score = 0.83f,
+            margin = 0.12f,
+        )
         compose.setContent {
             LapCraftTheme {
                 ProbePage(
@@ -90,9 +98,16 @@ class ProbeViewTest {
             }
         }
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
-        val hud = compose.onNodeWithText("HUD 0:00.412").fetchSemanticsNode().boundsInRoot
 
-        assertEquals(root.center.x, hud.center.x, 1f)
+        listOf(
+            "HUD 0:00.412",
+            "Clip 0:01.000 · Start 0:00.588",
+            "score 0.83 · margin 0.12",
+            "Higher score is a closer digit match. Higher margin is a bigger gap to the next closest time.",
+        ).forEach { label ->
+            val node = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
+            assertEquals(label, root.center.x, node.center.x, 1f)
+        }
     }
 
     @Test
