@@ -1,5 +1,6 @@
 package io.github.jlai403.lapcraft.app.replay
 
+import io.github.jlai403.lapcraft.core.hud.HudGlyphReader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,5 +42,38 @@ class HudTimerReaderTest {
         val positions = HudTimerReader.probePositions(clipDurationMs, spanMs, 1)
         assertEquals(1, positions.size)
         assertTrue(abs(positions[0] - middle) <= 1)
+    }
+
+    @Test
+    fun `merged calibration crops from the union of candidate boxes`() {
+        val candidates = listOf(
+            calibration(10, 20, 108, 60),
+            calibration(14, 18, 120, 62),
+            calibration(8, 22, 112, 58),
+        )
+        val merged = HudTimerReader.mergeCalibration(candidates)
+
+        assertEquals(HudGlyphReader.Box(8, 18, 120, 62), merged.cropBox)
+    }
+
+    @Test
+    fun `a single calibration keeps its own crop box`() {
+        val only = calibration(10, 20, 108, 60)
+        val merged = HudTimerReader.mergeCalibration(listOf(only))
+
+        assertEquals(only.box, merged.cropBox)
+    }
+
+    @Test
+    fun `missing calibration falls back to the whole timer band`() {
+        val box = HudTimerReader.cropBoxFor(null)
+        val rect = HudGlyphReader.frameRect(box, 1920, 1080)
+
+        assertEquals(HudGlyphReader.Box(691, 172, 1227, 344), rect)
+    }
+
+    private fun calibration(x0: Int, y0: Int, x1: Int, y1: Int): HudGlyphReader.Calibration {
+        val box = HudGlyphReader.Box(x0, y0, x1, y1)
+        return HudGlyphReader.Calibration(box, List(HudGlyphReader.TIMER_CELLS) { box })
     }
 }

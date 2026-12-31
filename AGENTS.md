@@ -70,6 +70,17 @@ Bare `bun test` runs Bun's own runner and skips the scripts; use `bun run test`.
 
 Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> --exit-status`; do not poll with `sleep`.
 
+## Pre-push checks
+
+Install the tracked hook once per clone, then run the checks manually when needed:
+
+```sh
+git config core.hooksPath .githooks
+./tools/check.sh --all
+```
+
+The hook runs `tools/check.sh` for the commits being pushed and selects the relevant stack gates.
+
 ## Modules
 
 - `:core` holds pure Kotlin domain logic: samples, sessions, playback clock, clip trim math, track identification, and the HUD timer reader. No Android UI.

@@ -34,6 +34,11 @@ data class HudProbe(
     val margin: Float = 0f,
 )
 
+internal data class MergedCalibration(
+    val calibration: HudGlyphReader.Calibration,
+    val cropBox: HudGlyphReader.Box,
+)
+
 /** Decodes at source resolution up to 1080p; downscaling 1080p captures to 720p destroys the millisecond strokes. */
 object HudTimerReader {
     const val READ_MAX_WIDTH = 1920
@@ -72,7 +77,9 @@ object HudTimerReader {
             val startMax = maxOf(1_200L, clipDurationMs - spanMs + 600L)
             val glyphs = atlas
             val keyframes = readKeyframeTimes(file)
-            val calibration = calibrate(retriever, size, clipDurationMs, keyframes)
+            val calibrated = calibrate(retriever, size, clipDurationMs, keyframes)
+            val calibration = calibrated?.calibration
+            val cropBox = cropBoxFor(calibrated)
             var box: HudGlyphReader.Box? = calibration?.box
             val total = probes.coerceAtLeast(1)
             val positions = probePositions(clipDurationMs, spanMs, total)
@@ -104,7 +111,7 @@ object HudTimerReader {
                             HudGlyphReader.read(it, glyphs, lapTimeMs, spanMs, clipMs, startMax)
                         }
                         val thumb = scaleThumb(frame.bitmap)
-                        val crop = cropTimer(frame.bitmap, prep?.box ?: box)
+                        val crop = cropTimer(frame.bitmap, cropBox)
                         onProbe(HudProbe(clipMs, read?.timerMs, thumb, crop, read?.score ?: 0f, read?.margin ?: 0f))
                         if (prep == null || read == null) {
                             prep?.close()
@@ -175,6 +182,8 @@ object HudTimerReader {
     private const val THUMB_HEIGHT = 180
 
     private const val CROP_PAD = 4
+    private const val BAND_LIMIT = 1_000_000
+    private val FULL_BAND_BOX = HudGlyphReader.Box(-BAND_LIMIT, -BAND_LIMIT, BAND_LIMIT, BAND_LIMIT)
 
     internal fun probePositions(clipDurationMs: Long, spanMs: Int, count: Int): List<Long> =
         HudSync.probePositions(clipDurationMs, spanMs, count)
@@ -197,7 +206,7 @@ object HudTimerReader {
         size: FrameSize,
         clipDurationMs: Long,
         keyframes: List<Long>,
-    ): HudGlyphReader.Calibration? {
+    ): MergedCalibration? {
         val syncOnly = keyframes.isNotEmpty()
         val points = ArrayList<Long>(CALIBRATION_FRAMES)
         for (i in 0 until CALIBRATION_FRAMES) {
@@ -220,7 +229,12 @@ object HudTimerReader {
         if (candidates.isEmpty()) {
             return if (syncOnly) calibrate(retriever, size, clipDurationMs, emptyList()) else null
         }
-        if (candidates.size == 1) return candidates.first()
+        return mergeCalibration(candidates)
+    }
+
+    internal fun mergeCalibration(candidates: List<HudGlyphReader.Calibration>): MergedCalibration {
+        val first = candidates.first()
+        if (candidates.size == 1) return MergedCalibration(first, first.box)
         val y0 = median(candidates.map { it.box.y0 })
         val y1 = median(candidates.map { it.box.y1 })
         val slots = (0 until HudGlyphReader.TIMER_CELLS).map { j ->
@@ -232,8 +246,17 @@ object HudTimerReader {
             )
         }
         val box = HudGlyphReader.Box(slots.first().x0, y0, slots.last().x1, y1)
-        return HudGlyphReader.Calibration(box, slots)
+        val cropBox = HudGlyphReader.Box(
+            candidates.minOf { it.box.x0 },
+            candidates.minOf { it.box.y0 },
+            candidates.maxOf { it.box.x1 },
+            candidates.maxOf { it.box.y1 },
+        )
+        return MergedCalibration(HudGlyphReader.Calibration(box, slots), cropBox)
     }
+
+    internal fun cropBoxFor(calibrated: MergedCalibration?): HudGlyphReader.Box =
+        calibrated?.cropBox ?: FULL_BAND_BOX
 
     private fun median(values: List<Int>): Int = values.sorted()[values.size / 2]
 
@@ -273,8 +296,7 @@ object HudTimerReader {
         return Frame(gray, w, h, bitmap)
     }
 
-    private fun cropTimer(bitmap: Bitmap, box: HudGlyphReader.Box?): Bitmap? {
-        if (box == null) return null
+    private fun cropTimer(bitmap: Bitmap, box: HudGlyphReader.Box): Bitmap? {
         val rect = HudGlyphReader.frameRect(box, bitmap.width, bitmap.height)
         val x = (rect.x0 - CROP_PAD).coerceAtLeast(0)
         val y = (rect.y0 - CROP_PAD).coerceAtLeast(0)

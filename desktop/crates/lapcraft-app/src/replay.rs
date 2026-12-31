@@ -25,6 +25,20 @@ const VERIFY_SLACK_MS: i32 = 30;
 const VERIFY_KEEP_MS: i32 = 10;
 const STILL_WIDTH: u32 = 1280;
 const STILL_HEIGHT: u32 = 720;
+const CROP_PAD: i32 = 4;
+const BAND_LIMIT: i32 = 1_000_000;
+const WHOLE_BAND_BOX: HudBox = HudBox {
+    x0: -BAND_LIMIT,
+    y0: -BAND_LIMIT,
+    x1: BAND_LIMIT,
+    y1: BAND_LIMIT,
+};
+
+#[derive(Clone, Debug)]
+struct ClipCalibration {
+    calibration: Calibration,
+    crop_box: HudBox,
+}
 
 fn glyphs() -> Result<HudGlyphs, String> {
     let bytes = include_bytes!(concat!(
@@ -533,11 +547,15 @@ fn run_hud_sync(
         return Ok(None);
     }
     let start_max = (duration_ms - i64::from(span_ms) + 600).max(1_200);
-    let calibration = calibrate_clip(source, duration_ms, keyframes, cancel)?;
-    let mut bounds = calibration.as_ref().map(|calibration| calibration.bounds);
-    let slots = calibration
+    let calibrated = calibrate_clip(source, duration_ms, keyframes, cancel)?;
+    let crop_box = calibrated
         .as_ref()
-        .map(|calibration| calibration.slots.clone());
+        .map_or(WHOLE_BAND_BOX, |calibrated| calibrated.crop_box);
+    let calibration = calibrated
+        .as_ref()
+        .map(|calibrated| &calibrated.calibration);
+    let mut bounds = calibration.map(|calibration| calibration.bounds);
+    let slots = calibration.map(|calibration| calibration.slots.clone());
     let total = HUD_PROBES;
     let positions = probe_positions(duration_ms, span_ms, total);
     let lap_start = (duration_ms - i64::from(span_ms)).max(0);
@@ -580,18 +598,7 @@ fn run_hud_sync(
                     }
                     prepared
                 };
-                let crop = prep
-                    .as_ref()
-                    .map(|prepared| prepared.bounds)
-                    .or(bounds)
-                    .and_then(|box_| {
-                        let rect = frame_rect(box_, frame.width as i32, frame.height as i32);
-                        let x0 = (rect.x0 - 4).max(0);
-                        let y0 = (rect.y0 - 4).max(0);
-                        let x1 = (rect.x1 + 4).min(frame.width as i32 - 1);
-                        let y1 = (rect.y1 + 4).min(frame.height as i32 - 1);
-                        frame.crop(x0, y0, x1, y1)
-                    });
+                let crop = crop_timer(&frame, crop_box);
                 let found = prep.as_ref().and_then(|prepared| {
                     read(
                         prepared,
@@ -709,16 +716,25 @@ fn calibrate_clip(
     duration_ms: i64,
     keyframes: &[i64],
     cancel: &AtomicBool,
-) -> Result<Option<Calibration>, MediaError> {
+) -> Result<Option<ClipCalibration>, MediaError> {
     let mut candidates = calibrate_points(source, duration_ms, keyframes, cancel)?;
     if candidates.is_empty() && !keyframes.is_empty() {
         candidates = calibrate_points(source, duration_ms, &[], cancel)?;
     }
+    Ok(merge_calibration(candidates))
+}
+
+fn merge_calibration(candidates: Vec<Calibration>) -> Option<ClipCalibration> {
     if candidates.is_empty() {
-        return Ok(None);
+        return None;
     }
+    let crop_box = union_bounds(candidates.iter().map(|candidate| &candidate.bounds))?;
     if candidates.len() == 1 {
-        return Ok(Some(candidates.into_iter().next().unwrap()));
+        let calibration = candidates.into_iter().next().unwrap();
+        return Some(ClipCalibration {
+            calibration,
+            crop_box,
+        });
     }
     let y0 = median(candidates.iter().map(|c| c.bounds.y0).collect());
     let y1 = median(candidates.iter().map(|c| c.bounds.y1).collect());
@@ -736,7 +752,31 @@ fn calibrate_clip(
         x1: slots.last().unwrap().x1,
         y1,
     };
-    Ok(Some(Calibration { bounds, slots }))
+    Some(ClipCalibration {
+        calibration: Calibration { bounds, slots },
+        crop_box,
+    })
+}
+
+fn union_bounds<'a>(mut boxes: impl Iterator<Item = &'a HudBox>) -> Option<HudBox> {
+    let first = boxes.next()?;
+    let mut out = *first;
+    for item in boxes {
+        out.x0 = out.x0.min(item.x0);
+        out.y0 = out.y0.min(item.y0);
+        out.x1 = out.x1.max(item.x1);
+        out.y1 = out.y1.max(item.y1);
+    }
+    Some(out)
+}
+
+fn crop_timer(frame: &FrameImage, box_: HudBox) -> Option<FrameImage> {
+    let rect = frame_rect(box_, frame.width as i32, frame.height as i32);
+    let x0 = (rect.x0 - CROP_PAD).max(0);
+    let y0 = (rect.y0 - CROP_PAD).max(0);
+    let x1 = (rect.x1 + CROP_PAD).min(frame.width as i32 - 1);
+    let y1 = (rect.y1 + CROP_PAD).min(frame.height as i32 - 1);
+    frame.crop(x0, y0, x1, y1)
 }
 
 fn calibrate_points(
@@ -872,5 +912,53 @@ pub fn frame_step(frame_times: &[i64], base_ms: i64, frames: i32, frame_duration
         0
     } else {
         (target_us + 999) / 1_000
+    }
+}
+
+#[cfg(test)]
+mod hud_crop_tests {
+    use super::*;
+
+    fn calibration(x0: i32, y0: i32, x1: i32, y1: i32) -> Calibration {
+        let bounds = HudBox { x0, y0, x1, y1 };
+        Calibration {
+            bounds,
+            slots: vec![bounds; TIMER_CELLS],
+        }
+    }
+
+    #[test]
+    fn merged_calibration_crops_from_the_union_of_candidate_boxes() {
+        let merged = merge_calibration(vec![
+            calibration(10, 20, 108, 60),
+            calibration(14, 18, 120, 62),
+            calibration(8, 22, 112, 58),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            merged.crop_box,
+            HudBox {
+                x0: 8,
+                y0: 18,
+                x1: 120,
+                y1: 62,
+            }
+        );
+    }
+
+    #[test]
+    fn missing_calibration_falls_back_to_the_whole_timer_band() {
+        let rect = frame_rect(WHOLE_BAND_BOX, 1920, 1080);
+
+        assert_eq!(
+            rect,
+            HudBox {
+                x0: 691,
+                y0: 172,
+                x1: 1227,
+                y1: 344,
+            }
+        );
     }
 }
