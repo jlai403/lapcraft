@@ -80,7 +80,10 @@ fn import_into(
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(|error| ArchiveError::Invalid(error.to_string()))?
+            .into_owned();
         let declared = entry.size();
         if declared > MAX_ENTRY_BYTES {
             return Err(ArchiveError::Invalid(format!(
