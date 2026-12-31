@@ -268,7 +268,9 @@ fun ImportSyncScreen(
                     }
                 },
                 onProbe = { probe ->
-                    withContext(Dispatchers.Main) { probes = probes + probe }
+                    withContext(Dispatchers.Main) {
+                        probes = (probes + probe).sortedBy { it.clipMs }
+                    }
                 },
             )
         } catch (e: CancellationException) {
@@ -339,9 +341,18 @@ fun ImportSyncScreen(
         when (val state = autoSync) {
             is AutoSync.Hud -> {
                 val r = state.result
+                val t = r.timings
                 appendLine(
                     "Result: start ${r.startMs} ms, ${r.inliers}/${r.total} agreed, " +
                         "rms ${"%.1f".format(r.rmsMs)} ms, keyframes=${r.keyframes}",
+                )
+                appendLine(
+                    "Timings: total ${t.totalMs} ms, keyframes ${t.keyframesMs} ms, " +
+                        "calibration ${t.calibrationMs} ms, probes ${t.probesMs} ms wall, " +
+                        "decode ${t.probeDecodeMs} ms, analyze ${t.probeAnalyzeMs} ms " +
+                        "(prepare ${t.probePrepareMs} ms, read ${t.probeReadMs} ms, " +
+                        "bitmap ${t.probeBitmapMs} ms), vote ${t.voteMs} ms, " +
+                        "workers ${t.workers}, decoded ${t.probesDecoded}",
                 )
                 r.reads.forEach {
                     appendLine(
@@ -1074,21 +1085,34 @@ internal fun ProbePage(
                 )
             }
         }
-        probe.timerCrop?.let { crop ->
-            Image(
-                bitmap = crop.asImageBitmap(),
-                contentDescription = "HUD timer",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 96.dp)
-                    .clip(RoundedCornerShape(8.dp)),
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            probe.timerCrop?.let { crop ->
+                Image(
+                    bitmap = crop.asImageBitmap(),
+                    contentDescription = "HUD timer",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 96.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                )
+            }
+            NumericText(
+                "HUD ${hud?.let(::lapTimeLabel) ?: "-"}",
+                style = MaterialTheme.typography.titleMedium,
             )
+            if (hud == null) {
+                Text(
+                    "No timer read on this frame.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        NumericText(
-            "HUD ${hud?.let(::lapTimeLabel) ?: "-"}",
-            style = MaterialTheme.typography.titleMedium,
-        )
         Text(
             buildString {
                 append("Clip ${formatMillis(probe.clipMs)}")
@@ -1100,12 +1124,6 @@ internal fun ProbePage(
         if (hud != null) {
             Text(
                 "score %.2f · margin %.2f".format(probe.score, probe.margin),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            Text(
-                "No timer read on this frame.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

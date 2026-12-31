@@ -67,6 +67,16 @@ priv struct Band {
     diff: Vec<f32>
 }
 
+@derive(Copy)
+priv struct CalibratedRegion {
+    x0: i32
+    y0: i32
+    width: i32
+    height: i32
+    shift_x: i32
+    shift_y: i32
+}
+
 priv struct Norm {
     img: Vec<f32>
     placement: Placement
@@ -107,22 +117,106 @@ pub fn prepare(gray: [i32], width: i32, height: i32) -> Option<Prepared> {
     let .Some(band) = band else { return .None }
     let b = find_timer_box(band.mask, band.width, band.height)
     let .Some(bounds) = b else { return .None }
-    prepare_band(band, bounds, .None)
+    prepare_band(band, bounds, .None, 0, 0)
 }
 
 pub fn prepare_with(gray: [i32], width: i32, height: i32, bounds: HudBox, move slots: Vec<HudBox>) -> Option<Prepared> {
+    let crop_region = calibrated_region(width, height, bounds, slots)
+    match crop_region {
+        .Some(r) => {
+            let shifted_bounds = offset_box(bounds, -r.shift_x, -r.shift_y)
+            let shifted_slots: Vec<HudBox> = []
+            for i in 0..slots.len() {
+                shifted_slots.push(offset_box(slots[i], -r.shift_x, -r.shift_y))
+            }
+            let region_band = build_band_region(gray, width, height, r.x0, r.y0, r.width, r.height)
+            match region_band {
+                .Some(band) => match prepare_band(band, shifted_bounds, .Some(shifted_slots), r.shift_x, r.shift_y) {
+                    .Some(prep) => return .Some(prep),
+                    .None => {},
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
     let band = build_band(gray, width, height)
     let .Some(band) = band else { return .None }
-    prepare_band(band, bounds, .Some(slots))
+    prepare_band(band, bounds, .Some(slots), 0, 0)
 }
 
 pub fn prepare_bounds(gray: [i32], width: i32, height: i32, bounds: HudBox) -> Option<Prepared> {
     let band = build_band(gray, width, height)
     let .Some(band) = band else { return .None }
-    prepare_band(band, bounds, .None)
+    prepare_band(band, bounds, .None, 0, 0)
 }
 
-priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>) -> Option<Prepared> {
+priv fn offset_box(box: HudBox, dx: i32, dy: i32) -> HudBox {
+    HudBox {
+        x0: box.x0 + dx,
+        y0: box.y0 + dy,
+        x1: box.x1 + dx,
+        y1: box.y1 + dy,
+    }
+}
+
+priv fn calibrated_region(width: i32, height: i32, bounds: HudBox, slots: Vec<HudBox>) -> Option<CalibratedRegion> {
+    if width <= 0 || height <= 0 || slots.len() != TIMER_CELLS {
+        return .None
+    }
+    let full_x0 = (width.to_f32() * BAND_X0).to_i32()
+    let full_x1 = (width.to_f32() * BAND_X1).to_i32()
+    let full_y0 = (height.to_f32() * BAND_Y0).to_i32()
+    let full_y1 = (height.to_f32() * BAND_Y1).to_i32()
+    let full_bw = full_x1 - full_x0
+    let full_bh = full_y1 - full_y0
+    if full_bw <= 0 || full_bh <= 0 {
+        return .None
+    }
+    let ex0 = bounds.x0
+    let ey0 = bounds.y0
+    let ex1 = bounds.x1
+    let ey1 = bounds.y1
+    for i in 0..slots.len() {
+        let slot = slots[i]
+        if slot.x0 < ex0 { ex0 = slot.x0 }
+        if slot.y0 < ey0 { ey0 = slot.y0 }
+        if slot.x1 > ex1 { ex1 = slot.x1 }
+        if slot.y1 > ey1 { ey1 = slot.y1 }
+    }
+    let extent_w = ex1 - ex0 + 1
+    let extent_h = ey1 - ey0 + 1
+    if extent_w <= 0 || extent_h <= 0 {
+        return .None
+    }
+    let min_band_w = std.f32.ceil(extent_w.to_f32() / 0.52).to_i32() + 32
+    let margin = 12
+    let extent_source_w = (extent_w + UPSCALE - 1) / UPSCALE
+    let extent_source_h = (extent_h + UPSCALE - 1) / UPSCALE
+    let source_w = std.num.max(extent_source_w + 2 * margin, (min_band_w + UPSCALE - 1) / UPSCALE)
+    let source_h = extent_source_h + 2 * margin
+    let region_w = std.num.min(full_bw, source_w)
+    let region_h = std.num.min(full_bh, source_h)
+    if region_w <= 0 || region_h <= 0 {
+        return .None
+    }
+    let center_x = (ex0 + ex1) / 2
+    let max_shift_x = (full_bw - region_w) * UPSCALE
+    let shift_x = std.num.clamp(((center_x - region_w * UPSCALE / 2) / UPSCALE) * UPSCALE, 0, max_shift_x)
+    let center_y = (ey0 + ey1) / 2
+    let max_shift_y = (full_bh - region_h) * UPSCALE
+    let shift_y = std.num.clamp(((center_y - region_h * UPSCALE / 2) / UPSCALE) * UPSCALE, 0, max_shift_y)
+    .Some(CalibratedRegion {
+        x0: full_x0 + shift_x / UPSCALE,
+        y0: full_y0 + shift_y / UPSCALE,
+        width: region_w,
+        height: region_h,
+        shift_x,
+        shift_y,
+    })
+}
+
+priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>, origin_x: i32, origin_y: i32) -> Option<Prepared> {
     let uw = band.width
     let uh = band.height
     let fresh_box = find_timer_box(band.mask, uw, uh)
@@ -193,7 +287,7 @@ priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>) -> 
         timer_imgs.push(imgs[index].clone())
         timer_aspects.push(aspects[index])
         holes.push(hole_count(timer_imgs[timer_imgs.len() - 1], CELL_W, CELL_H, 0.3))
-        timer_cells.push(cells[index])
+        timer_cells.push(offset_box(cells[index], origin_x, origin_y))
         placements.push(norms[index].placement)
     }
     let ink: i32 = 0
@@ -203,7 +297,7 @@ priv fn prepare_band(band: Band, bounds: HudBox, slots: Option<Vec<HudBox>>) -> 
         }
     }
     .Some(Prepared {
-        bounds: selected_bounds,
+        bounds: offset_box(selected_bounds, origin_x, origin_y),
         cell_imgs: timer_imgs,
         cell_aspects: timer_aspects,
         holes,
@@ -432,16 +526,21 @@ pub fn cell_blocks(img: [f32], blocks_in: i32, w: i32, h: i32) -> Vec<f32> {
 }
 
 priv fn build_band(gray: [i32], width: i32, height: i32) -> Option<Band> {
-    if width <= 0 || height <= 0 || gray.len() < (width * height).to_u64() {
+    if width <= 0 || height <= 0 {
         return .None
     }
     let x0 = (width.to_f32() * BAND_X0).to_i32()
     let x1 = (width.to_f32() * BAND_X1).to_i32()
     let y0 = (height.to_f32() * BAND_Y0).to_i32()
     let y1 = (height.to_f32() * BAND_Y1).to_i32()
-    let bw = x1 - x0
-    let bh = y1 - y0
-    if bw <= 0 || bh <= 0 {
+    build_band_region(gray, width, height, x0, y0, x1 - x0, y1 - y0)
+}
+
+priv fn build_band_region(gray: [i32], width: i32, height: i32, x0: i32, y0: i32, bw: i32, bh: i32) -> Option<Band> {
+    if width <= 0 || height <= 0 || gray.len() < (width * height).to_u64() {
+        return .None
+    }
+    if x0 < 0 || y0 < 0 || bw <= 0 || bh <= 0 || x0 + bw > width || y0 + bh > height {
         return .None
     }
     let uw = bw * UPSCALE

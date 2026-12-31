@@ -6,7 +6,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import io.github.jlai403.lapcraft.app.replay.HudProbe
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,6 +74,25 @@ class ProbeViewTest {
         }
         compose.onNodeWithText("HUD 0:00.412").assertExists()
         compose.onNodeWithText("Clip 0:01.000 · Start 0:00.588").assertExists()
+    }
+
+    @Test
+    fun `the HUD read is centered under the timer crop`() {
+        val probe = HudProbe(clipMs = 1_000, timerMs = 412, thumb = null, timerCrop = null)
+        compose.setContent {
+            LapCraftTheme {
+                ProbePage(
+                    probe = probe,
+                    lapTimeMs = 90_000,
+                    spanMs = 90_000,
+                    decode = { null },
+                )
+            }
+        }
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val hud = compose.onNodeWithText("HUD 0:00.412").fetchSemanticsNode().boundsInRoot
+
+        assertEquals(root.center.x, hud.center.x, 1f)
     }
 
     @Test
