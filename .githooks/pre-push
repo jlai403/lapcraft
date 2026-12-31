@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+zero=0000000000000000000000000000000000000000
+cd "$(git rev-parse --show-toplevel)"
+
+while read -r _ local_sha _ remote_sha; do
+  if [ -z "${local_sha:-}" ] || [ "$local_sha" = "$zero" ]; then
+    continue
+  fi
+  if [ "$remote_sha" = "$zero" ]; then
+    if git show-ref --verify --quiet refs/remotes/origin/main; then
+      base=$(git merge-base "$local_sha" refs/remotes/origin/main)
+    else
+      base=$(git rev-list --max-parents=0 "$local_sha" | tail -n 1)
+    fi
+  else
+    base=$remote_sha
+  fi
+  tools/check.sh --range "$base..$local_sha"
+done
