@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.jlai403.lapcraft.app.Diagnostics
 import io.github.jlai403.lapcraft.app.catalog.lapStore
@@ -1113,20 +1114,34 @@ internal fun ProbePage(
                 )
             }
         }
-        Text(
-            buildString {
-                append("Clip ${formatMillis(probe.clipMs)}")
-                if (start != null) append(" · Start ${formatMillis(start)}")
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (hud != null) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Text(
-                "score %.2f · margin %.2f".format(probe.score, probe.margin),
-                style = MaterialTheme.typography.labelSmall,
+                buildString {
+                    append("Clip ${formatMillis(probe.clipMs)}")
+                    if (start != null) append(" · Start ${formatMillis(start)}")
+                },
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
             )
+            if (hud != null) {
+                Text(
+                    "score %.2f · margin %.2f".format(probe.score, probe.margin),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    "Higher score is a closer digit match. Higher margin is a bigger gap to the next closest time.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }
