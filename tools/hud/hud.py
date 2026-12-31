@@ -259,8 +259,8 @@ def find_timer_box(mask: np.ndarray) -> tuple[int, int, int, int] | None:
                 center_pen = abs(cx - w / 2.0) / w
                 asp = [(r[1] - r[0] + 1) / rh for r in win]
                 sc = 10.0 - 2.0 * abs(nwin - 8) - 10.0 * center_pen
-                sc += 2.0 if asp[1] < 0.5 else -2.0
-                sc += 2.0 if asp[5] < 0.55 else -2.0
+                sc += 2.0 if asp[nwin - 7] < 0.5 else -2.0
+                sc += 2.0 if asp[nwin - 4] < 0.55 else -2.0
                 sc += 0.3 * min(rh, 30) / 30.0
                 if sc > best_score:
                     best_score = sc
@@ -736,10 +736,18 @@ def prepare_frame(frame: np.ndarray, box: tuple[int, int, int, int] | None = Non
         box = find_timer_box(mask)
     if box is None:
         return None
-    if slots is None:
-        cells = segment_cells(mask, box)
+    cells = None
+    if slots is not None:
+        fresh_box = find_timer_box(mask)
+        if fresh_box is not None:
+            fresh_cells = segment_cells(mask, fresh_box)
+            if len(fresh_cells) == 8:
+                box = fresh_box
+                cells = fresh_cells
+        if cells is None:
+            cells = [(x0, box[1], x1, box[3]) for x0, x1 in slots]
     else:
-        cells = [(x0, box[1], x1, box[3]) for x0, x1 in slots]
+        cells = segment_cells(mask, box)
     if not cells:
         return None
     ref_h = max(1, box[3] - box[1] + 1)
@@ -791,7 +799,7 @@ def _select_timer_cells(prep: FramePrep) -> list[int] | None:
             img = prep.cell_imgs[ci]
             if j == 1:
                 sc += 2.0 if _is_colon_like(img, asp) else -2.0
-            elif j == 5:
+            elif j == 4:
                 sc += 2.0 if _is_dot_like(img, asp) else -2.0
             else:
                 sc += -1.0 if (_is_colon_like(img, asp) or _is_dot_like(img, asp)) else 0.5
