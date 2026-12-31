@@ -1,0 +1,384 @@
+namespace lapcraft.hud
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ConfFrame {
+    file: str
+    found: bool
+    band_w: i32
+    band_h: i32
+    ink: i32
+    box: Option<Vec<i32>>
+    cell_count: Option<i32>
+    cells: Vec<Vec<i32>>
+    ref_h: Option<i32>
+    blocks: Vec<Vec<f32>>
+    place: Vec<Vec<i32>>
+    aspects: Vec<f32>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct FrameFixture {
+    file: str
+    clip_ms: i64
+    timer_ms: i32
+    lap_time_ms: i32
+    span_ms: i32
+    lead_in_ms: i64
+}
+
+priv fn read_json(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(path)?
+}
+
+priv fn decode_grayscale(path: str) -> (Vec<i32>, i32, i32) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read(path)?
+    let img = image.decode(bytes, image.Caps.default())?
+    let w = img.w.to_i32()
+    let h = img.h.to_i32()
+    (gray_from_rgba(img.pixels, w, h), w, h)
+}
+
+test "format timer" {
+    assert format_timer(0) == "0:00.000"
+    assert format_timer(95_842) == "1:35.842"
+    assert format_timer(12_345) == "0:12.345"
+    assert format_timer(659_999) == "10:59.999"
+}
+
+test "atlas" {
+    provide { std.sys.Host } {
+        let bytes = read_bytes("../conformance/hud/atlas-v2.bin")?
+        let glyphs = Glyphs.from_bytes(bytes)?
+        assert glyphs.cell_width() == CELL_W
+        assert glyphs.cell_height() == CELL_H
+        assert glyphs.class_count() == 12
+        assert glyphs.index_lookup('0') != .None
+        assert glyphs.index_lookup('9') != .None
+        assert glyphs.index_lookup('8') != .None
+        assert glyphs.index_lookup(':') != .None
+        assert glyphs.index_lookup('.') != .None
+    }
+}
+
+test "hud conformance 720p" {
+    provide { std.sys.Host } {
+        let text = read_json("../conformance/hud/conformance.json")?
+        let frames = std.json.decode<Vec<ConfFrame>>(text)?
+        assert frames.len() == 10
+        for c in frames {
+            let (gray, w, h) = decode_grayscale("../conformance/hud/${c.file}")?
+            let prep_opt = prepare(gray, w, h)
+            let .Some(prep) = prep_opt else { assert false; return }
+            assert prep.band_width == c.band_w
+            assert prep.band_height == c.band_h
+            let ink_delta = std.i32.abs(prep.band_ink - c.ink)
+            assert ink_delta <= std.num.max(40, c.ink * 4 / 100)
+            let .Some(ref_box) = c.box else { assert false; return }
+            let box = prep.bounds
+            let box_delta = std.num.max(std.num.max(std.i32.abs(box.x0 - ref_box[0]), std.i32.abs(box.y0 - ref_box[1])), std.num.max(std.i32.abs(box.x1 - ref_box[2]), std.i32.abs(box.y1 - ref_box[3])))
+            assert box_delta <= 2
+            assert c.cell_count == .Some(prep.cell_count.to_i32())
+            assert c.cells.len() == prep.cells.len()
+            for j in 0..c.cells.len() {
+                let e = c.cells[j]
+                let got = prep.cells[j]
+                let d = std.num.max(std.num.max(std.i32.abs(got.x0 - e[0]), std.i32.abs(got.y0 - e[1])), std.num.max(std.i32.abs(got.x1 - e[2]), std.i32.abs(got.y1 - e[3])))
+                assert d <= 2
+                let ad = std.f32.abs(prep.cell_aspects[j] - c.aspects[j])
+                assert ad <= 0.15
+                let pl = prep.placements[j]
+                let rp = c.place[j]
+                let pv = [pl.min_x, pl.min_y, pl.max_x, pl.max_y, pl.nw, pl.nh, pl.ox, pl.oy]
+                for i in 0..pv.len() {
+                    assert std.i32.abs(pv[i] - rp[i]) <= 2
+                }
+                let blocks = cell_blocks(prep.cell_imgs[j], 8, CELL_W, CELL_H)
+                assert blocks.len() == 64
+                assert c.blocks[j].len() == 64
+                let sum = 0.0
+                for i in 0..blocks.len() {
+                    let bd = std.f32.abs(blocks[i] - c.blocks[j][i])
+                    sum += bd
+                    assert bd <= 0.18
+                }
+                assert sum / 64.0 <= 0.05
+            }
+        }
+    }
+}
+
+test "hole count ring" {
+    let w = CELL_W
+    let h = CELL_H
+    let img: Vec<f32> = []
+    for _ in 0..(w * h) {
+        img.push(0.0)
+    }
+    for y in 8i32..40 {
+        for x in 8i32..32 {
+            let edge = x == 8 || x == 31 || y == 8 || y == 39
+            if edge {
+                img[(y * w + x).to_u64()] = 1.0
+            }
+        }
+    }
+    assert hole_count(img, w, h, 0.3) == 1
+    for y in 9i32..=38 {
+        img[(y * w + 20).to_u64()] = 1.0
+    }
+    assert hole_count(img, w, h, 0.3) == 2
+    let empty: Vec<f32> = []
+    for _ in 0..(w * h) {
+        empty.push(0.0)
+    }
+    assert hole_count(empty, w, h, 0.3) == 0
+}
+
+test "calibrates slots and reads with them" {
+    provide { std.sys.Host } {
+        let glyphs = Glyphs.from_bytes(read_bytes("../conformance/hud/atlas-v2.bin")?)?
+        let text = read_json("../conformance/hud/frames.json")?
+        let fixtures = std.json.decode<Vec<FrameFixture>>(text)?
+        let f = fixtures[0]
+        let (gray, w, h) = decode_grayscale("../conformance/hud/${f.file}")?
+        let cal = calibrate(gray, w, h)
+        let .Some(cal) = cal else { assert false; return }
+        assert cal.slots.len() == TIMER_CELLS
+        let prep = prepare_with(gray, w, h, cal.bounds, move cal.slots)
+        let .Some(prep) = prep else { assert false; return }
+        assert prep.cell_imgs.len() == TIMER_CELLS
+        let found = read(prep, glyphs, f.lap_time_ms, f.span_ms, f.clip_ms, 1_200, 500)
+        assert found.is_some()
+    }
+}
+
+test "read near recovers the exact timer" {
+    provide { std.sys.Host } {
+        let glyphs = Glyphs.from_bytes(read_bytes("../conformance/hud/atlas-v2.bin")?)?
+        let text = read_json("../conformance/hud/frames.json")?
+        let fixtures = std.json.decode<Vec<FrameFixture>>(text)?
+        let f = fixtures[0]
+        let (gray, w, h) = decode_grayscale("../conformance/hud/${f.file}")?
+        let prep = prepare(gray, w, h)
+        let .Some(prep) = prep else { assert false; return }
+        let found = read_near(prep, glyphs, f.timer_ms, 30)
+        let .Some(r) = found else { assert false; return }
+        assert std.i32.abs(r.timer_ms - f.timer_ms) <= 40
+    }
+}
+
+test "reads clean 1080p frames and recovers the start" {
+    provide { std.sys.Host } {
+        let glyphs = Glyphs.from_bytes(read_bytes("../conformance/hud/atlas-v2.bin")?)?
+        let text = read_json("../conformance/hud1080/frames.json")?
+        let fixtures = std.json.decode<Vec<FrameFixture>>(text)?
+        assert fixtures.len() >= 8
+        let cal_opt: Option<Calibration> = .None
+        for fixture in fixtures {
+            let (gray, w, h) = decode_grayscale("../conformance/hud1080/${fixture.file}")?
+            let c = calibrate(gray, w, h)
+            if c.is_some() {
+                cal_opt = c
+                break
+            }
+        }
+        let .Some(cal) = cal_opt else { assert false; return }
+        let reads: Vec<HudRead> = []
+        for fixture in fixtures {
+            let (gray, w, h) = decode_grayscale("../conformance/hud1080/${fixture.file}")?
+            let prep_opt = prepare_with(gray, w, h, cal.bounds, cal.slots.clone())
+            let .Some(prep) = prep_opt else { assert false; return }
+            let found_opt = read(prep, glyphs, fixture.lap_time_ms, fixture.span_ms, fixture.clip_ms, 2_000, 500)
+            let .Some(found) = found_opt else { assert false; return }
+            assert std.i32.abs(found.timer_ms - fixture.timer_ms) <= 2
+            reads.push(HudRead { clip_ms: fixture.clip_ms, timer_ms: found.timer_ms, margin: found.margin, score: found.score })
+        }
+        let vote_opt = vote(reads, fixtures[0].lap_time_ms, fixtures[0].span_ms, 40.0, 5.0, -1_000.0, .Some(2_000.0), .None, true)
+        let .Some(v) = vote_opt else { assert false; return }
+        assert std.i64.abs(v.start_ms - fixtures[0].lead_in_ms) <= 25
+    }
+}
+
+test "calibrated box maps back inside the timer band" {
+    provide { std.sys.Host } {
+        let (gray, width, height) = decode_grayscale("../conformance/hud1080/frame1080_15232.jpg")?
+        let cal_opt = calibrate(gray, width, height)
+        let .Some(cal) = cal_opt else { assert false; return }
+        let rect = frame_rect(cal.bounds, width, height)
+        let band_x0 = (width.to_f32() * 0.36).to_i32()
+        let band_x1 = (width.to_f32() * 0.64).to_i32()
+        let band_y0 = (height.to_f32() * 0.16).to_i32()
+        let band_y1 = (height.to_f32() * 0.32).to_i32()
+        assert rect.x0 >= band_x0 && rect.x1 <= band_x1
+        assert rect.y0 >= band_y0 && rect.y1 <= band_y1
+        let rw = rect.x1 - rect.x0 + 1
+        let rh = rect.y1 - rect.y0 + 1
+        assert rw >= 100 && rw <= 400
+        assert rh >= 12 && rh <= 80
+    }
+}
+
+test "prepare with calibration resegments each frame" {
+    provide { std.sys.Host } {
+        let text = read_json("../conformance/hud1080/frames.json")?
+        let fixtures = std.json.decode<Vec<FrameFixture>>(text)?
+        let fixture = fixtures[0]
+        let (gray, width, height) = decode_grayscale("../conformance/hud1080/${fixture.file}")?
+        let cal_opt = calibrate(gray, width, height)
+        let .Some(cal) = cal_opt else { assert false; return }
+        let slots: Vec<HudBox> = []
+        for i in 0..cal.slots.len() {
+            let slot = cal.slots[i]
+            if i == 0 {
+                slots.push(HudBox { x0: slot.x0 + 24, y0: slot.y0, x1: slot.x1, y1: slot.y1 })
+            } else {
+                slots.push(slot)
+            }
+        }
+        let prep_opt = prepare_with(gray, width, height, cal.bounds, move slots)
+        let .Some(prep) = prep_opt else { assert false; return }
+        let fresh_opt = prepare(gray, width, height)
+        let .Some(fresh) = fresh_opt else { assert false; return }
+        assert prep.cells.len() == TIMER_CELLS
+        assert std.i32.abs(prep.cells[0].x0 - fresh.cells[0].x0) <= 2
+        assert std.i32.abs(prep.bounds.x0 - fresh.bounds.x0) <= 2
+        let glyphs = Glyphs.from_bytes(read_bytes("../conformance/hud/atlas-v2.bin")?)?
+        let found_opt = read(prep, glyphs, fixture.lap_time_ms, fixture.span_ms, fixture.clip_ms, 2_000, 500)
+        let .Some(found) = found_opt else { assert false; return }
+        assert std.i32.abs(found.timer_ms - fixture.timer_ms) <= 2
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct ImpliedStartCase {
+    clip_ms: i64
+    timer_ms: i32
+    lap_time_ms: i32
+    span_ms: i32
+    expected: i64
+}
+
+@derive(std.Json)
+priv struct KeyframeProbeCase {
+    positions: Vec<i64>
+    keyframes: Vec<i64>
+    lap_start_ms: i64
+    lap_end_ms: i64
+    min_probes: u64
+    expected: Vec<i64>
+}
+
+@derive(std.Json, Copy)
+priv struct ReadCase {
+    clip_ms: i64
+    timer_ms: i32
+    margin: f32 = 0.0
+    score: f32 = 0.0
+}
+
+@derive(std.Json, Copy)
+priv struct FitExpected { start_ms: i64, slope: f64, rms_residual_ms: f64 }
+
+@derive(std.Json)
+priv struct FitCase {
+    reads: Vec<ReadCase>
+    lap_time_ms: i32
+    span_ms: i32
+    frame_ms: f64
+    expected: Option<FitExpected>
+}
+
+@derive(std.Json, Copy)
+priv struct VoteExpected { start_ms: i64, inliers: u64, total: u64, rms_ms: f64, slope: f64 }
+
+@derive(std.Json)
+priv struct VoteCase {
+    reads: Vec<ReadCase>
+    lap_time_ms: i32
+    span_ms: i32
+    tolerance_ms: f64
+    step_ms: f64
+    start_min_ms: f64
+    start_max_ms: Option<f64>
+    min_margin: Option<f32>
+    drop_stalled: bool
+    expected: Option<VoteExpected>
+}
+
+@derive(std.Json)
+priv struct HudSyncFixture {
+    implied_start: Vec<ImpliedStartCase>
+    keyframe_probes: Vec<KeyframeProbeCase>
+    fit: Vec<FitCase>
+    vote: Vec<VoteCase>
+}
+
+priv fn to_reads(cases: Vec<ReadCase>) -> Vec<HudRead> {
+    let out: Vec<HudRead> = []
+    for c in cases {
+        out.push(HudRead { clip_ms: c.clip_ms, timer_ms: c.timer_ms, margin: c.margin, score: c.score })
+    }
+    out
+}
+
+test "hud sync conformance" {
+    provide { std.sys.Host } {
+        let text = read_json("../conformance/replay/hud-sync.json")?
+        let data = std.json.decode<HudSyncFixture>(text)?
+        for c in data.implied_start {
+            let got = implied_start_ms(HudRead { clip_ms: c.clip_ms, timer_ms: c.timer_ms, margin: 0.0, score: 0.0 }, c.lap_time_ms, c.span_ms)
+            assert got == c.expected
+        }
+        for c in data.keyframe_probes {
+            let got = keyframe_probes(c.positions, c.keyframes, c.lap_start_ms, c.lap_end_ms, c.min_probes)
+            assert got.len() == c.expected.len()
+            for i in 0..got.len() {
+                assert got[i] == c.expected[i]
+            }
+        }
+        for c in data.fit {
+            let reads = to_reads(c.reads)
+            let got = fit(reads, c.lap_time_ms, c.span_ms, c.frame_ms)
+            match (got, c.expected) {
+                (.Some(g), .Some(e)) => {
+                    assert g.start_ms == e.start_ms
+                    assert std.f64.abs(g.slope - e.slope) < 1e-9
+                    assert std.f64.abs(g.rms_residual_ms - e.rms_residual_ms) < 1e-6
+                },
+                (.None, .None) => {},
+                _ => assert false,
+            }
+        }
+        for c in data.vote {
+            let reads = to_reads(c.reads)
+            let got = vote(reads, c.lap_time_ms, c.span_ms, c.tolerance_ms, c.step_ms, c.start_min_ms, c.start_max_ms, c.min_margin, c.drop_stalled)
+            match (got, c.expected) {
+                (.Some(g), .Some(e)) => {
+                    assert g.start_ms == e.start_ms
+                    assert g.inliers == e.inliers
+                    assert g.total == e.total
+                    assert std.f64.abs(g.rms_ms - e.rms_ms) < 1e-6
+                    assert std.f64.abs(g.slope - e.slope) < 1e-9
+                },
+                (.None, .None) => {},
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "abi status convention" {
+    assert lc_hud_abi_version() == 1
+    assert lc_hud_free(0) == 1
+    assert lc_hud_free(123456) == 2
+    let out = ReadOut { timer_ms: 0, score: 0.0, margin: 0.0 }
+    assert lc_hud_read(0, [], 0, 0, 0, 0, 0, 0, 0, mut out) == 3
+    let buf = [0u8; 4]
+    assert lc_hud_format_timer(95_842, mut buf) == -1
+}

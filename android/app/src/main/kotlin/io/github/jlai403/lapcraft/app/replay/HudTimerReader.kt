@@ -84,66 +84,75 @@ object HudTimerReader {
             val syncOnly = onKeyframes.isNotEmpty()
             val reads = ArrayList<HudRead>(points.size)
             val prepared = ArrayList<Pair<Long, HudGlyphReader.Prepared>>(points.size)
-            for ((index, clipMs) in points.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                val frame = frameGray(
-                    retriever,
-                    clipMs,
-                    size,
-                    syncOnly,
-                    wantThumb = true,
-                    cropBox = box,
-                ) ?: continue
-                val prep = if (calibration != null) {
-                    HudGlyphReader.prepare(
-                        frame.gray, frame.width, frame.height,
-                        calibration.box, calibration.slots,
-                    )
-                } else {
-                    HudGlyphReader.prepare(frame.gray, frame.width, frame.height, box)
-                        ?.also { if (box == null) box = it.box }
+            try {
+                for ((index, clipMs) in points.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    val frame = decodeFrame(retriever, clipMs, size, syncOnly) ?: continue
+                    var opened: HudGlyphReader.Prepared? = null
+                    try {
+                        val prep = if (calibration != null) {
+                            HudGlyphReader.prepare(
+                                frame.gray, frame.width, frame.height,
+                                calibration.box, calibration.slots,
+                            )
+                        } else {
+                            HudGlyphReader.prepare(frame.gray, frame.width, frame.height, box)
+                                ?.also { if (box == null) box = it.box }
+                        }
+                        opened = prep
+                        val read = prep?.let {
+                            HudGlyphReader.read(it, glyphs, lapTimeMs, spanMs, clipMs, startMax)
+                        }
+                        val thumb = scaleThumb(frame.bitmap)
+                        val crop = cropTimer(frame.bitmap, prep?.box ?: box)
+                        onProbe(HudProbe(clipMs, read?.timerMs, thumb, crop, read?.score ?: 0f, read?.margin ?: 0f))
+                        if (prep == null || read == null) {
+                            prep?.close()
+                            opened = null
+                            onProgress(index + 1, points.size)
+                            continue
+                        }
+                        reads.add(HudRead(clipMs, read.timerMs, read.margin, read.score))
+                        prepared.add(clipMs to prep)
+                        opened = null
+                        onProgress(index + 1, points.size)
+                    } finally {
+                        opened?.close()
+                        frame.bitmap.recycle()
+                    }
                 }
-                val read = prep?.let {
-                    HudGlyphReader.read(it, glyphs, lapTimeMs, spanMs, clipMs, startMax)
-                }
-                onProbe(HudProbe(clipMs, read?.timerMs, frame.thumb, frame.timerCrop, read?.score ?: 0f, read?.margin ?: 0f))
-                if (prep == null || read == null) {
-                    onProgress(index + 1, points.size)
-                    continue
-                }
-                reads.add(HudRead(clipMs, read.timerMs, read.margin, read.score))
-                prepared.add(clipMs to prep)
-                onProgress(index + 1, points.size)
-            }
-            if (reads.size < 3) return@withContext null
-            var voteReads = reads
-            var vote = HudSync.vote(
-                reads, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
-            ) ?: return@withContext null
-            if (vote.inliers < 3) return@withContext null
+                if (reads.size < 3) return@withContext null
+                var voteReads = reads
+                var vote = HudSync.vote(
+                    reads, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
+                ) ?: return@withContext null
+                if (vote.inliers < 3) return@withContext null
 
-            val ratio = lapTimeMs.toDouble() / spanMs
-            val refined = ArrayList<HudRead>(prepared.size)
-            for ((clip, prep) in prepared) {
-                val center = ((clip - vote.startMs) * ratio).roundToInt()
-                val r = HudGlyphReader.readNear(prep, glyphs, center, VERIFY_SLACK_MS) ?: continue
-                if (abs(r.timerMs - center) <= VERIFY_KEEP_MS) {
-                    refined.add(HudRead(clip, r.timerMs, r.margin, r.score))
+                val ratio = lapTimeMs.toDouble() / spanMs
+                val refined = ArrayList<HudRead>(prepared.size)
+                for ((clip, prep) in prepared) {
+                    val center = ((clip - vote.startMs) * ratio).roundToInt()
+                    val r = HudGlyphReader.readNear(prep, glyphs, center, VERIFY_SLACK_MS) ?: continue
+                    if (abs(r.timerMs - center) <= VERIFY_KEEP_MS) {
+                        refined.add(HudRead(clip, r.timerMs, r.margin, r.score))
+                    }
                 }
-            }
-            if (refined.size >= 3) {
-                val second = HudSync.vote(
-                    refined, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
-                )
-                if (second != null && second.inliers >= 3) {
-                    vote = second
-                    voteReads = refined
+                if (refined.size >= 3) {
+                    val second = HudSync.vote(
+                        refined, lapTimeMs, spanMs, startMaxMs = startMax.toDouble(),
+                    )
+                    if (second != null && second.inliers >= 3) {
+                        vote = second
+                        voteReads = refined
+                    }
                 }
+                if (vote.startMs < 0 || vote.startMs > clipDurationMs - spanMs + 2_000L) {
+                    return@withContext null
+                }
+                HudSyncResult(vote.startMs, vote.inliers, vote.total, vote.rmsMs, voteReads, syncOnly)
+            } finally {
+                prepared.forEach { it.second.close() }
             }
-            if (vote.startMs < 0 || vote.startMs > clipDurationMs - spanMs + 2_000L) {
-                return@withContext null
-            }
-            HudSyncResult(vote.startMs, vote.inliers, vote.total, vote.rmsMs, voteReads, syncOnly)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -157,8 +166,7 @@ object HudTimerReader {
         val gray: IntArray,
         val width: Int,
         val height: Int,
-        val thumb: Bitmap?,
-        val timerCrop: Bitmap?,
+        val bitmap: Bitmap,
     )
 
     private data class FrameSize(val width: Int, val height: Int)
@@ -168,23 +176,8 @@ object HudTimerReader {
 
     private const val CROP_PAD = 4
 
-    internal fun probePositions(clipDurationMs: Long, spanMs: Int, count: Int): List<Long> {
-        if (count <= 0) return emptyList()
-        val lapStart = maxOf(0L, clipDurationMs - spanMs)
-        val lapEnd = minOf(clipDurationMs, lapStart + spanMs)
-        val strata = minOf(STRATA, count)
-        val stratumMs = (lapEnd - lapStart).toDouble() / strata
-        val slots = (count + strata - 1) / strata
-        val out = ArrayList<Long>(count)
-        for (i in 0 until count) {
-            val stratum = i * strata / count
-            val within = i % slots.coerceAtLeast(1)
-            val frac = if (slots <= 1) 0.5 else 0.1 + 0.8 * within / (slots - 1)
-            val ms = lapStart + (stratum + frac) * stratumMs
-            out.add(ms.roundToLong().coerceIn(0L, (clipDurationMs - 1).coerceAtLeast(0L)))
-        }
-        return out
-    }
+    internal fun probePositions(clipDurationMs: Long, spanMs: Int, count: Int): List<Long> =
+        HudSync.probePositions(clipDurationMs, spanMs, count)
 
     private fun readSize(retriever: MediaMetadataRetriever): FrameSize {
         val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
@@ -216,9 +209,13 @@ object HudTimerReader {
         }
         val candidates = ArrayList<HudGlyphReader.Calibration>(points.size)
         for (clipMs in points) {
-            val frame = frameGray(retriever, clipMs, size, syncOnly) ?: continue
-            val cal = HudGlyphReader.calibrate(frame.gray, frame.width, frame.height) ?: continue
-            candidates.add(cal)
+            val frame = decodeFrame(retriever, clipMs, size, syncOnly) ?: continue
+            try {
+                val cal = HudGlyphReader.calibrate(frame.gray, frame.width, frame.height) ?: continue
+                candidates.add(cal)
+            } finally {
+                frame.bitmap.recycle()
+            }
         }
         if (candidates.isEmpty()) {
             return if (syncOnly) calibrate(retriever, size, clipDurationMs, emptyList()) else null
@@ -240,13 +237,11 @@ object HudTimerReader {
 
     private fun median(values: List<Int>): Int = values.sorted()[values.size / 2]
 
-    private fun frameGray(
+    private fun decodeFrame(
         retriever: MediaMetadataRetriever,
         clipMs: Long,
         size: FrameSize,
         syncOnly: Boolean,
-        wantThumb: Boolean = false,
-        cropBox: HudGlyphReader.Box? = null,
     ): Frame? {
         val option = if (syncOnly) {
             MediaMetadataRetriever.OPTION_CLOSEST_SYNC
@@ -265,11 +260,8 @@ object HudTimerReader {
             bitmap.recycle()
             return null
         }
-        val thumb = if (wantThumb) scaleThumb(bitmap) else null
-        val crop = if (wantThumb) cropTimer(bitmap, cropBox) else null
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        bitmap.recycle()
         val gray = IntArray(w * h)
         for (i in pixels.indices) {
             val p = pixels[i]
@@ -278,7 +270,7 @@ object HudTimerReader {
             val b = p and 0xFF
             gray[i] = (r * 299 + g * 587 + b * 114) / 1_000
         }
-        return Frame(gray, w, h, thumb, crop)
+        return Frame(gray, w, h, bitmap)
     }
 
     private fun cropTimer(bitmap: Bitmap, box: HudGlyphReader.Box?): Bitmap? {

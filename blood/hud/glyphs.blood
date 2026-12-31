@@ -1,0 +1,211 @@
+namespace lapcraft.hud
+
+@derive(Copy)
+pub struct BadAtlas {}
+
+pub struct Glyphs {
+    cell_width: i32
+    cell_height: i32
+    templates_ch: Vec<u8>
+    templates_aspect: Vec<f32>
+    templates_pixels: Vec<Vec<f32>>
+    chars: Vec<u8>
+    index: Map<u8, u64>
+}
+
+pub fn Glyphs.cell_width(g: Glyphs) -> i32 { g.cell_width }
+
+pub fn Glyphs.cell_height(g: Glyphs) -> i32 { g.cell_height }
+
+pub fn Glyphs.class_count(g: Glyphs) -> u64 { g.chars.len() }
+
+pub fn Glyphs.pixel_count(g: Glyphs) -> u64 {
+    let n = g.cell_width * g.cell_height
+    if n > 0 { n.to_u64() } else { 0 }
+}
+
+pub fn Glyphs.index_lookup(g: Glyphs, ch: u8) -> Option<u64> {
+    g.index.lookup(ch)
+}
+
+pub fn Glyphs.from_bytes(bytes: [u8]) -> Glyphs fails { BadAtlas } {
+    let at: u64 = 0
+    if bytes.len() < 4 || bytes[0] != 'H' || bytes[1] != 'U' || bytes[2] != 'D' || bytes[3] != '2' {
+        fail BadAtlas {}
+    }
+    at = 4
+    let version = read_i32(bytes, mut at)?
+    if version != 2 {
+        fail BadAtlas {}
+    }
+    let width = read_i32(bytes, mut at)?
+    let height = read_i32(bytes, mut at)?
+    let count = read_i32(bytes, mut at)?
+    if width <= 0 || height <= 0 || count < 0 {
+        fail BadAtlas {}
+    }
+    let pixel_count = width.to_i64() * height.to_i64()
+    let templates_ch: Vec<u8> = []
+    let templates_aspect: Vec<f32> = []
+    let templates_pixels: Vec<Vec<f32>> = []
+    for _ in 0..count {
+        if at >= bytes.len() {
+            fail BadAtlas {}
+        }
+        let ch = bytes[at]
+        at += 1
+        let aspect = read_f32(bytes, mut at)?
+        let pixels: Vec<f32> = Vec.with_capacity(pixel_count.to_u64())
+        for _ in 0..pixel_count {
+            if at >= bytes.len() {
+                fail BadAtlas {}
+            }
+            let v = bytes[at]
+            at += 1
+            pixels.push(v.to_f32() / 255.0)
+        }
+        templates_ch.push(ch)
+        templates_aspect.push(aspect)
+        templates_pixels.push(move pixels)
+    }
+    let chars: Vec<u8> = []
+    for ch in templates_ch {
+        if !chars.contains(ch) {
+            chars.push(ch)
+        }
+    }
+    chars.sort()
+    let index: Map<u8, u64> = Map.new()
+    for i in 0..chars.len() {
+        index.insert(chars[i], i)
+    }
+    Glyphs {
+        cell_width: width,
+        cell_height: height,
+        templates_ch,
+        templates_aspect,
+        templates_pixels,
+        chars,
+        index,
+    }
+}
+
+fn read_i32(bytes: [u8], mut at: u64) -> i32 fails { BadAtlas } {
+    if at + 4 > bytes.len() {
+        fail BadAtlas {}
+    }
+    let b0 = bytes[at].to_u32()
+    let b1 = bytes[at + 1].to_u32()
+    let b2 = bytes[at + 2].to_u32()
+    let b3 = bytes[at + 3].to_u32()
+    at += 4
+    (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)).to_i32()
+}
+
+fn read_f32(bytes: [u8], mut at: u64) -> f32 fails { BadAtlas } {
+    if at + 4 > bytes.len() {
+        fail BadAtlas {}
+    }
+    let b0 = bytes[at].to_u32()
+    let b1 = bytes[at + 1].to_u32()
+    let b2 = bytes[at + 2].to_u32()
+    let b3 = bytes[at + 3].to_u32()
+    at += 4
+    std.f32.from_bits(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+pub fn hole_expectation(ch: u8) -> f32 {
+    if ch == '0' || ch == '6' || ch == '9' {
+        1.0
+    } else if ch == '8' {
+        2.0
+    } else if ch == '1' || ch == '2' || ch == '3' || ch == '5' || ch == '7' {
+        0.0
+    } else {
+        -1.0
+    }
+}
+
+pub fn ncc(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() || a.len() == 0 {
+        return 0.0
+    }
+    let count = a.len().to_f32()
+    let sum_a = 0.0
+    let sum_b = 0.0
+    for i in 0..a.len() {
+        sum_a += a[i]
+        sum_b += b[i]
+    }
+    let mean_a = sum_a / count
+    let mean_b = sum_b / count
+    let dot = 0.0
+    let da = 0.0
+    let db = 0.0
+    for i in 0..a.len() {
+        let da_v = a[i] - mean_a
+        let db_v = b[i] - mean_b
+        dot += da_v * db_v
+        da += da_v * da_v
+        db += db_v * db_v
+    }
+    if da < 1e-9 || db < 1e-9 {
+        return 0.0
+    }
+    dot / (da * db).sqrt()
+}
+
+pub fn Glyphs.scores(g: Glyphs, cell: [f32], aspect: f32, holes: i32, mut out: [f32]) {
+    for i in 0..out.len() {
+        out[i] = -1e9
+    }
+    for i in 0..g.templates_ch.len() {
+        let ch = g.templates_ch[i]
+        let class_index = g.index_lookup(ch) ?? continue
+        let raw = ncc(cell, g.templates_pixels[i])
+        let aspect_penalty = 0.5 * std.f32.abs(aspect - g.templates_aspect[i]) / std.f32.max(g.templates_aspect[i], 0.1)
+        let score = raw - aspect_penalty
+        if score > out[class_index] {
+            out[class_index] = score
+        }
+    }
+    for class_index in 0..g.chars.len() {
+        let expected = hole_expectation(g.chars[class_index])
+        if expected >= 0.0 {
+            let h = holes.to_f32()
+            let v = out[class_index] - 0.4 * std.f32.abs(h - expected)
+            out[class_index] = v
+        }
+    }
+}
+
+pub fn format_timer(ms: i32) -> str {
+    let minutes = ms / 60_000
+    let seconds = (ms % 60_000) / 1_000
+    let millis = ms % 1_000
+    let s = ""
+    push_i32(mut s, minutes)
+    s.push_byte(':')
+    if seconds >= 0 && seconds < 10 {
+        s.push_byte('0')
+    }
+    push_i32(mut s, seconds)
+    s.push_byte('.')
+    if millis >= 0 && millis < 100 {
+        s.push_byte('0')
+    }
+    if millis >= 0 && millis < 10 {
+        s.push_byte('0')
+    }
+    push_i32(mut s, millis)
+    s
+}
+
+fn push_i32(mut s: str, v: i32) {
+    if v < 0 {
+        s.push_byte('-')
+        s.push_u64(0u64.wrapping_sub(v.to_u64()))
+    } else {
+        s.push_u64(v.to_u64())
+    }
+}

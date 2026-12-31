@@ -1,28 +1,10 @@
 use std::path::Path;
 
 use lapcraft_domain::hud::{
-    CELL_H, CELL_W, HudGlyphs, HudRead, HudSync, TIMER_CELLS, calibrate, cell_blocks, format_timer,
-    gray_from_rgba, hole_count, prepare, read, read_near,
+    CELL_H, CELL_W, HudGlyphs, HudRead, HudSync, TIMER_CELLS, calibrate, format_timer,
+    gray_from_rgba, prepare, read, read_near,
 };
 use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct ConfFrame {
-    file: String,
-    #[serde(rename = "bandW")]
-    band_w: i32,
-    #[serde(rename = "bandH")]
-    band_h: i32,
-    ink: i32,
-    #[serde(rename = "box")]
-    bounds: Option<Vec<i32>>,
-    #[serde(rename = "cellCount")]
-    cell_count: Option<i32>,
-    cells: Vec<Vec<i32>>,
-    blocks: Vec<Vec<f32>>,
-    place: Vec<Vec<i32>>,
-    aspects: Vec<f32>,
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,154 +58,6 @@ fn format_timer_pads_fields() {
 }
 
 #[test]
-fn hole_count_separates_0_8_and_open_digits() {
-    let w = CELL_W as usize;
-    let h = CELL_H as usize;
-    let ring = |holes: usize| {
-        let mut img = vec![0.0f32; w * h];
-        for y in 8..40 {
-            for x in 8..32 {
-                let edge = x == 8 || x == 31 || y == 8 || y == 39;
-                if edge {
-                    img[y * w + x] = 1.0;
-                }
-            }
-        }
-        if holes >= 2 {
-            for y in 9..=38 {
-                img[y * w + 20] = 1.0;
-            }
-        }
-        img
-    };
-    assert_eq!(hole_count(&ring(1), CELL_W, CELL_H, 0.3), 1);
-    assert_eq!(hole_count(&ring(2), CELL_W, CELL_H, 0.3), 2);
-    assert_eq!(hole_count(&vec![0.0; w * h], CELL_W, CELL_H, 0.3), 0);
-}
-
-#[test]
-fn matches_the_harness_preprocessing() {
-    let frames: Vec<ConfFrame> = json_fixture("hud/conformance");
-    assert!(!frames.is_empty());
-    let mut worst_box = 0i32;
-    let mut worst_ink = 0.0f32;
-    let mut worst_block = 0.0f32;
-    let mut worst_mean = 0.0f32;
-    let mut worst_aspect = 0.0f32;
-    for case in frames {
-        let (gray, width, height) = load_gray("hud", &case.file);
-        let prep = prepare(&gray, width, height, None, None)
-            .unwrap_or_else(|| panic!("could not prepare {}", case.file));
-        assert_eq!(prep.band_width, case.band_w, "{} band width", case.file);
-        assert_eq!(prep.band_height, case.band_h, "{} band height", case.file);
-        let ink_delta = (prep.band_ink - case.ink).abs();
-        worst_ink = worst_ink.max(ink_delta as f32 / case.ink.max(1) as f32);
-        assert!(
-            ink_delta <= 40.max(case.ink * 4 / 100),
-            "{} ink {} vs {}",
-            case.file,
-            prep.band_ink,
-            case.ink
-        );
-        let reference = case.bounds.as_ref().expect("fixture box");
-        let bounds = prep.bounds;
-        let box_delta = (bounds.x0 - reference[0])
-            .abs()
-            .max((bounds.y0 - reference[1]).abs())
-            .max((bounds.x1 - reference[2]).abs())
-            .max((bounds.y1 - reference[3]).abs());
-        worst_box = worst_box.max(box_delta);
-        assert!(
-            box_delta <= 2,
-            "{} box {:?} vs {:?}",
-            case.file,
-            bounds,
-            reference
-        );
-        assert_eq!(
-            case.cell_count,
-            Some(prep.cell_count as i32),
-            "{} cell count",
-            case.file
-        );
-        assert_eq!(
-            prep.cells.len(),
-            case.cells.len(),
-            "{} timer cells",
-            case.file
-        );
-        for (j, expected) in case.cells.iter().enumerate() {
-            let got = prep.cells[j];
-            let delta = (got.x0 - expected[0])
-                .abs()
-                .max((got.y0 - expected[1]).abs())
-                .max((got.x1 - expected[2]).abs())
-                .max((got.y1 - expected[3]).abs());
-            worst_box = worst_box.max(delta);
-            assert!(delta <= 2, "{} cell {j} {got:?} vs {expected:?}", case.file);
-            let aspect_delta = (prep.cell_aspects[j] - case.aspects[j]).abs();
-            worst_aspect = worst_aspect.max(aspect_delta);
-            assert!(
-                aspect_delta <= 0.15,
-                "{} cell {j} aspect {} vs {}",
-                case.file,
-                prep.cell_aspects[j],
-                case.aspects[j]
-            );
-            if j != 0 && j != 2 && j != 3 {
-                continue;
-            }
-            let placement = prep.placements[j];
-            let values = [
-                placement.min_x,
-                placement.min_y,
-                placement.max_x,
-                placement.max_y,
-                placement.nw,
-                placement.nh,
-                placement.ox,
-                placement.oy,
-            ];
-            for (index, value) in values.iter().enumerate() {
-                let difference = (*value - case.place[j][index]).abs();
-                worst_box = worst_box.max(difference);
-                assert!(
-                    difference <= 2,
-                    "{} cell {j} placement {values:?} vs {:?}",
-                    case.file,
-                    case.place[j]
-                );
-            }
-            let blocks = cell_blocks(&prep.cell_imgs[j], 8, CELL_W, CELL_H);
-            assert_eq!(blocks.len(), 64);
-            assert_eq!(blocks.len(), case.blocks[j].len());
-            let mut sum = 0.0f32;
-            for (index, block) in blocks.iter().enumerate() {
-                let block_delta = (*block - case.blocks[j][index]).abs();
-                worst_block = worst_block.max(block_delta);
-                sum += block_delta;
-                assert!(
-                    block_delta <= 0.18,
-                    "{} cell {j} block {index} {block} vs {}",
-                    case.file,
-                    case.blocks[j][index]
-                );
-            }
-            let mean = sum / blocks.len() as f32;
-            worst_mean = worst_mean.max(mean);
-            assert!(
-                mean <= 0.05,
-                "{} cell {j} mean block delta {mean}",
-                case.file
-            );
-        }
-    }
-    println!(
-        "conformance worst: box={worst_box}px ink={worst_ink:.3} block={worst_block:.3} mean={worst_mean:.4} aspect={worst_aspect:.3}"
-    );
-}
-
-#[test]
 fn calibrates_slots_and_reads_with_them() {
     let glyphs = glyphs();
     let fixtures: Vec<FrameFixture> = json_fixture("hud/frames");
@@ -240,7 +74,6 @@ fn calibrates_slots_and_reads_with_them() {
         Some(&calibration.slots),
     )
     .expect("could not prepare with slots");
-    assert_eq!(TIMER_CELLS, prep.cell_imgs.len());
     let found = read(
         &prep,
         &glyphs,

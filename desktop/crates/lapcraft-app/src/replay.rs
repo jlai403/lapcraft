@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
@@ -27,19 +26,12 @@ const VERIFY_KEEP_MS: i32 = 10;
 const STILL_WIDTH: u32 = 1280;
 const STILL_HEIGHT: u32 = 720;
 
-static ATLAS: OnceLock<Result<HudGlyphs, String>> = OnceLock::new();
-
-fn glyphs() -> Result<&'static HudGlyphs, String> {
-    ATLAS
-        .get_or_init(|| {
-            let bytes = include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../conformance/hud/atlas-v2.bin"
-            ));
-            HudGlyphs::from_bytes(bytes)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+fn glyphs() -> Result<HudGlyphs, String> {
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../conformance/hud/atlas-v2.bin"
+    ));
+    HudGlyphs::from_bytes(bytes)
 }
 
 #[derive(Clone, Debug)]
@@ -250,7 +242,7 @@ pub fn start_replay_import(data_dir: &Path, lap_id: &str, source: Option<PathBuf
         };
         let result = run_hud_sync(
             &source,
-            glyphs,
+            &glyphs,
             record.lap_time_ms,
             span_ms,
             duration_ms,
@@ -567,14 +559,6 @@ fn run_hud_sync(
         let (prep, read_result, probe) = match frame {
             Some(frame) => {
                 let gray = gray_from_rgba(&frame.rgba, frame.width as i32, frame.height as i32);
-                let crop = bounds.and_then(|box_| {
-                    let rect = frame_rect(box_, frame.width as i32, frame.height as i32);
-                    let x0 = (rect.x0 - 4).max(0);
-                    let y0 = (rect.y0 - 4).max(0);
-                    let x1 = (rect.x1 + 4).min(frame.width as i32 - 1);
-                    let y1 = (rect.y1 + 4).min(frame.height as i32 - 1);
-                    frame.crop(x0, y0, x1, y1)
-                });
                 let prep = if let Some(calibration) = calibration.as_ref() {
                     prepare(
                         &gray,
@@ -596,6 +580,18 @@ fn run_hud_sync(
                     }
                     prepared
                 };
+                let crop = prep
+                    .as_ref()
+                    .map(|prepared| prepared.bounds)
+                    .or(bounds)
+                    .and_then(|box_| {
+                        let rect = frame_rect(box_, frame.width as i32, frame.height as i32);
+                        let x0 = (rect.x0 - 4).max(0);
+                        let y0 = (rect.y0 - 4).max(0);
+                        let x1 = (rect.x1 + 4).min(frame.width as i32 - 1);
+                        let y1 = (rect.y1 + 4).min(frame.height as i32 - 1);
+                        frame.crop(x0, y0, x1, y1)
+                    });
                 let found = prep.as_ref().and_then(|prepared| {
                     read(
                         prepared,

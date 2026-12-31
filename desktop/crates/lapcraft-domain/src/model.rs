@@ -52,3 +52,64 @@ impl Sample {
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn sample_from_out(out: lapcraft_blood::SampleOut) -> Sample {
+    Sample {
+        time_nanos: out.time_nanos,
+        speed_mps: out.speed_mps,
+        throttle: out.throttle,
+        brake: out.brake,
+        gear: out.gear,
+        rpm: out.rpm,
+        position_x: out.position_x,
+        position_y: out.position_y,
+        position_z: out.position_z,
+        lap_count: out.lap_count,
+        best_lap_time_ms: out.best_lap_time_ms,
+        last_lap_time_ms: out.last_lap_time_ms,
+        flags: out.flags,
+        car_code: out.car_code,
+        fuel: out.fuel,
+        tyre_temp_fl: out.tyre_temp_fl,
+        tyre_temp_fr: out.tyre_temp_fr,
+        tyre_temp_rl: out.tyre_temp_rl,
+        tyre_temp_rr: out.tyre_temp_rr,
+        packet_id: out.packet_id,
+        steering: if out.has_steering != 0 {
+            Some(out.steering)
+        } else {
+            None
+        },
+        current_lap_time_ms: out.current_lap_time_ms,
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn sample_to_out(sample: &Sample) -> lapcraft_blood::SampleOut {
+    lapcraft_blood::SampleOut {
+        time_nanos: sample.time_nanos,
+        speed_mps: sample.speed_mps,
+        throttle: sample.throttle,
+        brake: sample.brake,
+        gear: sample.gear,
+        rpm: sample.rpm,
+        position_x: sample.position_x,
+        position_y: sample.position_y,
+        position_z: sample.position_z,
+        lap_count: sample.lap_count,
+        best_lap_time_ms: sample.best_lap_time_ms,
+        last_lap_time_ms: sample.last_lap_time_ms,
+        flags: sample.flags,
+        car_code: sample.car_code,
+        fuel: sample.fuel,
+        tyre_temp_fl: sample.tyre_temp_fl,
+        tyre_temp_fr: sample.tyre_temp_fr,
+        tyre_temp_rl: sample.tyre_temp_rl,
+        tyre_temp_rr: sample.tyre_temp_rr,
+        packet_id: sample.packet_id,
+        has_steering: if sample.steering.is_some() { 1 } else { 0 },
+        steering: sample.steering.unwrap_or(0.0),
+        current_lap_time_ms: sample.current_lap_time_ms,
+    }
+}

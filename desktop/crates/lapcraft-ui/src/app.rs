@@ -5518,6 +5518,7 @@ impl AppState {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        self.tick(window, cx);
     }
 
     fn run_palette_command(

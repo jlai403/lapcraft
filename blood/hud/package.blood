@@ -1,0 +1,7 @@
+Package {
+    name: "lapcraft-hud"
+    caps: []
+    test_caps: [.Fs]
+    ffi: Ffi { symbols: ["lc_hud_new", "lc_hud_abi_version", "lc_hud_free", "lc_hud_read", "lc_hud_read_near", "lc_hud_format_timer", "lc_hud_version", "lc_hud_glyphs_cell_width", "lc_hud_glyphs_cell_height", "lc_hud_glyphs_class_count", "lc_hud_glyphs_index_of", "lc_hud_prepare", "lc_hud_prepare_bounds", "lc_hud_prepare_with", "lc_hud_prepared_free", "lc_hud_read_prepared", "lc_hud_read_near_prepared", "lc_hud_calibrate", "lc_hud_frame_rect", "lc_hud_gray_rgba", "lc_hud_implied_start_ms", "lc_hud_probe_positions", "lc_hud_keyframe_probes", "lc_hud_fit", "lc_hud_vote"] }
+    deps: [Dep { name: "image", source: .Blood }]
+}

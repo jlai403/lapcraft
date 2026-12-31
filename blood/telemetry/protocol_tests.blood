@@ -1,0 +1,276 @@
+namespace lapcraft.telemetry
+
+@derive(std.Json)
+priv struct ExpectedSample {
+    speed_mps_bits: str
+    throttle: i32
+    brake: i32
+    gear: i32
+    rpm_bits: str
+    position_x_bits: str
+    position_y_bits: str
+    position_z_bits: str
+    lap_count: i32
+    best_lap_time_ms: i32
+    last_lap_time_ms: i32
+    flags: i32
+    car_code: i32
+    fuel_bits: str
+    tyre_temp_fl_bits: str
+    tyre_temp_fr_bits: str
+    tyre_temp_rl_bits: str
+    tyre_temp_rr_bits: str
+    packet_id: i32
+    steering_present: bool
+}
+
+@derive(std.Json)
+priv struct ProtocolFixture {
+    datagram_hex: str
+    received_at_nanos: str
+    expected: ExpectedSample
+}
+
+priv fn t_read_fixture(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+priv fn t_hex_nibble(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { c - '0' }
+    else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+    else { c - 'A' + 10 }
+}
+
+priv fn t_hex_bytes(hex: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < hex.len() {
+        out.push(t_hex_nibble(hex.byte(i)) * 16 + t_hex_nibble(hex.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+priv fn t_parse_hex_u32(hex: str) -> u32 {
+    let v: u32 = 0
+    for i in 0..hex.len() {
+        v = v * 16 + t_hex_nibble(hex.byte(i)).to_u32()
+    }
+    v
+}
+
+priv fn t_bit_u32(v: [u8], at: u64) -> u32 {
+    v[at].to_u32() | (v[at + 1].to_u32() << 8) | (v[at + 2].to_u32() << 16) | (v[at + 3].to_u32() << 24)
+}
+
+priv fn t_bit_i32(v: [u8], at: u64) -> i32 {
+    t_bit_u32(v, at).to_i32()
+}
+
+priv fn t_bit_i16(v: [u8], at: u64) -> i16 {
+    (v[at].to_u16() | (v[at + 1].to_u16() << 8)).to_i16()
+}
+
+priv fn t_put_u32(mut v: Vec<u8>, at: u64, x: u32) {
+    v[at] = (x & 255).to_u8()
+    v[at + 1] = ((x >> 8) & 255).to_u8()
+    v[at + 2] = ((x >> 16) & 255).to_u8()
+    v[at + 3] = ((x >> 24) & 255).to_u8()
+}
+
+priv fn t_make_packet(format: PacketFormat, lap_count: i16, magic: u32, speed: f32, last_lap_ms: i32, packet_id: i32) -> Vec<u8> {
+    let size = format.size()
+    let plain: Vec<u8> = []
+    for _ in 0..size {
+        plain.push(0)
+    }
+    t_put_u32(mut plain, 0, magic)
+    t_put_u32(mut plain, 0x4C, speed.to_bits())
+    t_put_u32(mut plain, 0x70, packet_id.to_u32())
+    t_put_u32(mut plain, 0x74, lap_count.to_u16().to_u32())
+    t_put_u32(mut plain, 0x7C, last_lap_ms.to_u32())
+    let iv1: u32 = 0x11223344
+    let iv2 = iv1 ^ format.xor()
+    let nonce: Vec<u8> = []
+    for _ in 0..8 {
+        nonce.push(0)
+    }
+    t_put_u32(mut nonce, 0, iv2)
+    t_put_u32(mut nonce, 4, iv1)
+    let encrypted = apply_xor(KEY, nonce, plain)
+    t_put_u32(mut encrypted, 0x40, iv1)
+    encrypted
+}
+
+test "protocol constants match the GT7 wire format" {
+    assert MAGIC == 0x47375330
+    assert PORT_RECEIVE == 33740
+    assert PORT_SEND == 33739
+    assert PACKET_A_SIZE == 296
+    assert KEY.len() == 32
+    assert std.text.from_utf8_slice(KEY)? == "Simulator Interface Packet GT7 v"
+}
+
+test "decrypts a valid packet and rejects short or bad magic" {
+    let encrypted = t_make_packet(.A, 2, MAGIC, 42.5, 90_000, 7)
+    let plain = decrypt(encrypted)
+    let .Some(plain) = plain else { assert false; return }
+    assert t_bit_u32(plain, 0) == MAGIC
+    assert t_bit_u32(plain, 0x4C) == 42.5f32.to_bits()
+    assert decrypt([0u8; 10]) == .None
+    assert decrypt(t_make_packet(.A, 2, 0x12345678, 1.0, 0, 1)) == .None
+}
+
+test "packet C decrypts with the beef constant" {
+    let encrypted = t_make_packet(.C, 3, MAGIC, 10.0, 0, 1)
+    let .Some(plain) = decrypt(encrypted) else { assert false; return }
+    assert t_bit_i16(plain, 0x74) == 3
+}
+
+test "all four formats decode to a sample" {
+    for format in [PacketFormat.A, PacketFormat.B, PacketFormat.Tilde, PacketFormat.C] {
+        let result = decode(t_make_packet(format, 4, MAGIC, 1.0, 0, 1), 1000)
+        let .Success(sample) = result else { assert false; return }
+        assert sample.lap_count == 4
+    }
+}
+
+test "parses documented offsets and steering rules" {
+    let packet: Vec<u8> = []
+    for _ in 0..296 {
+        packet.push(0)
+    }
+    t_put_u32(mut packet, 0, MAGIC)
+    t_put_u32(mut packet, 0x04, 1.5f32.to_bits())
+    t_put_u32(mut packet, 0x08, 2.5f32.to_bits())
+    t_put_u32(mut packet, 0x0C, 3.5f32.to_bits())
+    t_put_u32(mut packet, 0x3C, 7000.0f32.to_bits())
+    t_put_u32(mut packet, 0x44, 45.5f32.to_bits())
+    t_put_u32(mut packet, 0x4C, 42.5f32.to_bits())
+    t_put_u32(mut packet, 0x60, 80.0f32.to_bits())
+    t_put_u32(mut packet, 0x64, 81.0f32.to_bits())
+    t_put_u32(mut packet, 0x68, 82.0f32.to_bits())
+    t_put_u32(mut packet, 0x6C, 83.0f32.to_bits())
+    t_put_u32(mut packet, 0x70, 99)
+    t_put_u32(mut packet, 0x74, 3)
+    t_put_u32(mut packet, 0x78, 88_000)
+    t_put_u32(mut packet, 0x7C, 90_000)
+    t_put_u32(mut packet, 0x8E, 1)
+    packet[0x90] = 4
+    packet[0x91] = 200
+    packet[0x92] = 10
+    t_put_u32(mut packet, 0x124, 3474)
+    let sample = parse_packet(packet, 1234)
+    assert sample.speed_mps == 42.5
+    assert sample.position_x == 1.5 && sample.position_y == 2.5 && sample.position_z == 3.5
+    assert sample.rpm == 7000.0 && sample.fuel == 45.5
+    assert sample.tyre_temp_fl == 80.0 && sample.tyre_temp_rr == 83.0
+    assert sample.packet_id == 99 && sample.lap_count == 3
+    assert sample.best_lap_time_ms == 88_000 && sample.last_lap_time_ms == 90_000
+    assert sample.flags & 1 == 1
+    assert sample.gear == 4 && sample.throttle == 200 && sample.brake == 10
+    assert sample.car_code == 3474 && sample.time_nanos == 1234
+    assert sample.steering == .None
+    for format in [PacketFormat.B, PacketFormat.Tilde, PacketFormat.C] {
+        let wide: Vec<u8> = []
+        for _ in 0..format.size() {
+            wide.push(0)
+        }
+        t_put_u32(mut wide, 0x128, (std.f32.PI / 2.0).to_bits())
+        let s = parse_packet(wide, 0)
+        let .Some(v) = s.steering else { assert false; return }
+        assert std.f32.abs(v - 0.5) < 0.0001
+    }
+    let over: Vec<u8> = []
+    for _ in 0..368 {
+        over.push(0)
+    }
+    t_put_u32(mut over, 0x128, (std.f32.PI * 2.0).to_bits())
+    assert parse_packet(over, 0).steering == .Some(1.0)
+    let broken: Vec<u8> = []
+    for _ in 0..368 {
+        broken.push(0)
+    }
+    t_put_u32(mut broken, 0x128, std.f32.NAN.to_bits())
+    assert parse_packet(broken, 0).steering == .None
+}
+
+test "fixture decodes to expected fields" {
+    provide { std.sys.Host } {
+        let text = t_read_fixture("../conformance/protocol/packet-a-basic.json")?
+        let fixture = std.json.decode<ProtocolFixture>(text)?
+        let datagram = t_hex_bytes(fixture.datagram_hex)
+        let received_at = std.num.parse_i64(fixture.received_at_nanos)?
+        let decoded = decode(datagram, received_at)
+        let .Success(sample) = decoded else { assert false; return }
+        let e = fixture.expected
+        assert sample.speed_mps.to_bits() == t_parse_hex_u32(e.speed_mps_bits)
+        assert sample.throttle == e.throttle && sample.brake == e.brake && sample.gear == e.gear
+        assert sample.rpm.to_bits() == t_parse_hex_u32(e.rpm_bits)
+        assert sample.position_x.to_bits() == t_parse_hex_u32(e.position_x_bits)
+        assert sample.position_y.to_bits() == t_parse_hex_u32(e.position_y_bits)
+        assert sample.position_z.to_bits() == t_parse_hex_u32(e.position_z_bits)
+        assert sample.lap_count == e.lap_count
+        assert sample.best_lap_time_ms == e.best_lap_time_ms && sample.last_lap_time_ms == e.last_lap_time_ms
+        assert sample.flags == e.flags && sample.car_code == e.car_code
+        assert sample.fuel.to_bits() == t_parse_hex_u32(e.fuel_bits)
+        assert sample.tyre_temp_fl.to_bits() == t_parse_hex_u32(e.tyre_temp_fl_bits)
+        assert sample.tyre_temp_fr.to_bits() == t_parse_hex_u32(e.tyre_temp_fr_bits)
+        assert sample.tyre_temp_rl.to_bits() == t_parse_hex_u32(e.tyre_temp_rl_bits)
+        assert sample.tyre_temp_rr.to_bits() == t_parse_hex_u32(e.tyre_temp_rr_bits)
+        assert sample.packet_id == e.packet_id
+        assert sample.steering == .None && !e.steering_present
+        assert sample.time_nanos == received_at
+        assert sample.current_lap_time_ms == 0
+    }
+}
+
+test "session datagrams feed detector and capture buffer" {
+    let h = lc_tel_new()
+    let out = DatagramOut {
+        sample: SampleOut {
+            time_nanos: 0, speed_mps: 0.0, throttle: 0, brake: 0, gear: 0, rpm: 0.0,
+            position_x: 0.0, position_y: 0.0, position_z: 0.0, lap_count: 0,
+            best_lap_time_ms: 0, last_lap_time_ms: 0, flags: 0, car_code: 0,
+            fuel: 0.0, tyre_temp_fl: 0.0, tyre_temp_fr: 0.0, tyre_temp_rl: 0.0, tyre_temp_rr: 0.0,
+            packet_id: 0, has_steering: 0, steering: 0.0, current_lap_time_ms: 0,
+        },
+        has_boundary: 0,
+        boundary: LapBoundaryOut { lap_number: 0, start_nanos: 0, end_nanos: 0, lap_time_ms: 0, source: 0 },
+        reason: [0u8; 64],
+    }
+    let first = t_make_packet(.A, 1, MAGIC, 1.0, 0, 1)
+    assert lc_tel_datagram(h, first, 0, mut out) == 1
+    assert lc_tel_datagram(h, t_make_packet(.A, 2, MAGIC, 1.0, 90_000, 2), 90_000_000_000, mut out) == 1
+    assert out.has_boundary == 1
+    assert lc_tel_current_lap(h) == 1
+    assert lc_tel_current_lap_start(h) == 90_000_000_000
+    assert lc_tel_request_capture(h, 90_000_000_000) == 1
+    assert lc_tel_datagram(h, t_make_packet(.A, 3, MAGIC, 1.0, 90_000, 3), 180_000_000_000, mut out) == 1
+    assert out.has_boundary == 1
+    assert out.boundary.lap_number == 2
+    let cap = CaptureOut { lap_time_ms: 0, sample_count: 0, reason: [0u8; 64] }
+    assert lc_tel_handle_boundary(h, out.boundary, mut cap) == 2
+    assert cap.sample_count == 2
+    assert lc_tel_free(h) == 1
+}
+
+test "decoder rejects unsupported sizes" {
+    let result = decode([0u8; 123], 1000)
+    let .Invalid(reason) = result else { assert false; return }
+    assert reason == "unsupported-size:123"
+}
+
+test "decode failure log limits and deduplicates" {
+    let log = DecodeFailureLog.new(5)
+    for i in 0..5 {
+        let s = ""
+        s.push("decrypt-or-magic-")
+        s.push_u64(i)
+        assert log.record(368, s)
+    }
+    assert !log.record(368, "decrypt-or-magic-5")
+    let dup = DecodeFailureLog.new(5)
+    assert dup.record(368, "decrypt-or-magic")
+    assert !dup.record(368, "decrypt-or-magic")
+}

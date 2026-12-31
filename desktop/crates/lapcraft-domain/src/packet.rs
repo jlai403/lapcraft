@@ -1,14 +1,22 @@
-use std::f32::consts::PI;
-
 use crate::model::Sample;
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 const STEERING_OFFSET: usize = 0x128;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 const STEERING_END: usize = STEERING_OFFSET + 4;
 
 pub struct PacketAParser;
 
 impl PacketAParser {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub fn parse(decrypted: &[u8], received_at_nanos: i64) -> Sample {
+        let out = lapcraft_blood::parse(decrypted, received_at_nanos).expect("packet too short");
+        crate::model::sample_from_out(out)
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    pub fn parse(decrypted: &[u8], received_at_nanos: i64) -> Sample {
+        use std::f32::consts::PI;
         let float = |offset: usize| {
             f32::from_le_bytes(
                 decrypted[offset..offset + 4]
@@ -47,19 +55,17 @@ impl PacketAParser {
             tyre_temp_rl: float(0x68),
             tyre_temp_rr: float(0x6C),
             packet_id: i32_at(0x70),
-            steering: steering(decrypted, float),
+            steering: if decrypted.len() >= STEERING_END {
+                let radians = float(STEERING_OFFSET);
+                if radians.is_finite() {
+                    Some((radians / PI).clamp(-1.0, 1.0))
+                } else {
+                    None
+                }
+            } else {
+                None
+            },
             current_lap_time_ms: 0,
         }
     }
-}
-
-fn steering(decrypted: &[u8], float: impl Fn(usize) -> f32) -> Option<f32> {
-    if decrypted.len() < STEERING_END {
-        return None;
-    }
-    let radians = float(STEERING_OFFSET);
-    if !radians.is_finite() {
-        return None;
-    }
-    Some((radians / PI).clamp(-1.0, 1.0))
 }

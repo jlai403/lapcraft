@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,12 +6,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use lapcraft_domain::capture::{CaptureState, LapCaptureCoordinator};
-use lapcraft_domain::lap::{CurrentLap, LapBoundary, LapDetector};
-use lapcraft_domain::protocol::{
-    DecodeFailureLog, DecodeResult, Gt7Decoder, Gt7Protocol, TelemetryDecoder,
-};
-use lapcraft_domain::{LapSink, Sample};
+use lapcraft_domain::capture::CaptureState;
+use lapcraft_domain::lap::{CurrentLap, LapBoundary};
+use lapcraft_domain::protocol::Gt7Protocol;
+use lapcraft_domain::{CaptureDecision, DecodeOutcome, LapSink, Sample, TelemetrySession};
 use lapcraft_formats::{LapRecord, TyreCompound};
 use lapcraft_storage::{LapStore, Settings};
 use time::OffsetDateTime;
@@ -312,20 +309,16 @@ fn run_capture(
 ) {
     let origin = Instant::now();
     let now_nanos = || origin.elapsed().as_nanos() as i64;
-    let decoder = Gt7Decoder;
-    let mut detector = LapDetector::new();
-    let mut coordinator = LapCaptureCoordinator::new(CaptureSink {
+    let mut session = TelemetrySession::new();
+    let mut sink = CaptureSink {
         config,
         error: None,
-    });
-    let mut packets_window: VecDeque<i64> = VecDeque::new();
-    let mut decode_errors: u64 = 0;
-    let mut accepted_packets: u64 = 0;
+    };
+    let mut capture_state = CaptureState::Idle;
     let mut raw_packets: u64 = 0;
     let mut foreign_packets: u64 = 0;
     let mut last_foreign_source = String::new();
     let mut last_decode_failure = String::new();
-    let mut decode_failures = DecodeFailureLog::new(5);
     let mut last_packet_nanos: Option<i64> = None;
     let mut last_sample: Option<Sample> = None;
     let mut last_heartbeat_nanos = i64::MIN / 2;
@@ -339,9 +332,10 @@ fn run_capture(
                 CaptureCommand::RequestCapture => {
                     let connected =
                         last_packet_nanos.is_some_and(|last| now - last < CONNECTION_TIMEOUT_NANOS);
-                    match detector.current_lap() {
+                    match session.current_lap() {
                         CurrentLap::FromLine { start_nanos } if connected => {
-                            coordinator.request_capture(start_nanos);
+                            session.request_capture(start_nanos);
+                            capture_state = CaptureState::Capturing;
                         }
                         _ => {
                             let _ = events
@@ -349,7 +343,10 @@ fn run_capture(
                         }
                     }
                 }
-                CaptureCommand::CancelCapture => coordinator.cancel_capture(),
+                CaptureCommand::CancelCapture => {
+                    session.cancel_capture();
+                    capture_state = CaptureState::Idle;
+                }
             }
         }
 
@@ -370,38 +367,46 @@ fn run_capture(
                         last_foreign_source = source.ip().to_string();
                         continue;
                     }
-                    match decoder.decode(&buffer[..length], received_at) {
-                        DecodeResult::Success(sample) => {
-                            accepted_packets += 1;
-                            packets_window.push_back(received_at);
-                            prune_packets(&mut packets_window, received_at);
+                    match session.datagram(&buffer[..length], received_at) {
+                        DecodeOutcome::Success { sample, boundary } => {
                             last_packet_nanos = Some(received_at);
-                            last_sample = Some(sample.clone());
-                            coordinator.on_sample(sample.clone());
-                            if let Some(boundary) = detector.on_sample(&sample) {
-                                let before = coordinator.state().clone();
-                                coordinator.on_boundary(&boundary);
-                                let after = coordinator.state().clone();
-                                if let Some(error) = coordinator.sink_mut().error.take() {
-                                    let _ = events.send(CaptureEvent::Error(error));
+                            last_sample = Some(sample);
+                            if let Some(boundary) = boundary {
+                                let before = capture_state.clone();
+                                match session.handle_boundary(&boundary) {
+                                    CaptureDecision::Keep => {}
+                                    CaptureDecision::Save { samples, .. } => {
+                                        let lap_id = sink.save(&boundary, &samples);
+                                        if let Some(error) = sink.error.take() {
+                                            let _ = events.send(CaptureEvent::Error(error));
+                                        }
+                                        capture_state = CaptureState::Saved {
+                                            lap_id,
+                                            lap_time_ms: boundary.lap_time_ms,
+                                        };
+                                    }
+                                    CaptureDecision::Rejected(reason) => {
+                                        capture_state = CaptureState::Rejected(reason);
+                                    }
                                 }
-                                if after != before
+                                if capture_state != before
                                     && let CaptureState::Saved {
                                         lap_id,
                                         lap_time_ms,
-                                    } = after
+                                    } = &capture_state
                                 {
                                     let _ = events.send(CaptureEvent::LapSaved {
-                                        lap_id,
-                                        lap_time_ms,
+                                        lap_id: lap_id.clone(),
+                                        lap_time_ms: *lap_time_ms,
                                     });
                                 }
                             }
                         }
-                        DecodeResult::Invalid(reason) => {
-                            decode_errors += 1;
-                            if decode_failures.record(length, &reason) {
-                                last_decode_failure = format!("{length} {reason}");
+                        DecodeOutcome::Invalid(_) => {
+                            if let Some(failure) = session.last_failure()
+                                && failure != last_decode_failure
+                            {
+                                last_decode_failure = failure;
                             }
                         }
                     }
@@ -419,10 +424,9 @@ fn run_capture(
         let now = now_nanos();
         if now - last_publish_nanos >= PUBLISH_INTERVAL_NANOS {
             last_publish_nanos = now;
-            prune_packets(&mut packets_window, now);
             let connected =
                 last_packet_nanos.is_some_and(|last| now - last < CONNECTION_TIMEOUT_NANOS);
-            let (lap_start_observed, current_lap_start_nanos) = match detector.current_lap() {
+            let (lap_start_observed, current_lap_start_nanos) = match session.current_lap() {
                 CurrentLap::FromLine { start_nanos } => (true, Some(start_nanos)),
                 _ => (false, None),
             };
@@ -431,9 +435,9 @@ fn run_capture(
                 .unwrap_or_else(|| Sample::test_sample(0, 0, 0));
             let state = TelemetryUiState {
                 connected,
-                packets_per_second: packets_window.len() as f64,
-                decode_errors,
-                accepted_packets,
+                packets_per_second: session.packets_per_second(now) as f64,
+                decode_errors: session.decode_errors(),
+                accepted_packets: session.accepted_packets(),
                 raw_packets,
                 foreign_packets,
                 last_foreign_source: last_foreign_source.clone(),
@@ -450,7 +454,7 @@ fn run_capture(
                 car_code: sample.car_code,
                 flags: sample.flags,
                 last_lap_time_ms: sample.last_lap_time_ms,
-                capture_state: coordinator.state().clone(),
+                capture_state: capture_state.clone(),
                 current_lap_start_nanos,
                 running: true,
             };
@@ -459,20 +463,11 @@ fn run_capture(
         thread::sleep(Duration::from_millis(4));
     }
 
-    coordinator.on_disconnect();
+    session.disconnect();
     let final_state = TelemetryUiState {
         running: false,
         ..Default::default()
     };
     let _ = events.send(CaptureEvent::State(final_state));
     let _ = events.send(CaptureEvent::Stopped);
-}
-
-fn prune_packets(window: &mut VecDeque<i64>, now: i64) {
-    while window
-        .front()
-        .is_some_and(|time| now - time > 1_000_000_000)
-    {
-        window.pop_front();
-    }
 }

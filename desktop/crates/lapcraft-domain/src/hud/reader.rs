@@ -1044,15 +1044,7 @@ fn scan(table: &[Vec<f32>], glyphs: &HudGlyphs, lo_ms: i32, hi_ms: i32) -> Optio
             best_score = score;
             best_ms = ms;
         }
-        ms += 5;
-    }
-    let center = best_ms;
-    for candidate in (lo_ms.max(center - 5))..=hi_ms.min(center + 5) {
-        let score = score_text(&format_timer(candidate), table, glyphs);
-        if score > best_score {
-            best_score = score;
-            best_ms = candidate;
-        }
+        ms += 1;
     }
     let mut best_alt = -1e9f32;
     let mut ms = lo_ms;
@@ -1063,7 +1055,7 @@ fn scan(table: &[Vec<f32>], glyphs: &HudGlyphs, lo_ms: i32, hi_ms: i32) -> Optio
                 best_alt = score;
             }
         }
-        ms += 5;
+        ms += 1;
     }
     let margin = if best_alt > -1e8 {
         best_score - best_alt
