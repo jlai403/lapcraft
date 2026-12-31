@@ -85,8 +85,8 @@ if matches '^(desktop/|blood/|conformance/)'; then
   (
     cd desktop
     cargo fmt --all -- --check
-    cargo clippy --workspace --all-targets --all-features -- -D warnings
-    cargo test --workspace
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+    cargo test --locked --workspace
   )
 fi
 
@@ -95,8 +95,9 @@ if matches '^api/'; then
   (
     cd api
     bun install --frozen-lockfile
+    bun audit
     bun run typecheck
-    bun run env:check
+    BETTER_AUTH_SECRET=test-secret-at-least-32-characters-long RESEND_API_KEY=ci-placeholder bun run env:check
     bun run lint:boundaries
     bun run test
   )
