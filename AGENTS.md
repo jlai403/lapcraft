@@ -91,6 +91,10 @@ git config core.hooksPath .githooks
 
 The hook runs `tools/check.sh` for the commits being pushed and selects the relevant stack gates.
 
+## Pull requests
+
+- UI changes must include screenshots of every new or changed screen, overlay or dialog in the PR description.
+
 ## Modules
 
 - `:core` holds pure Kotlin domain logic: samples, sessions, playback clock, clip trim math, track identification, and the HUD timer reader. No Android UI.
