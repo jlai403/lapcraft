@@ -41,8 +41,9 @@ const SYNCABLE_KEYS: [&str; 13] = [
     LIBRARY_GROUPING,
 ];
 
-const EXCLUDED_KEYS: [&str; 23] = [
+const EXCLUDED_KEYS: [&str; 24] = [
     "ps5_ip",
+    "receive_from_iphone",
     "first_run_complete",
     "onboarding_complete",
     "analytics_enabled",

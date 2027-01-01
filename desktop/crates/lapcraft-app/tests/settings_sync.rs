@@ -249,6 +249,7 @@ fn allowlist_matches_android_exact_keys_and_defaults() {
     assert!(excluded.contains("analytics_internal"));
     assert!(excluded.contains("developer_tools"));
     assert!(excluded.contains("gridstats_api_key"));
+    assert!(excluded.contains("receive_from_iphone"));
     assert!(excluded.contains("current_tcs"));
     assert!(excluded.contains("current_brake_balance"));
     assert!(excluded.contains("account_email"));

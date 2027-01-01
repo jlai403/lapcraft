@@ -17,6 +17,7 @@ lapcraft-playback = { path = "../lapcraft-playback" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 lapcraft-storage = { path = "../lapcraft-storage" }
 time = { version = "0.3", features = ["formatting"] }
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

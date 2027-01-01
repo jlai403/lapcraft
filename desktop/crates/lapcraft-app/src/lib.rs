@@ -12,6 +12,7 @@ pub mod net;
 mod player;
 pub mod profiles;
 mod publish;
+pub mod receive;
 mod reencode;
 mod replay;
 pub mod secrets;
@@ -57,6 +58,10 @@ pub use profiles::{
 pub use publish::{
     PublishJob, PublishKind, PublishOrigin, PublishRuntime, PublishStage, PublishStatus,
     auto_publish_lap_eligible, auto_publish_replay_eligible,
+};
+pub use receive::{
+    RECEIVE_PORT, RECEIVE_TOKEN_KEY, ReceiveConfig, ReceiveEvent, ReceiveRuntime, ReceiveSnapshot,
+    ensure_receive_token, local_ipv4, reset_receive_token, start_receive, sync_receive,
 };
 pub use reencode::{ReencodeEvent, ReencodeHandle, start_reencode};
 pub use replay::{

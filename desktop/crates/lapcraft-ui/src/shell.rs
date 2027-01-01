@@ -10,8 +10,8 @@ use lapcraft_app::analytics::{AnalyticsSender, PostHogSender, install_crash_repo
 use lapcraft_app::secrets::SecretStore;
 use lapcraft_app::{
     BuildInfo, CaptureConfig, CaptureRuntime, Catalog, CommunitySession, HttpTransport,
-    PS5_ADDRESS_NOTICE, PublishRuntime, TelemetryUiState, UreqTransport,
-    capture_config_from_settings, ps5_configured,
+    PS5_ADDRESS_NOTICE, PublishRuntime, ReceiveEvent, ReceiveRuntime, TelemetryUiState,
+    UreqTransport, capture_config_from_settings, ps5_configured, sync_receive,
 };
 use lapcraft_platform::{
     ActivationPolicy, ConnectionMenuState, InstallError, InstallPlan, InstanceBridge,
@@ -138,6 +138,7 @@ pub(crate) struct AppServices {
     pub(crate) paths: AppPaths,
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) runtime: Arc<CaptureRuntime>,
+    pub(crate) receive: Arc<ReceiveRuntime>,
     pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) community_session: Arc<CommunitySession>,
     pub(crate) publish_runtime: OnceLock<Arc<PublishRuntime>>,
@@ -163,6 +164,7 @@ impl AppServices {
             paths,
             catalog: Arc::new(Catalog::new()),
             runtime,
+            receive: Arc::new(ReceiveRuntime::new()),
             secrets,
             community_session,
             publish_runtime: OnceLock::new(),
@@ -341,8 +343,10 @@ pub(crate) fn register_app_quit(cx: &App, services: &Arc<AppServices>) {
     let services = services.clone();
     cx.on_app_quit(move |_| {
         let runtime = services.runtime.clone();
+        let receive = services.receive.clone();
         async move {
             runtime.stop();
+            receive.stop();
         }
     })
     .detach();
@@ -496,6 +500,7 @@ pub(crate) struct Shell {
     pending_notice: Arc<Mutex<Option<PendingNotice>>>,
     pending_warning: Arc<Mutex<Option<QuitWarningKind>>>,
     pending_files: Arc<Mutex<Vec<PathBuf>>>,
+    pending_clips: Arc<Mutex<Vec<PathBuf>>>,
     pending_urls: Arc<Mutex<Vec<String>>>,
     settings: Arc<Mutex<SettingsCache>>,
 }
@@ -512,6 +517,13 @@ impl Shell {
         let settings = Arc::new(Mutex::new(SettingsCache::load(settings_path(
             &services.paths,
         ))));
+        let receive_settings = Settings::load(&settings_path(&services.paths));
+        sync_receive(
+            &services.receive,
+            &receive_settings,
+            &services.paths.data_dir,
+            services.secrets.as_ref(),
+        );
         let handler_settings = settings.clone();
         let sender = services.commands.clone();
         services.status.set_handler(Arc::new(move |action| {
@@ -533,6 +545,7 @@ impl Shell {
             pending_notice,
             pending_warning: Arc::new(Mutex::new(None)),
             pending_files: Arc::new(Mutex::new(Vec::new())),
+            pending_clips: Arc::new(Mutex::new(Vec::new())),
             pending_urls: Arc::new(Mutex::new(Vec::new())),
             settings,
         }
@@ -549,6 +562,12 @@ impl Shell {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         let pending_files = take_pending_files(&self.pending_files);
+        let pending_clips = std::mem::take(
+            &mut *self
+                .pending_clips
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
         let pending_urls = std::mem::take(
             &mut *self
                 .pending_urls
@@ -591,12 +610,16 @@ impl Shell {
                     let has_updates = pending_notice.is_some()
                         || pending_warning.is_some()
                         || !pending_files.is_empty()
+                        || !pending_clips.is_empty()
                         || !pending_urls.is_empty();
                     if let Some((text, kind)) = pending_notice {
                         app.set_notice(text, kind);
                     }
                     if !pending_files.is_empty() {
                         app.open_paths(&pending_files, window, cx);
+                    }
+                    for path in pending_clips {
+                        app.receive_phone_clip(path, window, cx);
                     }
                     for url in pending_urls {
                         app.handle_external_url(&url, window, cx);
@@ -642,7 +665,44 @@ impl Shell {
         while let Some(command) = self.services.try_recv_command() {
             self.handle_command(command, cx);
         }
+        self.deliver_received_clips(cx);
         self.update_status(cx);
+    }
+
+    fn deliver_received_clips(&mut self, cx: &mut App) {
+        let paths: Vec<PathBuf> = self
+            .services
+            .receive
+            .take_events()
+            .into_iter()
+            .map(|event| match event {
+                ReceiveEvent::ClipReceived { path } => path,
+            })
+            .collect();
+        for path in paths {
+            self.deliver_received_clip(path, cx);
+        }
+    }
+
+    fn deliver_received_clip(&mut self, path: PathBuf, cx: &mut App) {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .rev()
+            .find_map(|handle| handle.downcast::<AppState>())
+        {
+            let _ = handle.update(cx, |app, window, cx| {
+                app.receive_phone_clip(path, window, cx);
+                window.activate_window();
+            });
+            cx.activate(true);
+            return;
+        }
+        self.pending_clips
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(path);
+        self.open_window(cx);
     }
 
     fn handle_command(&mut self, command: ShellCommand, cx: &mut App) {
@@ -879,7 +939,9 @@ mod tests {
     use crate::app::bind_keys;
     use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
     use lapcraft_app::secrets::MemorySecretStore;
-    use lapcraft_app::{CaptureConfig, CaptureEvent, CaptureHandle, TelemetryUiState};
+    use lapcraft_app::{
+        CaptureConfig, CaptureEvent, CaptureHandle, ReceiveConfig, TelemetryUiState,
+    };
     use lapcraft_formats::LapRecord;
     use lapcraft_platform::{InstanceError, StatusHandler};
     use lapcraft_storage::LapStore;
@@ -1956,5 +2018,71 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&marker).unwrap(), "ok");
         assert!(!bridge_path.exists());
+    }
+
+    #[test]
+    fn received_phone_clip_opens_window_and_shows_lap_picker() {
+        use std::io::{Read as _, Write as _};
+        use std::time::{Duration, Instant};
+
+        let paths = temp_paths("phone-receive");
+        let store = LapStore::new(&paths.data_dir);
+        let record = LapRecord::new("2026-12-20T10:00:00Z", 90_000);
+        store.save("lap-phone", &record).unwrap();
+        let services = services_with(
+            paths.clone(),
+            Arc::new(CaptureRuntime::new()),
+            Arc::new(RecordingStatus::default()),
+        );
+        let token = "test-token-1234567890";
+        let mut shell = Shell::new(services.clone(), None, ShellOs::Linux, None);
+        services
+            .receive
+            .start(ReceiveConfig {
+                data_dir: paths.data_dir.clone(),
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                advertised_host: "127.0.0.1".to_owned(),
+                token: token.to_owned(),
+                max_bytes: 10 * 1024 * 1024,
+            })
+            .unwrap();
+        let port = services.receive.snapshot().port.unwrap();
+        let app = TestAppContext::single();
+        app.update(bind_keys);
+        let clip = fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../lapcraft-media/tests/fixtures/color_bars_320x180_30fps.mp4"),
+        )
+        .unwrap();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let head = format!(
+            "PUT /receive/{token} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            clip.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(&clip).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        assert!(response.starts_with("HTTP/1.1 200"), "response: {response}");
+        let deadline = deadline.max(Instant::now() + Duration::from_secs(5));
+        while app.update(|cx| cx.windows().is_empty()) {
+            app.update(|cx| shell.poll(cx));
+            app.run_until_parked();
+            if Instant::now() >= deadline {
+                panic!("received clip did not open a window");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.run_until_parked();
+        let handle = app.update(|cx| cx.windows()[0]);
+        let has_prompt = handle
+            .read::<AppState, _, _>(&app, |state, app| {
+                state.read(app).has_received_clip_prompt()
+            })
+            .unwrap();
+        assert!(has_prompt);
+        services.receive.stop();
     }
 }
