@@ -42,9 +42,9 @@ jobs:
           path: |
             ~/.blood
             ~/.cache/blood
-          key: blood-0.0.25-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
+          key: blood-0.0.28-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
       - name: Install Blood
-        run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.25
+        run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
       - name: Fetch Blood packages
         working-directory: blood
         run: $HOME/.blood/bin/blood pkg fetch
@@ -85,10 +85,10 @@ jobs:
           path: |
             ~/.blood
             ~/.cache/blood
-          key: blood-0.0.25-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
+          key: blood-0.0.28-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
       - name: Install Blood
         if: runner.os == 'Linux'
-        run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.25
+        run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
       - name: Fetch Blood packages
         if: runner.os == 'Linux'
         working-directory: blood

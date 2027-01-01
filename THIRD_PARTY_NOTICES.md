@@ -115,6 +115,6 @@ at <https://github.com/jlai403/lapcraft>.
 ## Blood
 
 LapCraft links the Blood compiler runtime and standard library from
-<https://github.com/anomalyco/blood>, pinned at 0.0.25. Blood is licensed under
+<https://github.com/anomalyco/blood>, pinned at 0.0.28. Blood is licensed under
 the MIT licence. The `blood/` workspace packages and their tests are part of
 this repository under GPL-3.0-only.

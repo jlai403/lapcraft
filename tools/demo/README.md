@@ -17,7 +17,7 @@ sudo apt install android-platform-tools
 sudo pacman -S android-tools
 ```
 
-Python 3 is needed for the UI helper. The GT7 telemetry emulator is a Blood package, so the capture scripts also need the Blood toolchain at `~/.blood/bin/blood` or on `PATH`. The workspace already pins Blood 0.0.25, which has UDP support in `std.os`.
+Python 3 is needed for the UI helper. The GT7 telemetry emulator is a Blood package, so the capture scripts also need the Blood toolchain at `~/.blood/bin/blood` or on `PATH`. The workspace already pins Blood 0.0.28, which has UDP support in `std.os`.
 
 Run `mise run demo:setup` after `mise install`. The ubi backend installs the scrcpy binary but not `scrcpy-server`, which scrcpy pushes to the device at the start of every take. The task downloads the matching server file.
 
