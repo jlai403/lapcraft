@@ -1,5 +1,7 @@
 import type { Env } from '../../src/config/env'
 import { createApp } from '../../src/main/app'
+import { conformanceCases } from '../conformance/cases'
+import { startConformanceCase } from '../conformance/session'
 import {
   createAccount,
   createAudit,
@@ -81,6 +83,16 @@ async function control(request: Request, env: Env['Bindings'], url: URL): Promis
   if (url.pathname === '/__test/otp' && request.method === 'GET') {
     const email = (url.searchParams.get('email') ?? '').trim().toLowerCase()
     return json({ otp: otps.get(email) ?? null })
+  }
+  if (url.pathname === '/__test/conformance' && request.method === 'GET') {
+    return json({ cases: conformanceCases })
+  }
+  if (url.pathname === '/__test/conformance/start' && request.method === 'POST') {
+    const { id } = await bodyOf<{ id?: unknown }>(request)
+    if (typeof id !== 'string' || !conformanceCases.some((entry) => entry.id === id)) {
+      return json({ code: 'not_found' }, 404)
+    }
+    return json(await startConformanceCase(bindings, id))
   }
   return json({ code: 'not_found' }, 404)
 }
