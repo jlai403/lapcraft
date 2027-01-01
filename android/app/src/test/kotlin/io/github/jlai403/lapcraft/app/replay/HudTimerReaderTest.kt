@@ -106,6 +106,41 @@ class HudTimerReaderTest {
         assertTrue(!HudTimerReader.calibrationsAgree(listOf(base, base, moved)))
     }
 
+    @Test
+    fun `keyframe retries use nearest unused keyframes in the lap`() {
+        val points = listOf(1_000L, 5_000L)
+        val keyframes = listOf(1_000L, 900L, 1_200L, 1_600L, 5_000L, 5_100L, 9_000L)
+
+        val retries = HudTimerReader.probeRetryTimes(
+            1_000L, points, keyframes, syncOnly = true,
+            lapStartMs = 0L, lapEndMs = 8_000L, clipDurationMs = 8_000L,
+        )
+
+        assertEquals(listOf(900L, 1_200L, 1_600L), retries)
+    }
+
+    @Test
+    fun `exact retries step 250ms and avoid other probe points`() {
+        val points = listOf(9_750L, 10_000L, 10_250L)
+
+        val retries = HudTimerReader.probeRetryTimes(
+            10_000L, points, emptyList(), syncOnly = false,
+            lapStartMs = 1_000L, lapEndMs = 12_000L, clipDurationMs = 12_000L,
+        )
+
+        assertEquals(listOf(10_500L), retries)
+    }
+
+    @Test
+    fun `exact retries clamp to the lap window`() {
+        val retries = HudTimerReader.probeRetryTimes(
+            11_900L, listOf(11_900L), emptyList(), syncOnly = false,
+            lapStartMs = 1_000L, lapEndMs = 12_000L, clipDurationMs = 12_000L,
+        )
+
+        assertEquals(listOf(11_999L, 11_650L), retries)
+    }
+
     private fun calibration(x0: Int, y0: Int, x1: Int, y1: Int): HudGlyphReader.Calibration {
         val box = HudGlyphReader.Box(x0, y0, x1, y1)
         return HudGlyphReader.Calibration(box, List(HudGlyphReader.TIMER_CELLS) { box })

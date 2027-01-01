@@ -173,6 +173,30 @@ test "read near recovers the exact timer" {
     }
 }
 
+test "blank timer frame is rejected" {
+    provide { std.sys.Host } {
+        let glyphs = Glyphs.from_bytes(read_bytes("../conformance/hud/atlas-v2.bin")?)?
+        let text = read_json("../conformance/hud/frames.json")?
+        let fixtures = std.json.decode<Vec<FrameFixture>>(text)?
+        let f = fixtures[0]
+        let (gray, w, h) = decode_grayscale("../conformance/hud/${f.file}")?
+        let cal = calibrate(gray, w, h)
+        let .Some(cal) = cal else { assert false; return }
+        let blank: Vec<i32> = []
+        for _ in 0..(w * h) {
+            blank.push(120)
+        }
+        let wide = prepare_with(blank, w, h, cal.bounds, cal.slots.clone())
+        let .Some(wide) = wide else { assert false; return }
+        let wide_read = read(wide, glyphs, f.lap_time_ms, f.span_ms, f.clip_ms, 1_200, 500)
+        let .None = wide_read else { assert false; return }
+        let near = prepare_with(blank, w, h, cal.bounds, move cal.slots)
+        let .Some(near) = near else { assert false; return }
+        let near_read = read_near(near, glyphs, f.timer_ms, 30)
+        let .None = near_read else { assert false; return }
+    }
+}
+
 test "reads clean 1080p frames and recovers the start" {
     provide { std.sys.Host } {
         let glyphs = Glyphs.from_bytes(read_bytes("../conformance/hud/atlas-v2.bin")?)?

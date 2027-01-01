@@ -9,8 +9,8 @@ use lapcraft_domain::clip::{
     FrameTimeline, LapClock, SyncCheck, TrimRange, TrimTicks, check_sync, sync_trim_plan,
 };
 use lapcraft_domain::hud::{
-    Calibration, HudBox, HudGlyphs, HudRead, HudSync, TIMER_CELLS, calibrate, frame_rect,
-    gray_from_rgba, prepare, probe_positions, read, read_near,
+    Calibration, HudBox, HudGlyphs, HudRead, HudSync, Prepared, Read, TIMER_CELLS, calibrate,
+    frame_rect, gray_from_rgba, prepare, probe_positions, read, read_near,
 };
 use lapcraft_formats::{LapOrigin, LapRecord, ReplayProfile};
 use lapcraft_media::{
@@ -20,6 +20,8 @@ use lapcraft_media::{
 use lapcraft_storage::LapStore;
 
 pub const HUD_PROBES: usize = 20;
+const PROBE_RETRIES: usize = 3;
+const PROBE_RETRY_STEP_MS: i64 = 250;
 const CALIBRATION_FRAMES: usize = 6;
 const VERIFY_SLACK_MS: i32 = 30;
 const VERIFY_KEEP_MS: i32 = 10;
@@ -531,6 +533,125 @@ where
     }
 }
 
+struct HudProbeAttempt {
+    prep: Option<Prepared>,
+    read: Option<Read>,
+    probe: HudProbeView,
+}
+
+fn probe_retry_times(
+    point_ms: i64,
+    points: &[i64],
+    keyframes: &[i64],
+    sync_only: bool,
+    lap_start_ms: i64,
+    lap_end_ms: i64,
+    clip_duration_ms: i64,
+) -> Vec<i64> {
+    if clip_duration_ms <= 0 {
+        return Vec::new();
+    }
+    let min_ms = lap_start_ms.max(0);
+    let max_ms = lap_end_ms.min(clip_duration_ms - 1);
+    if max_ms < min_ms {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if sync_only {
+        let mut candidates: Vec<i64> = keyframes
+            .iter()
+            .copied()
+            .filter(|keyframe| {
+                *keyframe >= min_ms && *keyframe <= max_ms && !points.contains(keyframe)
+            })
+            .collect();
+        candidates.sort_by_key(|keyframe| ((keyframe - point_ms).abs(), *keyframe));
+        candidates.dedup();
+        candidates.truncate(PROBE_RETRIES);
+        return candidates;
+    }
+    for offset in [
+        PROBE_RETRY_STEP_MS,
+        -PROBE_RETRY_STEP_MS,
+        PROBE_RETRY_STEP_MS * 2,
+    ] {
+        if out.len() >= PROBE_RETRIES {
+            break;
+        }
+        let candidate = (point_ms + offset).clamp(min_ms, max_ms);
+        if candidate == point_ms || points.contains(&candidate) || out.contains(&candidate) {
+            continue;
+        }
+        out.push(candidate);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_hud_frame(
+    source: &Path,
+    clip_ms: i64,
+    glyphs: &HudGlyphs,
+    lap_time_ms: i32,
+    span_ms: i32,
+    start_max: i64,
+    calibration: Option<&Calibration>,
+    crop_box: HudBox,
+    bounds: &mut Option<HudBox>,
+    slots: Option<&[HudBox]>,
+) -> Result<Option<HudProbeAttempt>, MediaError> {
+    let Some(frame) = extract_hud_frame(source, clip_ms)? else {
+        return Ok(None);
+    };
+    let gray = gray_from_rgba(&frame.rgba, frame.width as i32, frame.height as i32);
+    let prep = if let Some(calibration) = calibration {
+        prepare(
+            &gray,
+            frame.width as i32,
+            frame.height as i32,
+            Some(calibration.bounds),
+            Some(&calibration.slots),
+        )
+    } else {
+        let prepared = prepare(
+            &gray,
+            frame.width as i32,
+            frame.height as i32,
+            *bounds,
+            slots,
+        );
+        if bounds.is_none() {
+            *bounds = prepared.as_ref().map(|prepared| prepared.bounds);
+        }
+        prepared
+    };
+    let crop = crop_timer(&frame, crop_box);
+    let found = prep.as_ref().and_then(|prepared| {
+        read(
+            prepared,
+            glyphs,
+            lap_time_ms,
+            span_ms,
+            clip_ms,
+            start_max,
+            500,
+        )
+    });
+    let probe = HudProbeView {
+        clip_ms,
+        timer_ms: found.map(|found| found.timer_ms),
+        score: found.map_or(0.0, |found| found.score),
+        margin: found.map_or(0.0, |found| found.margin),
+        thumb: frame.thumbnail(),
+        crop,
+    };
+    Ok(Some(HudProbeAttempt {
+        prep,
+        read: found,
+        probe,
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_hud_sync(
     source: &Path,
@@ -573,53 +694,59 @@ fn run_hud_sync(
         if cancel.load(Ordering::Relaxed) {
             return Err(MediaError::Cancelled);
         }
-        let frame = extract_hud_frame(source, clip_ms)?;
-        let (prep, read_result, probe) = match frame {
-            Some(frame) => {
-                let gray = gray_from_rgba(&frame.rgba, frame.width as i32, frame.height as i32);
-                let prep = if let Some(calibration) = calibration.as_ref() {
-                    prepare(
-                        &gray,
-                        frame.width as i32,
-                        frame.height as i32,
-                        Some(calibration.bounds),
-                        Some(&calibration.slots),
-                    )
-                } else {
-                    let prepared = prepare(
-                        &gray,
-                        frame.width as i32,
-                        frame.height as i32,
-                        bounds,
-                        slots.as_deref(),
-                    );
-                    if bounds.is_none() {
-                        bounds = prepared.as_ref().map(|prepared| prepared.bounds);
-                    }
-                    prepared
+        let primary = probe_hud_frame(
+            source,
+            clip_ms,
+            glyphs,
+            lap_time_ms,
+            span_ms,
+            start_max,
+            calibration,
+            crop_box,
+            &mut bounds,
+            slots.as_deref(),
+        )?;
+        let mut selected = primary;
+        if selected
+            .as_ref()
+            .is_some_and(|attempt| attempt.prep.is_some() && attempt.read.is_none())
+        {
+            let retry_times = probe_retry_times(
+                clip_ms,
+                &points,
+                keyframes,
+                sync_only,
+                lap_start,
+                lap_end,
+                duration_ms,
+            );
+            for retry_ms in retry_times {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(MediaError::Cancelled);
+                }
+                let Some(attempt) = probe_hud_frame(
+                    source,
+                    retry_ms,
+                    glyphs,
+                    lap_time_ms,
+                    span_ms,
+                    start_max,
+                    calibration,
+                    crop_box,
+                    &mut bounds,
+                    slots.as_deref(),
+                )?
+                else {
+                    continue;
                 };
-                let crop = crop_timer(&frame, crop_box);
-                let found = prep.as_ref().and_then(|prepared| {
-                    read(
-                        prepared,
-                        glyphs,
-                        lap_time_ms,
-                        span_ms,
-                        clip_ms,
-                        start_max,
-                        500,
-                    )
-                });
-                let probe = HudProbeView {
-                    clip_ms,
-                    timer_ms: found.map(|found| found.timer_ms),
-                    score: found.map_or(0.0, |found| found.score),
-                    margin: found.map_or(0.0, |found| found.margin),
-                    thumb: frame.thumbnail(),
-                    crop,
-                };
-                (prep, found, probe)
+                if attempt.read.is_some() {
+                    selected = Some(attempt);
+                    break;
+                }
             }
+        }
+        let (prep, read_result, probe) = match selected {
+            Some(attempt) => (attempt.prep, attempt.read, attempt.probe),
             None => (
                 None,
                 None,
@@ -633,15 +760,16 @@ fn run_hud_sync(
                 },
             ),
         };
+        let read_clip_ms = probe.clip_ms;
         on_probe(probe);
         if let (Some(prepared_frame), Some(found)) = (prep, read_result) {
             reads.push(HudRead {
-                clip_ms,
+                clip_ms: read_clip_ms,
                 timer_ms: found.timer_ms,
                 margin: found.margin,
                 score: found.score,
             });
-            prepared.push((clip_ms, prepared_frame));
+            prepared.push((read_clip_ms, prepared_frame));
         }
         on_progress(index + 1, points.len());
     }
@@ -960,5 +1088,36 @@ mod hud_crop_tests {
                 y1: 344,
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod probe_retry_tests {
+    use super::*;
+
+    #[test]
+    fn keyframe_retries_use_nearest_unused_keyframes_in_the_lap() {
+        let points = [1_000, 5_000];
+        let keyframes = [1_000, 900, 1_200, 1_600, 5_000, 5_100, 9_000];
+
+        let retries = probe_retry_times(1_000, &points, &keyframes, true, 0, 8_000, 8_000);
+
+        assert_eq!(retries, vec![900, 1_200, 1_600]);
+    }
+
+    #[test]
+    fn exact_retries_step_250ms_and_avoid_other_probe_points() {
+        let points = [9_750, 10_000, 10_250];
+
+        let retries = probe_retry_times(10_000, &points, &[], false, 1_000, 12_000, 12_000);
+
+        assert_eq!(retries, vec![10_500]);
+    }
+
+    #[test]
+    fn exact_retries_clamp_to_the_lap_window() {
+        let retries = probe_retry_times(11_900, &[11_900], &[], false, 1_000, 12_000, 12_000);
+
+        assert_eq!(retries, vec![11_999, 11_650]);
     }
 }
