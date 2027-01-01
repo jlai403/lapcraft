@@ -5,6 +5,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.awt.image.BufferedImage
@@ -120,6 +121,27 @@ class HudGlyphReaderTest {
                 val read = HudGlyphReader.readNear(it, glyphs, f.timerMs, slackMs = 30)
                 assertNotNull(read, "could not verify ${f.file}")
                 assertTrue(abs(read!!.timerMs - f.timerMs) <= 40, "narrow read ${read.timerMs} vs ${f.timerMs}")
+            }
+        }
+    }
+
+    @Test
+    fun `blank timer frame is rejected`() {
+        atlas().use { glyphs ->
+            val fixtures = Json.decodeFromString<List<FrameFixture>>(fixtureText("/hud/frames.json"))
+            val f = fixtures.first()
+            val image = ImageIO.read(
+                HudGlyphReader::class.java.getResourceAsStream("/hud/${f.file}")
+                    ?: error("missing ${f.file}"),
+            )
+            val cal = HudGlyphReader.calibrate(gray(image), image.width, image.height)
+            assertNotNull(cal, "could not calibrate ${f.file}")
+            val blank = IntArray(image.width * image.height) { 120 }
+            val prep = HudGlyphReader.prepare(blank, image.width, image.height, cal!!.box, cal.slots)
+            assertNotNull(prep, "could not prepare blank frame")
+            prep!!.use {
+                assertNull(HudGlyphReader.read(it, glyphs, f.lapTimeMs, f.spanMs, f.clipMs, 1_200L))
+                assertNull(HudGlyphReader.readNear(it, glyphs, f.timerMs, 30))
             }
         }
     }

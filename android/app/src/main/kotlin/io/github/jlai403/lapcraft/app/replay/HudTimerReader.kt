@@ -73,6 +73,8 @@ object HudTimerReader {
     const val VERIFY_SLACK_MS = 30
     const val VERIFY_KEEP_MS = 10
     private const val MAX_PROBE_WORKERS = 3
+    private const val MAX_PROBE_RETRIES = 3
+    private const val PROBE_RETRY_STEP_MS = 250L
     private const val INITIAL_PROBES = 10
     private const val EARLY_INLIERS = 6
     private const val EARLY_RMS_MS = 25.0
@@ -174,11 +176,15 @@ object HudTimerReader {
                     coroutineScope {
                         val tasks = indices.map { index ->
                             val clipMs = points[index]
+                            val retries = probeRetryTimes(
+                                clipMs, points, keyframes, syncOnly,
+                                lapStart, lapStart + spanMs, clipDurationMs,
+                            )
                             async {
                                 val worker = pool.receive()
                                 try {
-                                    readProbe(
-                                        worker, clipMs, size, syncOnly, calibration, glyphs,
+                                    readProbeWithRetries(
+                                        worker, clipMs, retries, size, syncOnly, calibration, glyphs,
                                         lapTimeMs, spanMs, startMax, cropBox, ownedPreps,
                                     )
                                 } finally {
@@ -344,12 +350,69 @@ object HudTimerReader {
         val thumb: Bitmap?,
         val crop: Bitmap?,
         val prep: HudGlyphReader.Prepared?,
+        val prepared: Boolean,
         val decodeMs: Long,
         val prepareMs: Long,
         val readMs: Long,
         val bitmapMs: Long,
         val analyzeMs: Long,
     )
+
+    private fun readProbeWithRetries(
+        retriever: MediaMetadataRetriever,
+        clipMs: Long,
+        retries: List<Long>,
+        size: FrameSize,
+        syncOnly: Boolean,
+        calibration: HudGlyphReader.Calibration?,
+        glyphs: HudGlyphs,
+        lapTimeMs: Int,
+        spanMs: Int,
+        startMax: Long,
+        cropBox: HudGlyphReader.Box,
+        ownedPreps: ConcurrentLinkedQueue<HudGlyphReader.Prepared>,
+    ): ProbeOutcome? {
+        val primary = readProbe(
+            retriever, clipMs, size, syncOnly, calibration, glyphs,
+            lapTimeMs, spanMs, startMax, cropBox, ownedPreps,
+        ) ?: return null
+        if (primary.read != null || !primary.prepared) return primary
+        var decodeMs = primary.decodeMs
+        var prepareMs = primary.prepareMs
+        var readMs = primary.readMs
+        var bitmapMs = primary.bitmapMs
+        var analyzeMs = primary.analyzeMs
+        var selected: ProbeOutcome? = null
+        for (candidate in retries) {
+            val attempt = readProbe(
+                retriever, candidate, size, syncOnly, calibration, glyphs,
+                lapTimeMs, spanMs, startMax, cropBox, ownedPreps,
+            ) ?: continue
+            decodeMs += attempt.decodeMs
+            prepareMs += attempt.prepareMs
+            readMs += attempt.readMs
+            bitmapMs += attempt.bitmapMs
+            analyzeMs += attempt.analyzeMs
+            if (attempt.read != null) {
+                selected = attempt
+                break
+            }
+            attempt.thumb?.recycle()
+            attempt.crop?.recycle()
+        }
+        val chosen = selected ?: primary
+        if (chosen !== primary) {
+            primary.thumb?.recycle()
+            primary.crop?.recycle()
+        }
+        return chosen.copy(
+            decodeMs = decodeMs,
+            prepareMs = prepareMs,
+            readMs = readMs,
+            bitmapMs = bitmapMs,
+            analyzeMs = analyzeMs,
+        )
+    }
 
     private fun readProbe(
         retriever: MediaMetadataRetriever,
@@ -395,14 +458,14 @@ object HudTimerReader {
                 opened?.close()
                 prep = null
                 return ProbeOutcome(
-                    clipMs, read, thumb, crop, null,
+                    clipMs, read, thumb, crop, null, opened != null,
                     decodeMs, prepareMs, readMs, bitmapMs, analyzeMs,
                 )
             }
             ownedPreps.add(opened)
             prep = null
             return ProbeOutcome(
-                clipMs, read, thumb, crop, opened,
+                clipMs, read, thumb, crop, opened, true,
                 decodeMs, prepareMs, readMs, bitmapMs, analyzeMs,
             )
         } finally {
@@ -429,6 +492,39 @@ object HudTimerReader {
 
     internal fun probePositions(clipDurationMs: Long, spanMs: Int, count: Int): List<Long> =
         HudSync.probePositions(clipDurationMs, spanMs, count)
+
+    internal fun probeRetryTimes(
+        pointMs: Long,
+        points: List<Long>,
+        keyframes: List<Long>,
+        syncOnly: Boolean,
+        lapStartMs: Long,
+        lapEndMs: Long,
+        clipDurationMs: Long,
+    ): List<Long> {
+        if (clipDurationMs <= 0L) return emptyList()
+        val minMs = lapStartMs.coerceAtLeast(0L)
+        val maxMs = minOf(lapEndMs, clipDurationMs - 1L)
+        if (maxMs < minMs) return emptyList()
+        val used = points.toHashSet()
+        val out = ArrayList<Long>(MAX_PROBE_RETRIES)
+        if (syncOnly) {
+            keyframes.asSequence()
+                .filter { it in minMs..maxMs && it != pointMs && it !in used }
+                .distinct()
+                .sortedWith(compareBy<Long> { abs(it - pointMs) }.thenBy { it })
+                .take(MAX_PROBE_RETRIES)
+                .forEach { out.add(it) }
+            return out
+        }
+        for (offset in longArrayOf(PROBE_RETRY_STEP_MS, -PROBE_RETRY_STEP_MS, PROBE_RETRY_STEP_MS * 2)) {
+            if (out.size >= MAX_PROBE_RETRIES) break
+            val candidate = (pointMs + offset).coerceIn(minMs, maxMs)
+            if (candidate == pointMs || candidate in used || candidate in out) continue
+            out.add(candidate)
+        }
+        return out
+    }
 
     private fun readSize(retriever: MediaMetadataRetriever): FrameSize {
         val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)

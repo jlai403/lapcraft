@@ -14,6 +14,9 @@ const BAND_Y0: f32 = 0.16;
 const BAND_Y1: f32 = 0.32;
 pub const SLOT_MARGIN: i32 = 3;
 pub const ALT_GAP_MS: i32 = 20;
+const TIMER_INK_THRESHOLD: f32 = 0.2;
+const MIN_CELL_INK_PIXELS: usize = 8;
+const MIN_INKED_CELLS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HudBox {
@@ -227,6 +230,9 @@ pub fn read(
     if glyphs.cell_width() != CELL_W || glyphs.cell_height() != CELL_H {
         return None;
     }
+    if timer_blank(prep) {
+        return None;
+    }
     let ratio = f64::from(lap_time_ms) / f64::from(span_ms);
     let lo_raw = ((clip_ms - start_max_ms) as f64 * ratio - slack_ms as f64) as i64;
     let lo = lo_raw.max(0) as i32;
@@ -249,6 +255,9 @@ pub fn read_near(
         return None;
     }
     if glyphs.cell_width() != CELL_W || glyphs.cell_height() != CELL_H {
+        return None;
+    }
+    if timer_blank(prep) {
         return None;
     }
     let table = score_table(prep, glyphs);
@@ -999,6 +1008,20 @@ fn is_dot_like(img: &[f32], aspect: f32, w: i32, h: i32) -> bool {
     }
     let _ = aspect;
     sum_y / count as f32 > h as f32 * 0.55
+}
+
+fn timer_blank(prep: &Prepared) -> bool {
+    let inked = prep
+        .cell_imgs
+        .iter()
+        .filter(|img| {
+            img.iter()
+                .filter(|value| **value > TIMER_INK_THRESHOLD)
+                .count()
+                >= MIN_CELL_INK_PIXELS
+        })
+        .count();
+    inked < MIN_INKED_CELLS
 }
 
 fn score_table(prep: &Prepared, glyphs: &HudGlyphs) -> Vec<Vec<f32>> {

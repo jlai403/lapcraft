@@ -377,6 +377,9 @@ pub fn read(
     if glyphs.cell_width() != CELL_W || glyphs.cell_height() != CELL_H {
         return .None
     }
+    if timer_blank(prep) {
+        return .None
+    }
     let ratio = lap_time_ms.to_f64() / span_ms.to_f64()
     let lo_raw = ((clip_ms - start_max_ms).to_f64() * ratio - slack_ms.to_f64()).to_i64()
     let lo = std.num.max(0, lo_raw).to_i32()
@@ -394,6 +397,9 @@ pub fn read_near(prep: Prepared, glyphs: Glyphs, center_ms: i32, slack_ms: i32) 
         return .None
     }
     if glyphs.cell_width() != CELL_W || glyphs.cell_height() != CELL_H {
+        return .None
+    }
+    if timer_blank(prep) {
         return .None
     }
     let table = score_table(prep, glyphs)
@@ -1115,6 +1121,22 @@ priv fn is_dot_like(img: [f32], aspect: f32, w: i32, h: i32) -> bool {
     }
     let _ = aspect
     sum_y / count.to_f32() > h.to_f32() * 0.55
+}
+
+priv fn timer_blank(prep: Prepared) -> bool {
+    let inked: i32 = 0
+    for img in prep.cell_imgs {
+        let pixels: i32 = 0
+        for value in img {
+            if value > 0.2 {
+                pixels += 1
+            }
+        }
+        if pixels >= 8 {
+            inked += 1
+        }
+    }
+    inked < 4
 }
 
 priv fn score_table(prep: Prepared, glyphs: Glyphs) -> Vec<Vec<f32>> {

@@ -103,6 +103,45 @@ fn read_near_recovers_the_exact_timer() {
 }
 
 #[test]
+fn blank_timer_frame_is_rejected() {
+    let glyphs = glyphs();
+    let fixtures: Vec<FrameFixture> = json_fixture("hud/frames");
+    let fixture = &fixtures[0];
+    let (gray, width, height) = load_gray("hud", &fixture.file);
+    let calibration = calibrate(&gray, width, height).expect("could not calibrate");
+    let blank = vec![120; (width * height) as usize];
+    let wide = prepare(
+        &blank,
+        width,
+        height,
+        Some(calibration.bounds),
+        Some(&calibration.slots),
+    )
+    .expect("could not prepare blank frame");
+    assert!(
+        read(
+            &wide,
+            &glyphs,
+            fixture.lap_time_ms,
+            fixture.span_ms,
+            fixture.clip_ms,
+            1_200,
+            500,
+        )
+        .is_none()
+    );
+    let near = prepare(
+        &blank,
+        width,
+        height,
+        Some(calibration.bounds),
+        Some(&calibration.slots),
+    )
+    .expect("could not prepare blank frame");
+    assert!(read_near(&near, &glyphs, fixture.timer_ms, 30).is_none());
+}
+
+#[test]
 fn reads_clean_1080p_frames_and_recovers_the_start() {
     let glyphs = glyphs();
     let fixtures: Vec<FrameFixture> = json_fixture("hud1080/frames");
