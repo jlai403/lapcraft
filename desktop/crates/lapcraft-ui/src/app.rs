@@ -1808,7 +1808,6 @@ pub(crate) struct AppState {
     receive_runtime: Arc<ReceiveRuntime>,
     receive_token: Option<String>,
     received_clip: Option<PathBuf>,
-    received_clip_lap_id: Option<String>,
     received_clip_in_use: Option<PathBuf>,
     commands: Sender<ShellCommand>,
     notice: Option<Notice>,
@@ -2182,7 +2181,6 @@ impl AppState {
             receive_runtime,
             receive_token,
             received_clip: None,
-            received_clip_lap_id: None,
             received_clip_in_use: None,
             commands,
             notice: None,
@@ -3486,11 +3484,10 @@ impl AppState {
             self.settings.auto_publish_prompt_pending = false;
             let _ = self.settings.save(&self.settings_path);
         }
-        if self.overlay == Some(Overlay::ReceivedClip) {
-            if let Some(path) = self.received_clip.take() {
-                let _ = std::fs::remove_file(path);
-            }
-            self.received_clip_lap_id = None;
+        if self.overlay == Some(Overlay::ReceivedClip)
+            && let Some(path) = self.received_clip.take()
+        {
+            let _ = std::fs::remove_file(path);
         }
         let was_update_prompt = self.overlay == Some(Overlay::UpdatePrompt);
         self.community_clear_overlay_state();
@@ -6236,12 +6233,6 @@ impl AppState {
         if self.overlay == Some(Overlay::UpdatePrompt) {
             if matches!(self.update_coordinator.status(), UpdateStatus::Available) {
                 self.accept_update(window, cx);
-            }
-            return;
-        }
-        if self.overlay == Some(Overlay::ReceivedClip) {
-            if let Some(lap_id) = self.received_clip_lap_id.clone() {
-                self.attach_received_clip(&lap_id, window, cx);
             }
             return;
         }
@@ -20575,7 +20566,7 @@ mod tests {
     }
 
     #[test]
-    fn phone_clip_suggests_selected_lap_and_discards_staged_file() {
+    fn phone_clip_prompts_for_lap_and_discards_staged_file() {
         let paths = temp_paths("phone-discard");
         save_lap(
             &paths,
@@ -20593,7 +20584,6 @@ mod tests {
                     app.library_selected = 0;
                     app.receive_phone_clip(clip.clone(), window, cx);
                     assert_eq!(app.overlay, Some(Overlay::ReceivedClip));
-                    assert_eq!(app.received_clip_lap_id.as_deref(), Some("lap-phone"));
                     assert!(clip.is_file());
                 });
             });

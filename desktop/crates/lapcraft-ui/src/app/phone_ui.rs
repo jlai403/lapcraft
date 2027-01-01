@@ -103,7 +103,6 @@ impl AppState {
             let _ = std::fs::remove_file(previous);
         }
         self.received_clip = Some(path);
-        self.received_clip_lap_id = self.replay_target_lap(cx).ok().flatten();
         match self.overlay {
             None => self.open_overlay(Overlay::ReceivedClip, window, cx),
             Some(Overlay::ReceivedClip) => {
@@ -126,7 +125,6 @@ impl AppState {
         let Some(path) = self.received_clip.take() else {
             return;
         };
-        self.received_clip_lap_id = None;
         self.received_clip_in_use = Some(path.clone());
         if self.overlay == Some(Overlay::ReceivedClip) {
             self.close_overlay(window, cx);
@@ -139,7 +137,6 @@ impl AppState {
         if let Some(path) = self.received_clip.take() {
             let _ = std::fs::remove_file(path);
         }
-        self.received_clip_lap_id = None;
         if self.overlay == Some(Overlay::ReceivedClip) {
             self.close_overlay(window, cx);
         }
@@ -289,97 +286,86 @@ impl AppState {
     }
 
     pub(super) fn render_received_clip(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let suggested_id = self.received_clip_lap_id.clone();
-        let suggested = suggested_id
-            .as_ref()
-            .and_then(|lap_id| self.library.iter().find(|lap| &lap.lap_id == lap_id))
-            .cloned();
-        let laps: Vec<_> = self
+        let local_laps = self
             .library
             .iter()
             .filter(|lap| lap.origin != LapOrigin::Fetched)
-            .filter(|lap| Some(&lap.lap_id) != suggested_id.as_ref())
-            .take(8)
             .cloned()
-            .collect();
+            .collect::<Vec<_>>();
+        let laps = sort_summaries(&local_laps, LibrarySort::Newest);
         let mut panel = overlay_shell("received-clip-overlay")
             .track_focus(&self.overlay_handle)
             .child(
                 div()
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(18.))
-                    .child("Clip received from iPhone"),
+                    .child("Choose a lap"),
             )
             .child(
                 div()
                     .text_size(px(13.))
                     .text_color(rgb(theme::MUTED))
-                    .child("Choose the lap this clip belongs to."),
+                    .child("Clip received from iPhone. Pick the lap it belongs to."),
             );
-        if let Some(lap) = suggested {
-            let lap_id = lap.lap_id.clone();
-            panel = panel.child(
-                action_button(
-                    "received-clip-suggested",
-                    format!("Add to {}", received_lap_label(&lap)),
-                    "↵",
-                    true,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.attach_received_clip(&lap_id, window, cx);
-                })),
-            );
-            if !laps.is_empty() {
-                panel = panel.child(
-                    div()
-                        .pt(px(4.))
-                        .text_size(px(11.))
-                        .font_family(theme::MONO)
-                        .text_color(rgb(theme::MUTED_DIM))
-                        .child("OTHER LAPS"),
-                );
-            }
-        }
-        if laps.is_empty() && suggested_id.is_none() {
+        if laps.is_empty() {
             panel = panel.child(
                 div()
                     .text_size(px(13.))
                     .text_color(rgb(theme::MUTED))
-                    .child("No local laps to attach this clip to."),
+                    .child("No laps yet. Capture a lap first, then attach this replay."),
             );
         }
         for (index, lap) in laps.iter().enumerate() {
             let lap_id = lap.lap_id.clone();
-            let label = received_lap_label(lap);
+            let action = received_clip_action(lap.has_replay, lap.replay_pending);
+            let details = received_lap_details(lap);
             panel = panel.child(
                 div()
-                    .id(("received-clip-lap", index))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(44.))
-                    .px(px(12.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(theme::HAIRLINE))
+                    .gap(px(12.))
+                    .p(px(14.))
+                    .rounded_lg()
                     .bg(rgb(theme::PANEL_RAISED))
-                    .cursor_pointer()
-                    .hover(|style| style.border_color(rgb(theme::MINT)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.attach_received_clip(&lap_id, window, cx);
-                    }))
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label),
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(18.))
+                                    .child(format_lap_time(lap.lap_time_ms)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme::MUTED))
+                                    .child(details),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child(format_date(&lap.created_at)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme::MUTED_DIM))
+                                    .child(action.status),
+                            ),
                     )
                     .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .text_size(px(12.))
-                            .text_color(rgb(theme::MUTED))
-                            .child(format_lap_time(lap.lap_time_ms)),
+                        action_button(("received-clip-action", index), action.label, "", true)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.attach_received_clip(&lap_id, window, cx);
+                            })),
                     ),
             );
         }
@@ -393,20 +379,47 @@ impl AppState {
     }
 }
 
-fn received_lap_label(lap: &LapSummary) -> String {
+struct ReceivedClipAction {
+    label: &'static str,
+    status: &'static str,
+}
+
+fn received_clip_action(has_replay: bool, replay_pending: bool) -> ReceivedClipAction {
+    if has_replay {
+        ReceivedClipAction {
+            label: "Replace",
+            status: "Replaces current replay",
+        }
+    } else if replay_pending {
+        ReceivedClipAction {
+            label: "Replace",
+            status: "Replaces the pending import",
+        }
+    } else {
+        ReceivedClipAction {
+            label: "Attach",
+            status: "No replay",
+        }
+    }
+}
+
+fn received_lap_details(lap: &LapSummary) -> String {
     let track = if lap.track_label.trim().is_empty() {
         "Unknown track"
     } else {
         lap.track_label.as_str()
     };
+    let car = lap.car_name.trim();
     let driver = lap
         .driver_psn_id
         .as_deref()
-        .filter(|name| !name.trim().is_empty());
-    match driver {
-        Some(driver) => format!("{track} · {driver}"),
-        None => track.to_owned(),
-    }
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    [Some(track), (!car.is_empty()).then_some(car), driver]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn phone_step(text: &'static str) -> Div {
@@ -452,4 +465,22 @@ fn render_phone_qr(url: &str) -> Div {
         grid = grid.child(line);
     }
     grid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn received_clip_actions_match_replay_state() {
+        let attach = received_clip_action(false, false);
+        assert_eq!(attach.label, "Attach");
+        assert_eq!(attach.status, "No replay");
+        let replace = received_clip_action(true, false);
+        assert_eq!(replace.label, "Replace");
+        assert_eq!(replace.status, "Replaces current replay");
+        let pending = received_clip_action(false, true);
+        assert_eq!(pending.label, "Replace");
+        assert_eq!(pending.status, "Replaces the pending import");
+    }
 }
