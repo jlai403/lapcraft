@@ -541,7 +541,17 @@ fn receive_upload(
     };
     match result {
         Ok(written) if written == length => {}
-        Ok(_) | Err(UploadError::Stopped) => {
+        Ok(_) => {
+            clean_failure();
+            let _ = respond(
+                stream,
+                400,
+                "text/plain; charset=utf-8",
+                "Upload incomplete",
+            );
+            return;
+        }
+        Err(UploadError::Stopped) => {
             clean_failure();
             return;
         }
@@ -979,16 +989,12 @@ mod tests {
         );
         stream.write_all(head.as_bytes()).unwrap();
         stream.shutdown(Shutdown::Write).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            let entries: Vec<_> = fs::read_dir(root.join("incoming"))
-                .map(|entries| entries.flatten().collect())
-                .unwrap_or_default();
-            if entries.is_empty() && !runtime.snapshot().uploading {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 400"));
         let entries: Vec<_> = fs::read_dir(root.join("incoming"))
             .map(|entries| entries.flatten().collect())
             .unwrap_or_default();
