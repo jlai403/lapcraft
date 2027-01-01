@@ -33,14 +33,14 @@ case "$channel" in
   preview)
     app_name="LapCraft Preview"
     app_id="io.github.jlai403.lapcraft.preview"
-    dmg_name="LapCraft-Preview-unsigned.dmg"
-    feed_url="https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json"
+    dmg_name="LapCraft-Preview.dmg"
+    feed_url="https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-macos-aarch64.json"
     ;;
   stable)
     app_name="LapCraft"
     app_id="io.github.jlai403.lapcraft"
     dmg_name="LapCraft.dmg"
-    feed_url="https://github.com/jlai403/lapcraft/releases/latest/download/desktop-latest.json"
+    feed_url="https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-macos-aarch64.json"
     ;;
   *)
     echo "invalid channel: $channel" >&2
@@ -312,31 +312,23 @@ EOF
 
 codesign --force --deep --sign "$sign_identity" "$app"
 codesign --verify --deep --strict "$app"
-
+staged_sha=$(python3 "$script_dir/bundle-sha256.py" "$app")
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 
-if [ "$channel" = "stable" ]; then
-  cat > "$stage/FIRST-RUN.txt" <<EOF
-LapCraft is not notarized.
-
-1. Open the DMG and drag LapCraft to Applications.
-2. Open LapCraft once. macOS blocks the first launch.
-3. Open System Settings, go to Privacy and Security, and choose Open Anyway for LapCraft.
-4. Open LapCraft again.
-
-LapCraft keeps laps, telemetry and replay clips on this device. No account is required.
-Data folder: ~/Library/Application Support/$app_id
-$update_summary
-EOF
+if [ "$sign_identity" = "-" ]; then
+  first_run_summary="$app_name is unsigned and not notarized."
 else
-  cat > "$stage/FIRST-RUN.txt" <<EOF
-$app_name is unsigned and not notarized.
+  first_run_summary="$app_name is not notarized."
+fi
+
+cat > "$stage/FIRST-RUN.txt" <<EOF
+$first_run_summary
 
 1. Open the DMG and drag $app_name to Applications.
 2. Open $app_name once. macOS blocks the first launch.
-3. Open System Settings, go to Privacy & Security, and choose Open Anyway for $app_name.
+3. Open System Settings, go to Privacy and Security, and choose Open Anyway for $app_name.
 4. Open $app_name again.
 
 Do not disable Gatekeeper. Open Anyway allows only this app.
@@ -345,12 +337,12 @@ LapCraft keeps laps, telemetry and replay clips on this device. No account is re
 Data folder: ~/Library/Application Support/$app_id
 $update_summary
 EOF
-fi
 
 dmg="$output_dir/$dmg_name"
 rm -f "$dmg"
 hdiutil create -quiet -volname "$app_name" -srcfolder "$stage" -ov -format UDZO "$dmg"
 hdiutil verify -quiet "$dmg"
+printf '%s\n' "$staged_sha" > "$output_dir/$channel.staged-sha256"
 printf 'APP_SIZE %s\n' "$(du -sh "$app" | awk '{print $1}')"
 printf 'BINARY_SIZE %s\n' "$(du -h "$macos_dir/lapcraft" | awk '{print $1}')"
 if [ -d "$contents/Frameworks" ]; then
@@ -363,5 +355,6 @@ if [ -d "$contents/Frameworks" ]; then
 fi
 printf 'RESOURCES_SIZE %s\n' "$(du -sh "$resources" | awk '{print $1}')"
 printf 'DMG_SIZE %s\n' "$(du -h "$dmg" | awk '{print $1}')"
+printf 'STAGED_SHA256 %s\n' "$staged_sha"
 printf 'BUILD_IDENTITY %s %s %s %s\n' "$channel" "$app_id" "$version" "$build"
 echo "$dmg"

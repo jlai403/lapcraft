@@ -185,3 +185,27 @@ fn package_linux_script_accepts_matching_build_info_and_continues() {
         stderr(&output)
     );
 }
+
+#[test]
+fn bundle_sha256_script_matches_rust_digest() {
+    let fixture = Fixture::new("bundle-hash");
+    let app = fixture.root.join("LapCraft.app");
+    fs::create_dir_all(app.join("Contents/Frameworks")).unwrap();
+    fs::write(app.join("Contents/Info.plist"), b"plist").unwrap();
+    fs::write(app.join("Contents/Frameworks/libavcodec.dylib"), b"codec").unwrap();
+    std::os::unix::fs::symlink(
+        "libavcodec.dylib",
+        app.join("Contents/Frameworks/libavcodec.61.dylib"),
+    )
+    .unwrap();
+    let output = Command::new("python3")
+        .arg(repo_root().join("desktop/scripts/bundle-sha256.py"))
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let expected = lapcraft_platform::staged_bundle_sha256(&app)
+        .unwrap()
+        .sha256;
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+}

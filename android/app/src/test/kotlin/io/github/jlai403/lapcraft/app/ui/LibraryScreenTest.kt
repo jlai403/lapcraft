@@ -402,6 +402,9 @@ class LibraryScreenTest {
 
         compose.onNodeWithTag("edit-tyre-change").performScrollTo().performClick()
         compose.onNodeWithText("Racing soft").performClick()
+        compose.waitUntil(TIMEOUT) {
+            LapStore(context.filesDir).load(LapId("session-1"))?.tyre == TyreCompound.RACING_SOFT
+        }
 
         compose.onNodeWithTag("edit-tcs-change").performScrollTo().performClick()
         compose.onNodeWithTag("setup-pick-3").performClick()

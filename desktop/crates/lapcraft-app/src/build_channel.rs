@@ -4,8 +4,26 @@ pub use lapcraft_storage::BuildChannel;
 
 pub const STABLE_API_BASE: &str = "https://api.lapcraft.jlai.ca";
 pub const PREVIEW_API_BASE: &str = "https://preview.api.lapcraft.jlai.ca";
+
+#[cfg(target_os = "macos")]
+pub const STABLE_UPDATE_FEED_URL: &str = "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-macos-aarch64.json";
+#[cfg(target_os = "macos")]
+pub const PREVIEW_UPDATE_FEED_URL: &str = "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-macos-aarch64.json";
+
+#[cfg(target_os = "linux")]
+pub const STABLE_UPDATE_FEED_URL: &str = "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-linux-x86_64.json";
+#[cfg(target_os = "linux")]
+pub const PREVIEW_UPDATE_FEED_URL: &str = "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-linux-x86_64.json";
+
+#[cfg(target_os = "windows")]
+pub const STABLE_UPDATE_FEED_URL: &str = "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-windows-x86_64.json";
+#[cfg(target_os = "windows")]
+pub const PREVIEW_UPDATE_FEED_URL: &str = "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-windows-x86_64.json";
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub const STABLE_UPDATE_FEED_URL: &str =
-    "https://github.com/jlai403/lapcraft/releases/latest/download/desktop-latest.json";
+    "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest.json";
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub const PREVIEW_UPDATE_FEED_URL: &str =
     "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json";
 

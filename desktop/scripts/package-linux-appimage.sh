@@ -43,14 +43,14 @@ case "$channel" in
     app_id="io.github.jlai403.lapcraft.preview"
     data_dir_name="lapcraft-preview"
     image_name="LapCraft-Preview-x86_64.AppImage"
-    feed_url="https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json"
+    feed_url="https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-linux-x86_64.json"
     ;;
   stable)
     app_name="LapCraft"
     app_id="io.github.jlai403.lapcraft"
     data_dir_name="lapcraft"
     image_name="LapCraft-x86_64.AppImage"
-    feed_url="https://github.com/jlai403/lapcraft/releases/latest/download/desktop-latest.json"
+    feed_url="https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-linux-x86_64.json"
     ;;
   *)
     echo "invalid channel: $channel" >&2

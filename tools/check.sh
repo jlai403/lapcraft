@@ -75,19 +75,32 @@ if matches '^(android/|blood/)'; then
     export ANDROID_HOME=/opt/android-sdk
   fi
   (
+    cd api
+    bun install --frozen-lockfile
+  )
+  ./tools/with-test-api.sh bash -c '
+    set -euo pipefail
     cd android
     ./gradlew :core:test :community:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
-  )
+  '
 fi
 
 if matches '^(desktop/|blood/|conformance/)'; then
   printf '\n== Desktop ==\n'
   (
+    cd api
+    bun install --frozen-lockfile
+  )
+  (
     cd desktop
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
-    cargo test --workspace
   )
+  ./tools/with-test-api.sh bash -c '
+    set -euo pipefail
+    cd desktop
+    cargo test --workspace
+  '
 fi
 
 if matches '^api/'; then
@@ -108,8 +121,9 @@ if matches '^web/'; then
     cd web
     bun install --frozen-lockfile
     bun audit
-    bun run verify
-    bun run test
+    PUBLIC_API_URL=http://localhost:8787 bun run verify
+    (cd ../api && bun install --frozen-lockfile)
+    PUBLIC_API_URL=http://localhost:8787 bunx playwright test
   )
 fi
 

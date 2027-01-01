@@ -48,9 +48,7 @@ class HudSyncTest {
             HudRead(clipMs, t)
         }
         val fit = HudSync.fit(reads, lapTimeMs, spanMs, frameMs)
-        if (fit != null) {
-            assertTrue(abs(fit.startMs - startMs) <= 2000)
-        }
+        assertNull(fit)
     }
 
     @Test

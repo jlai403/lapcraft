@@ -74,6 +74,7 @@ type Options = {
   trustedOrigins: string[]
   sendOtp: (message: OtpMessage) => Promise<void>
   isSuspended?: (userId: string) => Promise<boolean>
+  rateLimit?: boolean
 }
 
 export function authOptions(options: Options): BetterAuthOptions {
@@ -86,7 +87,7 @@ export function authOptions(options: Options): BetterAuthOptions {
     emailAndPassword: { enabled: false },
     // Per-isolate; Cloudflare rules on the API host are the real ceiling.
     rateLimit: {
-      enabled: true,
+      enabled: options.rateLimit ?? true,
       window: 60,
       max: 60,
       customRules: {
@@ -138,6 +139,7 @@ export function authOptions(options: Options): BetterAuthOptions {
 export function createAuth(
   bindings: Env['Bindings'],
   sendOtp?: (message: OtpMessage) => Promise<void>,
+  rateLimit = true,
 ): Auth {
   const config = resolveAuthConfig(bindings)
   const adminRepository = d1AdminRepository(bindings.DB)
@@ -152,6 +154,7 @@ export function createAuth(
         const id = accountId(userId)
         return id !== null && adminRepository.isSuspended(id)
       },
+      rateLimit,
     }),
     database: bindings.DB,
   })

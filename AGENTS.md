@@ -58,6 +58,7 @@ bun run env:check        # validate .env.schema against .env.local
 bun run db:migrate       # apply migrations to local D1
 bun run dev              # varlock-wrangler dev: validated env, local D1 and R2
 bun run smoke            # publish and fetch the Suzuka fixture against the local API
+bun run test:server      # Miniflare API harness with fresh D1 and R2 plus /__test fixtures
 ../tools/community/seed-local.sh --yes  # publish the two seed laps, with replays, as two accounts
 bun run admin -- grant <email> [--local | --env preview | --env production]  # bootstrap an admin in D1
 bun run admin -- revoke <email> [--local | --env preview | --env production]
@@ -67,6 +68,15 @@ bun run test             # unit tests, then the Worker tests on local D1 and R2
 ```
 
 Bare `bun test` runs Bun's own runner and skips the scripts; use `bun run test`.
+
+Integration tests against the local API harness:
+
+```sh
+cd api && bun install --frozen-lockfile
+cd ..
+./tools/with-test-api.sh bash -c 'cd android && ANDROID_HOME=/opt/android-sdk ./gradlew :community:test'
+./tools/with-test-api.sh cargo test --manifest-path desktop/Cargo.toml -p lapcraft-app --test community_conformance
+```
 
 Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> --exit-status`; do not poll with `sleep`.
 
@@ -90,6 +100,12 @@ The hook runs `tools/check.sh` for the commits being pushed and selects the rele
 - `api/` is the Cloudflare Worker serving the API and the built `web/` assets; its layers, schema and deployment are in `docs/specs/2026-12-11-community-architecture.md`.
 - `web/` is the SvelteKit static SPA for the browser web app and admin console, built with Vite and served by the API Worker.
 - `site/` is the Astro + Svelte marketing site on a Cloudflare Worker.
+
+## Tests
+
+- Tests must be able to fail. Never assert with an always-true expression such as `assertTrue(x || true)`.
+- A test that expects rejection, `null`, or an error must assert it explicitly. Do not put assertions inside `if (result != null)` or similar guards that make the test pass vacuously.
+- Do not add tests that only invoke code and pass if nothing panics; assert the observable outcome.
 
 ## Non-negotiables
 

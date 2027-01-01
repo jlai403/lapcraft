@@ -15,6 +15,7 @@ export const HEALTH_BODY = { status: 'ok' } as const
 
 export type AppOptions = {
   sendOtp?: (message: OtpMessage) => Promise<void>
+  rateLimit?: boolean
 }
 
 export function createApp(options: AppOptions = {}) {
@@ -37,7 +38,7 @@ export function createApp(options: AppOptions = {}) {
   app.use('/v1/*', (c, next) => {
     if (c.req.path === '/v1/health' || c.req.path === '/v1/auth/config') return next()
     c.set('services', createRequestServices(c.env))
-    c.set('auth', createAuth(c.env, options.sendOtp))
+    c.set('auth', createAuth(c.env, options.sendOtp, options.rateLimit))
     return requireAccount(c.get('auth'), c.get('services').adminRepository)(c, next)
   })
   app.use('/v1/*', (c, next) => originMiddlewares(c.env?.AUTH_TRUSTED_ORIGINS).guard(c, next))
@@ -59,7 +60,7 @@ export function createApp(options: AppOptions = {}) {
   app.route('/v1/admin', adminRoutes())
 
   app.use('/api/auth/*', async (c, next) => {
-    c.set('auth', createAuth(c.env, options.sendOtp))
+    c.set('auth', createAuth(c.env, options.sendOtp, options.rateLimit))
     await next()
   })
   app.on(['GET', 'POST'], '/api/auth/*', (c) => c.get('auth').handle(c.req.raw))

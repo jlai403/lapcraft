@@ -9,7 +9,7 @@
     "check": "svelte-kit sync && tsc --noEmit",
     "audit": "bun audit",
     "verify": "bun run check && bun run build",
-    "test": "bun run build && playwright test"
+    "test": "PUBLIC_API_URL=http://localhost:8787 bun run build && PUBLIC_API_URL=http://localhost:8787 playwright test"
   },
   "dependencies": {
     "@better-auth/passkey": "^1.7.30",
