@@ -1,0 +1,42 @@
+name: Import macOS signing certificate
+description: Imports the desktop signing certificate into a temporary keychain and exports MACOS_SIGNING_IDENTITY.
+inputs:
+  certificate_p12:
+    description: Base64 encoded PKCS12 certificate.
+    required: true
+  certificate_password:
+    description: Password for the PKCS12 certificate.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Import signing certificate
+      shell: bash
+      env:
+        MACOS_CERTIFICATE_P12: ${{ inputs.certificate_p12 }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ inputs.certificate_password }}
+      run: |
+        if [ -z "$MACOS_CERTIFICATE_P12" ]; then
+          echo "MACOS_CERTIFICATE_P12 secret is required" >&2
+          exit 1
+        fi
+        keychain="$RUNNER_TEMP/lapcraft-signing.keychain-db"
+        keychain_password=$(openssl rand -hex 24)
+        security create-keychain -p "$keychain_password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$keychain_password" "$keychain"
+        printf '%s' "$MACOS_CERTIFICATE_P12" | base64 -D > "$RUNNER_TEMP/lapcraft-certificate.p12"
+        security import "$RUNNER_TEMP/lapcraft-certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+        security list-keychains -d user -s "$keychain" login.keychain-db
+        security find-certificate -a -p "$keychain" > "$RUNNER_TEMP/lapcraft-signing.pem"
+        sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/lapcraft-signing.pem"
+        identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^[[:space:]]*[0-9][0-9]*) \([0-9A-F][0-9A-F]*\).*/\1/p' | head -1)
+        if [ -z "$identity" ]; then
+          security find-identity -p codesigning "$keychain" >&2
+          echo "no trusted code signing identity was imported" >&2
+          exit 1
+        fi
+        echo "MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+        echo "MACOS_KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
+        rm -f "$RUNNER_TEMP/lapcraft-certificate.p12"

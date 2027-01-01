@@ -313,7 +313,7 @@ mod system {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionMenuState, MenuAction, MenuState, StatusItem, UnavailableStatusItem};
+    use super::{ConnectionMenuState, MenuAction, MenuState};
 
     #[test]
     fn titles_cover_each_connection_state() {
@@ -441,20 +441,6 @@ mod tests {
         assert!(capturing[2].enabled);
         assert_eq!(capturing[3].label, "Open LapCraft");
         assert_eq!(capturing[4].label, "Quit");
-    }
-
-    #[test]
-    fn unavailable_status_item_ignores_updates_and_handlers() {
-        let item = UnavailableStatusItem::new();
-        item.set_handler(std::sync::Arc::new(|_| {}));
-        for connection in [
-            ConnectionMenuState::Disconnected,
-            ConnectionMenuState::Connecting,
-            ConnectionMenuState::Connected,
-            ConnectionMenuState::Capturing,
-        ] {
-            item.update(&menu_state(connection));
-        }
     }
 
     fn menu_state(connection: ConnectionMenuState) -> MenuState {

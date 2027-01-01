@@ -71,6 +71,14 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
       - uses: android-actions/setup-android@v4
 
       - uses: actions/cache@v4
@@ -86,8 +94,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      - name: Install API test dependencies
+        working-directory: api
+        run: bun install --frozen-lockfile
+
       - name: Unit and Compose UI tests
-        run: ./gradlew :core:test :community:test :app:testDebugUnitTest --stacktrace
+        run: ../tools/with-test-api.sh ./gradlew :core:test :community:test :app:testDebugUnitTest --stacktrace
 
       - name: Upload test reports
         if: failure()

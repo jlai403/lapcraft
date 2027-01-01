@@ -56,7 +56,7 @@ Preview and stable are separate builds and install side by side. They never shar
 | macOS data folder | `~/Library/Application Support/io.github.jlai403.lapcraft.preview` | `~/Library/Application Support/io.github.jlai403.lapcraft` |
 | Linux data / config / cache | `~/.local/share/lapcraft-preview`, `~/.config/lapcraft-preview`, `~/.cache/lapcraft-preview` | `~/.local/share/lapcraft`, `~/.config/lapcraft`, `~/.cache/lapcraft` |
 | Community API | `https://preview.api.lapcraft.jlai.ca` | `https://api.lapcraft.jlai.ca` |
-| Update feed | `https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json` | `https://github.com/jlai403/lapcraft/releases/latest/download/desktop-latest.json` |
+| Update feed | `https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-macos-aarch64.json` or `desktop-latest-linux-x86_64.json` | `https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-macos-aarch64.json` or `desktop-latest-linux-x86_64.json` |
 | macOS package | `LapCraft-Preview.dmg` | `LapCraft.dmg` |
 | Linux package | `LapCraft-Preview-x86_64.AppImage` | `LapCraft-x86_64.AppImage`, stable-only AUR package |
 
@@ -68,11 +68,11 @@ defaults read "/Applications/LapCraft Preview.app/Contents/Info" CFBundleShortVe
 codesign -dv --verbose=2 "/Applications/LapCraft Preview.app"
 ```
 
-Use `/Applications/LapCraft.app` for the stable build. The code signature is ad-hoc and the app is not notarized.
+Use `/Applications/LapCraft.app` for the stable build. CI signs both channels with the project certificate; local packages use ad-hoc signing when no identity is set. The app is not notarized.
 
 ### macOS first launch and Gatekeeper
 
-The DMG is ad-hoc signed, not signed with a Developer ID, and not notarized. Allow the first launch without turning off Gatekeeper for anything else:
+The DMG is signed with the project self-signed certificate, not a Developer ID, and is not notarized. Allow the first launch without turning off Gatekeeper for anything else:
 
 1. Open the DMG and drag the named app (`LapCraft Preview` or `LapCraft`) to Applications.
 2. Open the app once. macOS blocks the first launch.
@@ -126,12 +126,12 @@ Build inputs for both channels:
 - `LAPCRAFT_CHANNEL`: `preview` or `stable`; selects app ID, title, data folder, API base, feed URL, package names and the embedded binary channel.
 - `LAPCRAFT_BUILD_NUMBER`: unsigned integer shown as the build identity and in the macOS bundle version; packaging must pass the same value as the package build argument.
 - `LAPCRAFT_UPDATE_PUBLIC_KEY`: base64 Ed25519 public key pinned in the build, decoded to 32 bytes by packaging. Updates are unavailable when it is empty.
-- Update feed: `desktop-latest.json` with `{"manifest":{...},"signature":"<base64>"}` signed over the manifest JSON. The manifest pins `channel`, `version`, `build`, `url`, `notes`, `sha256` and, for macOS app bundles, the signed `staged_sha256` digest. Feed and asset URLs must use HTTPS.
+- Update feed: `desktop-latest-<platform>.json` with `{"manifest":{...},"signature":"<base64>"}` signed over the manifest JSON. The manifest pins `channel`, `version`, `build`, `url`, `notes`, `sha256` and, for macOS app bundles, the signed `staged_sha256` digest. Feed and asset URLs must use HTTPS. macOS uses `desktop-latest-macos-aarch64.json`, Linux uses `desktop-latest-linux-x86_64.json`, and future Windows builds use `desktop-latest-windows-x86_64.json`.
 
 The desktop workspace package version in `desktop/Cargo.toml` is the single version source for the binary, about screen and package scripts. CI extract that version and set `LAPCRAFT_BUILD_NUMBER` from the commit count before building.
 
-CI builds the preview DMG on push to `main` and on manual `Desktop` workflow dispatch from `main`; pull requests run the desktop checks and tests without packaging. The workflow reads optional repository variables `LAPCRAFT_UPDATE_PUBLIC_KEY`, or channel-specific `LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW` and `LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE`.
+CI builds signed preview DMGs and AppImages on push to `main` and on manual `Desktop` workflow dispatch from `main`, then publishes `LapCraft-Preview.dmg`, `LapCraft-Preview-x86_64.AppImage` and any signed update feeds to the rolling `preview-latest` release. Pull requests run the desktop checks and tests without packaging. The preview macOS job uses the `desktop` environment secrets `MACOS_CERTIFICATE_P12` and `MACOS_CERTIFICATE_PASSWORD`; both channels read optional repository variables `LAPCRAFT_UPDATE_PUBLIC_KEY`, or channel-specific `LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW` and `LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE`. Signed update feeds are generated with `LAPCRAFT_UPDATE_PRIVATE_KEY_PREVIEW` or `LAPCRAFT_UPDATE_PRIVATE_KEY_STABLE` secrets when the matching public key variable is set. Stable desktop releases are built by the manual `Release` workflow with product `desktop`, publish `LapCraft.dmg`, `LapCraft-x86_64.AppImage` and update feeds to `desktop-v<version>` and the rolling `desktop-stable` release, and require both the public key and matching private key.
 
 ### Windows
 
-`desktop-check-windows` in `.github/workflows/desktop.yml` compiles the entire desktop workspace with `cargo check --workspace --all-targets` against MSYS2 FFmpeg on Windows. Windows has no package, installer or support claim until its later milestone.
+`desktop-check-windows` in `.github/workflows/desktop.yml` compiles the entire desktop workspace with `cargo check --workspace --all-targets` against MSYS2 FFmpeg on Windows. Windows has no package, installer or support claim yet.

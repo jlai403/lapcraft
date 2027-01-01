@@ -58,7 +58,7 @@ class LapSaverTest {
         assertTrue(File(root, "laps/lap-test/lap.json").isFile)
         assertTrue(File(root, "laps/lap-test/lap.gt7lap").isFile)
         val record = LapStore(root).load(LapId(id))!!
-        assertTrue(record.trackLabel.isNotEmpty() || true)
+        assertEquals("Unknown", record.trackLabel)
         assertEquals(LapTimeSource.Reported, record.lapTimeSource)
     }
 

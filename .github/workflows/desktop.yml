@@ -8,6 +8,12 @@ on:
       - 'desktop/**'
       - 'blood/**'
       - 'conformance/**'
+      - 'api/test/**'
+      - 'api/tools/**'
+      - 'api/wrangler.test.jsonc'
+      - 'tools/with-test-api.sh'
+      - 'tools/desktop-latest.mjs'
+      - '.github/actions/import-macos-signing/**'
       - 'docs/branding/launcher-icon-master.jpg'
       - '.github/workflows/desktop.yml'
   pull_request:
@@ -15,6 +21,12 @@ on:
       - 'desktop/**'
       - 'blood/**'
       - 'conformance/**'
+      - 'api/test/**'
+      - 'api/tools/**'
+      - 'api/wrangler.test.jsonc'
+      - 'tools/with-test-api.sh'
+      - 'tools/desktop-latest.mjs'
+      - '.github/actions/import-macos-signing/**'
       - 'docs/branding/launcher-icon-master.jpg'
       - '.github/workflows/desktop.yml'
   workflow_dispatch:
@@ -124,6 +136,21 @@ jobs:
       - name: Build macOS FFmpeg
         if: runner.os == 'macOS' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: ./scripts/build-ffmpeg-macos.sh x86_64 "$GITHUB_WORKSPACE/desktop/.ffmpeg-x86_64" "$RUNNER_TEMP/ffmpeg-build-x86_64"
+      - uses: oven-sh/setup-bun@v2
+        if: runner.os == 'Linux'
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/setup-node@v6
+        if: runner.os == 'Linux'
+        with:
+          node-version: "22"
+
+      - name: Install API test dependencies
+        if: runner.os == 'Linux'
+        working-directory: api
+        run: bun install --frozen-lockfile
+
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
         with:
@@ -135,7 +162,7 @@ jobs:
         run: cargo test --workspace
       - name: Run tests (Linux)
         if: runner.os == 'Linux'
-        run: cargo test --workspace
+        run: ../tools/with-test-api.sh cargo test --workspace
 
   check-windows:
     name: desktop-check-windows
@@ -166,12 +193,15 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: macos-15-intel
     timeout-minutes: 60
+    environment: desktop
     concurrency:
       group: desktop-package-${{ github.ref }}
       cancel-in-progress: true
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
       FFMPEG_PREFIX: ${{ github.workspace }}/desktop/.ffmpeg-arm64
+      LAPCRAFT_CHANNEL: preview
+      LAPCRAFT_UPDATE_PUBLIC_KEY: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -179,9 +209,7 @@ jobs:
       - name: Check Intel runner
         run: test "$(uname -m)" = "x86_64"
       - name: Set build identity
-        run: |
-          echo "LAPCRAFT_CHANNEL=preview" >> "$GITHUB_ENV"
-          echo "LAPCRAFT_BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+        run: echo "LAPCRAFT_BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: aarch64-apple-darwin
@@ -204,6 +232,11 @@ jobs:
       - name: Build arm64 FFmpeg
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: ./desktop/scripts/build-ffmpeg-macos.sh arm64 "$FFMPEG_PREFIX" "$RUNNER_TEMP/ffmpeg-build"
+      - name: Import signing certificate
+        uses: ./.github/actions/import-macos-signing
+        with:
+          certificate_p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate_password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
       - name: Build release app
         working-directory: desktop
         env:
@@ -223,11 +256,25 @@ jobs:
             desktop/dist \
             docs/branding/launcher-icon-master.jpg \
             preview
+      - name: Verify signing identity
+        run: |
+          details=$(codesign -dv --verbose=4 "desktop/dist/LapCraft Preview.app" 2>&1)
+          echo "$details" | grep -E '^(Identifier|Authority|Signature)' || true
+          ! echo "$details" | grep -q 'Signature=adhoc'
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          if [ -n "${MACOS_KEYCHAIN_PATH:-}" ]; then
+            security delete-keychain "$MACOS_KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/lapcraft-certificate.p12" "$RUNNER_TEMP/lapcraft-signing.pem"
       - name: Upload preview DMG
         uses: actions/upload-artifact@v7
         with:
-          name: LapCraft-Preview-unsigned-dmg
-          path: desktop/dist/LapCraft-Preview-unsigned.dmg
+          name: desktop-preview-macos
+          path: |
+            desktop/dist/LapCraft-Preview.dmg
+            desktop/dist/preview.staged-sha256
           if-no-files-found: error
           retention-days: 14
       - name: Write download instructions
@@ -235,8 +282,168 @@ jobs:
           {
             echo "### LapCraft Preview DMG"
             echo
-            echo "Download the artifact named LapCraft-Preview-unsigned-dmg from this run."
+            echo "Download LapCraft-Preview.dmg from the preview-latest release or this run's desktop-preview-macos artifact."
             echo
-            echo "Extract the zip, open the DMG, and drag LapCraft Preview to Applications."
-            echo "This build is ad-hoc signed and not notarized. On first launch, allow it in System Settings > Privacy & Security, then open it again."
+            echo "Open the DMG and drag LapCraft Preview to Applications."
+            echo "This build is signed with the desktop certificate and not notarized. On first launch, allow it in System Settings > Privacy & Security, then open it again."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  package-linux:
+    name: desktop-package-linux
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: desktop
+    concurrency:
+      group: desktop-package-linux-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      LAPCRAFT_CHANNEL: preview
+      LAPCRAFT_UPDATE_PUBLIC_KEY: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Cache Blood
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-0.0.28-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
+      - name: Install Blood
+        run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+      - name: Fetch Blood packages
+        working-directory: blood
+        run: $HOME/.blood/bin/blood pkg fetch
+      - name: Install Linux dependencies
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y
+          build-essential pkg-config clang libclang-dev libasound2-dev
+          libavcodec-dev libavformat-dev libavutil-dev libswresample-dev
+          libswscale-dev libfontconfig-dev libfreetype-dev libwayland-dev
+          libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libx11-dev
+          libvulkan1
+      - name: Set build identity
+        run: echo "LAPCRAFT_BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Install appimagetool
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimagetool"
+          curl -fsSL \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+            -o "$RUNNER_TEMP/appimagetool/appimagetool"
+          chmod +x "$RUNNER_TEMP/appimagetool/appimagetool"
+      - name: Build release app
+        working-directory: desktop
+        run: cargo build --release -p lapcraft
+      - name: Package preview AppImage
+        env:
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          export FFMPEG_LIB_DIR="$(pkg-config --variable=libdir libavcodec)"
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          ./desktop/scripts/package-linux-appimage.sh \
+            desktop/target/release/lapcraft \
+            "$version" \
+            "$LAPCRAFT_BUILD_NUMBER" \
+            desktop/dist \
+            docs/branding/ic_launcher_playstore.png \
+            preview
+      - name: Upload preview AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-preview-linux
+          path: desktop/dist/LapCraft-Preview-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-preview:
+    name: desktop-publish-preview
+    needs: [package-macos, package-linux]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: desktop
+    permissions:
+      contents: write
+    env:
+      LAPCRAFT_UPDATE_PUBLIC_KEY: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_PREVIEW || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Download preview macOS package
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-preview-macos
+          path: dist
+      - name: Download preview Linux package
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-preview-linux
+          path: dist
+      - name: Generate update feeds
+        env:
+          LAPCRAFT_UPDATE_PRIVATE_KEY: ${{ secrets.LAPCRAFT_UPDATE_PRIVATE_KEY_PREVIEW || secrets.LAPCRAFT_UPDATE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$LAPCRAFT_UPDATE_PUBLIC_KEY" ]; then
+            echo "No preview update public key configured; skipping signed update feeds." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -z "$LAPCRAFT_UPDATE_PRIVATE_KEY" ]; then
+            echo "LAPCRAFT_UPDATE_PRIVATE_KEY_PREVIEW secret is required when LAPCRAFT_UPDATE_PUBLIC_KEY is set" >&2
+            exit 1
+          fi
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          build=$(git rev-list --count HEAD)
+          notes="Preview build ${{ github.run_number }} · ${GITHUB_SHA:0:7}"
+          node tools/desktop-latest.mjs \
+            --channel preview \
+            --version "$version" \
+            --build "$build" \
+            --url "https://github.com/jlai403/lapcraft/releases/download/preview-latest/LapCraft-Preview.dmg" \
+            --notes "$notes" \
+            --asset dist/LapCraft-Preview.dmg \
+            --staged-sha256 "$(cat dist/preview.staged-sha256)" \
+            --private-key "$LAPCRAFT_UPDATE_PRIVATE_KEY" \
+            --public-key "$LAPCRAFT_UPDATE_PUBLIC_KEY" \
+            --out dist/desktop-latest-macos-aarch64.json
+          node tools/desktop-latest.mjs \
+            --channel preview \
+            --version "$version" \
+            --build "$build" \
+            --url "https://github.com/jlai403/lapcraft/releases/download/preview-latest/LapCraft-Preview-x86_64.AppImage" \
+            --notes "$notes" \
+            --asset dist/LapCraft-Preview-x86_64.AppImage \
+            --private-key "$LAPCRAFT_UPDATE_PRIVATE_KEY" \
+            --public-key "$LAPCRAFT_UPDATE_PUBLIC_KEY" \
+            --out dist/desktop-latest-linux-x86_64.json
+      - name: Publish preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=(
+            dist/LapCraft-Preview.dmg
+            dist/LapCraft-Preview-x86_64.AppImage
+          )
+          for feed in dist/desktop-latest-macos-aarch64.json dist/desktop-latest-linux-x86_64.json; do
+            if [ -f "$feed" ]; then
+              assets+=("$feed")
+            fi
+          done
+          notes="Rolling preview build. Contains Android and desktop preview downloads and update feeds."
+          if gh release view preview-latest >/dev/null 2>&1; then
+            gh release upload preview-latest "${assets[@]}" --clobber
+          else
+            gh release create preview-latest "${assets[@]}" \
+              --prerelease --title "Preview builds" --notes "$notes" ||
+              gh release upload preview-latest "${assets[@]}" --clobber
+          fi
+          gh release edit preview-latest --title "Preview builds" --notes "$notes" --prerelease

@@ -203,34 +203,10 @@ jobs:
         run: ./desktop/scripts/build-ffmpeg-macos.sh arm64 "$FFMPEG_PREFIX" "$RUNNER_TEMP/ffmpeg-build"
 
       - name: Import signing certificate
-        env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          if [ -z "$MACOS_CERTIFICATE_P12" ]; then
-            echo "MACOS_CERTIFICATE_P12 secret is required" >&2
-            exit 1
-          fi
-          keychain="$RUNNER_TEMP/lapcraft-signing.keychain-db"
-          keychain_password=$(openssl rand -hex 24)
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 -D > "$RUNNER_TEMP/lapcraft-certificate.p12"
-          security import "$RUNNER_TEMP/lapcraft-certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
-          security list-keychains -d user -s "$keychain" login.keychain-db
-          security find-certificate -a -p "$keychain" > "$RUNNER_TEMP/lapcraft-signing.pem"
-          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/lapcraft-signing.pem"
-          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/^[[:space:]]*[0-9][0-9]*) \([0-9A-F][0-9A-F]*\).*/\1/p' | head -1)
-          if [ -z "$identity" ]; then
-            security find-identity -p codesigning "$keychain" >&2
-            echo "no trusted code signing identity was imported" >&2
-            exit 1
-          fi
-          echo "MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
-          echo "MACOS_KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
-          rm -f "$RUNNER_TEMP/lapcraft-certificate.p12"
+        uses: ./.github/actions/import-macos-signing
+        with:
+          certificate_p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate_password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
 
       - name: Build release app
         working-directory: desktop
@@ -271,28 +247,158 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: lapcraft-desktop-stable
-          path: desktop/dist/LapCraft.dmg
+          path: |
+            desktop/dist/LapCraft.dmg
+            desktop/dist/stable.staged-sha256
+          if-no-files-found: error
+
+  desktop-linux:
+    name: desktop-linux-stable
+    if: github.event.inputs.product == 'desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: desktop
+    env:
+      LAPCRAFT_CHANNEL: stable
+      LAPCRAFT_UPDATE_PUBLIC_KEY: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Cache Blood
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-0.0.25-${{ runner.os }}-${{ hashFiles('blood/package.lock') }}
+
+      - name: Install Blood
+        run: curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.25
+
+      - name: Fetch Blood packages
+        working-directory: blood
+        run: $HOME/.blood/bin/blood pkg fetch
+
+      - name: Install Linux dependencies
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y
+          build-essential pkg-config clang libclang-dev libasound2-dev
+          libavcodec-dev libavformat-dev libavutil-dev libswresample-dev
+          libswscale-dev libfontconfig-dev libfreetype-dev libwayland-dev
+          libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libx11-dev
+          libvulkan1
+
+      - name: Set build identity
+        run: echo "LAPCRAFT_BUILD_NUMBER=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - name: Install appimagetool
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimagetool"
+          curl -fsSL \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage \
+            -o "$RUNNER_TEMP/appimagetool/appimagetool"
+          chmod +x "$RUNNER_TEMP/appimagetool/appimagetool"
+
+      - name: Build release app
+        working-directory: desktop
+        run: cargo build --release -p lapcraft
+
+      - name: Package stable AppImage
+        env:
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          export FFMPEG_LIB_DIR="$(pkg-config --variable=libdir libavcodec)"
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          ./desktop/scripts/package-linux-appimage.sh \
+            desktop/target/release/lapcraft \
+            "$version" \
+            "$LAPCRAFT_BUILD_NUMBER" \
+            desktop/dist \
+            docs/branding/ic_launcher_playstore.png \
+            stable
+
+      - name: Upload stable AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: lapcraft-desktop-stable-linux
+          path: desktop/dist/LapCraft-x86_64.AppImage
           if-no-files-found: error
 
   publish-desktop:
     name: desktop-publish
-    needs: [desktop]
-    if: needs.desktop.result == 'success'
+    needs: [desktop, desktop-linux]
+    if: needs.desktop.result == 'success' && needs.desktop-linux.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    environment: desktop
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.desktop.outputs.version }}
       TAG: ${{ needs.desktop.outputs.tag }}
+      LAPCRAFT_UPDATE_PUBLIC_KEY: ${{ vars.LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE || vars.LAPCRAFT_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Download stable DMG
+      - name: Download stable macOS package
         uses: actions/download-artifact@v8
         with:
           name: lapcraft-desktop-stable
           path: dist
+
+      - name: Download stable Linux package
+        uses: actions/download-artifact@v8
+        with:
+          name: lapcraft-desktop-stable-linux
+          path: dist
+
+      - name: Generate update feeds
+        env:
+          LAPCRAFT_UPDATE_PRIVATE_KEY: ${{ secrets.LAPCRAFT_UPDATE_PRIVATE_KEY_STABLE || secrets.LAPCRAFT_UPDATE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$LAPCRAFT_UPDATE_PUBLIC_KEY" ]; then
+            echo "LAPCRAFT_UPDATE_PUBLIC_KEY_STABLE is required for stable desktop releases" >&2
+            exit 1
+          fi
+          if [ -z "$LAPCRAFT_UPDATE_PRIVATE_KEY" ]; then
+            echo "LAPCRAFT_UPDATE_PRIVATE_KEY_STABLE secret is required for stable desktop releases" >&2
+            exit 1
+          fi
+          build=$(git rev-list --count HEAD)
+          notes="Desktop release $VERSION"
+          node tools/desktop-latest.mjs \
+            --channel stable \
+            --version "$VERSION" \
+            --build "$build" \
+            --url "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/LapCraft.dmg" \
+            --notes "$notes" \
+            --asset dist/LapCraft.dmg \
+            --staged-sha256 "$(cat dist/stable.staged-sha256)" \
+            --private-key "$LAPCRAFT_UPDATE_PRIVATE_KEY" \
+            --public-key "$LAPCRAFT_UPDATE_PUBLIC_KEY" \
+            --out dist/desktop-latest-macos-aarch64.json
+          node tools/desktop-latest.mjs \
+            --channel stable \
+            --version "$VERSION" \
+            --build "$build" \
+            --url "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/LapCraft-x86_64.AppImage" \
+            --notes "$notes" \
+            --asset dist/LapCraft-x86_64.AppImage \
+            --private-key "$LAPCRAFT_UPDATE_PRIVATE_KEY" \
+            --public-key "$LAPCRAFT_UPDATE_PUBLIC_KEY" \
+            --out dist/desktop-latest-linux-x86_64.json
 
       - name: Validate release notes
         run: node tools/release-notes.mjs validate site/src/lib/releases.json
@@ -305,10 +411,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          assets=(
+            dist/LapCraft.dmg
+            dist/LapCraft-x86_64.AppImage
+            dist/desktop-latest-macos-aarch64.json
+            dist/desktop-latest-linux-x86_64.json
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/LapCraft.dmg --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
           else
-            gh release create "$TAG" dist/LapCraft.dmg \
+            gh release create "$TAG" "${assets[@]}" \
               --title "LapCraft Desktop $VERSION" \
               --notes-file release-notes.md \
               --latest=false
@@ -324,10 +436,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          assets=(
+            dist/LapCraft.dmg
+            dist/LapCraft-x86_64.AppImage
+            dist/desktop-latest-macos-aarch64.json
+            dist/desktop-latest-linux-x86_64.json
+          )
           if gh release view desktop-stable >/dev/null 2>&1; then
-            gh release upload desktop-stable dist/LapCraft.dmg --clobber
+            gh release upload desktop-stable "${assets[@]}" --clobber
           else
-            gh release create desktop-stable dist/LapCraft.dmg \
+            gh release create desktop-stable "${assets[@]}" \
               --prerelease --title "LapCraft Desktop downloads" \
               --notes "Rolling desktop download."
           fi

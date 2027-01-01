@@ -268,6 +268,26 @@ fn manifest_parsing_rejects_bad_shapes_and_unknown_channels() {
 
 #[test]
 fn build_channels_define_separate_identities_paths_api_and_feeds() {
+    #[cfg(target_os = "macos")]
+    let (preview_feed, stable_feed) = (
+        "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-macos-aarch64.json",
+        "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-macos-aarch64.json",
+    );
+    #[cfg(target_os = "linux")]
+    let (preview_feed, stable_feed) = (
+        "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-linux-x86_64.json",
+        "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-linux-x86_64.json",
+    );
+    #[cfg(target_os = "windows")]
+    let (preview_feed, stable_feed) = (
+        "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest-windows-x86_64.json",
+        "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest-windows-x86_64.json",
+    );
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let (preview_feed, stable_feed) = (
+        "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json",
+        "https://github.com/jlai403/lapcraft/releases/download/desktop-stable/desktop-latest.json",
+    );
     let preview = BuildInfo::for_channel(BuildChannel::Preview);
     let stable = BuildInfo::for_channel(BuildChannel::Stable);
     assert_eq!(preview.channel, BuildChannel::Preview);
@@ -275,19 +295,13 @@ fn build_channels_define_separate_identities_paths_api_and_feeds() {
     assert_eq!(preview.app_name, "LapCraft Preview");
     assert_eq!(preview.data_dir_name, "lapcraft-preview");
     assert_eq!(preview.api_base, "https://preview.api.lapcraft.jlai.ca");
-    assert_eq!(
-        preview.update_feed_url,
-        "https://github.com/jlai403/lapcraft/releases/download/preview-latest/desktop-latest.json"
-    );
+    assert_eq!(preview.update_feed_url, preview_feed);
     assert_eq!(stable.channel, BuildChannel::Stable);
     assert_eq!(stable.app_id, "io.github.jlai403.lapcraft");
     assert_eq!(stable.app_name, "LapCraft");
     assert_eq!(stable.data_dir_name, "lapcraft");
     assert_eq!(stable.api_base, "https://api.lapcraft.jlai.ca");
-    assert_eq!(
-        stable.update_feed_url,
-        "https://github.com/jlai403/lapcraft/releases/latest/download/desktop-latest.json"
-    );
+    assert_eq!(stable.update_feed_url, stable_feed);
     assert_ne!(preview.app_id, stable.app_id);
     assert_ne!(preview.app_name, stable.app_name);
     assert_ne!(preview.data_dir_name, stable.data_dir_name);
