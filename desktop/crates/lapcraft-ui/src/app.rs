@@ -21,14 +21,14 @@ use lapcraft_app::{
     AnalyticsGate, BuildChannel, BuildInfo, CaptureConfig, CaptureEvent, CaptureHandle,
     CaptureRuntime, Catalog, FileRoute, GridStatsClient, HttpTransport, LapEvent, LapEventType,
     LapStats, LibrarySort, PS5_ADDRESS_NOTICE, PlaybackClock, PostHogSender, ProfileError,
-    PublishJob, PublishRuntime, ReencodeEvent, ReencodeHandle, RefreshResult, ReplayHandle,
-    SettingsSync, UpdateCheckCompletion, UpdateCoordinator, UpdateError, UpdateStatus,
-    UpdateUnavailableReason, UreqCommunityTransport, UreqTransport, VerifiedUpdate, auto_tag_lap,
-    capture_config_from_settings, classify_path, classify_urls, event_suggestions,
-    fastest_per_track, format_lap_time, interpolate_sample, lap_events, lap_stats_line,
-    merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags, sort_summaries,
-    speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode, stats_at,
-    update_check_due, update_unavailable_reason,
+    PublishJob, PublishRuntime, RECEIVE_TOKEN_KEY, ReceiveRuntime, ReencodeEvent, ReencodeHandle,
+    RefreshResult, ReplayHandle, SettingsSync, UpdateCheckCompletion, UpdateCoordinator,
+    UpdateError, UpdateStatus, UpdateUnavailableReason, UreqCommunityTransport, UreqTransport,
+    VerifiedUpdate, auto_tag_lap, capture_config_from_settings, classify_path, classify_urls,
+    event_suggestions, fastest_per_track, format_lap_time, interpolate_sample, lap_events,
+    lap_stats_line, merge_imported_profiles, refresh_events, refresh_profiles, repair_daily_tags,
+    sort_summaries, speed_unit, speed_value, stale_driver_psns, start_capture, start_reencode,
+    stats_at, update_check_due, update_unavailable_reason,
 };
 use lapcraft_community::{CommunityApi, HttpCommunityApi};
 use lapcraft_domain::Sample;
@@ -73,6 +73,7 @@ use crate::theme;
 #[cfg(test)]
 mod community_tests;
 mod community_ui;
+mod phone_ui;
 mod replay_ui;
 
 actions!(
@@ -415,6 +416,8 @@ enum Overlay {
     ConfirmRemoveFetched,
     AutoPublishPrompt,
     UpdatePrompt,
+    PhoneTransfer,
+    ReceivedClip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1802,6 +1805,10 @@ pub(crate) struct AppState {
     compare_mode: bool,
     compare_primary_id: Option<String>,
     capture: Arc<CaptureRuntime>,
+    receive_runtime: Arc<ReceiveRuntime>,
+    receive_token: Option<String>,
+    received_clip: Option<PathBuf>,
+    received_clip_in_use: Option<PathBuf>,
     commands: Sender<ShellCommand>,
     notice: Option<Notice>,
     overlay: Option<Overlay>,
@@ -1998,6 +2005,7 @@ impl AppState {
             paths,
             catalog,
             runtime,
+            receive,
             secrets,
             community_session,
             publish_runtime: _,
@@ -2011,7 +2019,9 @@ impl AppState {
         let paths = paths.clone();
         let catalog = catalog.clone();
         let runtime = runtime.clone();
+        let receive_runtime = receive.clone();
         let secrets = secrets.clone();
+        let receive_token = secrets.get(RECEIVE_TOKEN_KEY).ok().flatten();
         let community_session = community_session.clone();
         let service_analytics = service_analytics.clone();
         let commands = commands.clone();
@@ -2168,6 +2178,10 @@ impl AppState {
             compare_mode: false,
             compare_primary_id: None,
             capture: runtime,
+            receive_runtime,
+            receive_token,
+            received_clip: None,
+            received_clip_in_use: None,
             commands,
             notice: None,
             overlay: None,
@@ -3306,7 +3320,9 @@ impl AppState {
             | Overlay::ConfirmUnpublish
             | Overlay::ConfirmRemoveFetched
             | Overlay::AutoPublishPrompt
-            | Overlay::UpdatePrompt => {
+            | Overlay::UpdatePrompt
+            | Overlay::PhoneTransfer
+            | Overlay::ReceivedClip => {
                 window.focus(&self.overlay_handle, cx);
             }
             Overlay::EditLap => {}
@@ -3468,6 +3484,11 @@ impl AppState {
             self.settings.auto_publish_prompt_pending = false;
             let _ = self.settings.save(&self.settings_path);
         }
+        if self.overlay == Some(Overlay::ReceivedClip)
+            && let Some(path) = self.received_clip.take()
+        {
+            let _ = std::fs::remove_file(path);
+        }
         let was_update_prompt = self.overlay == Some(Overlay::UpdatePrompt);
         self.community_clear_overlay_state();
         let _ = self.overlay.take();
@@ -3499,6 +3520,10 @@ impl AppState {
         }
         if self.overlay.is_none() {
             self.edit_lap_id = None;
+        }
+        if self.overlay.is_none() && self.received_clip.is_some() {
+            self.overlay = Some(Overlay::ReceivedClip);
+            window.focus(&self.overlay_handle, cx);
         }
         cx.notify();
     }
@@ -6090,6 +6115,10 @@ impl AppState {
             self.skip_onboarding(window, cx);
             return;
         }
+        if self.overlay == Some(Overlay::ReceivedClip) {
+            self.discard_received_clip(window, cx);
+            return;
+        }
         if self.overlay == Some(Overlay::Palette) && self.onboarding_step.is_some() {
             self.close_overlay(window, cx);
             self.overlay = Some(Overlay::Onboarding);
@@ -8273,6 +8302,15 @@ impl AppState {
         let profiles_refreshing = self.profile_task.is_some();
         let developer = self.settings.developer_tools;
         let analytics_internal = self.settings.analytics_internal.unwrap_or(false);
+        let receive_from_iphone = self.settings.receive_from_iphone;
+        let receive_snapshot = self.receive_runtime.snapshot();
+        let phone_status = if receive_snapshot.running {
+            "Ready on this network.".to_owned()
+        } else if let Some(error) = receive_snapshot.error.clone() {
+            error
+        } else {
+            "Phone transfer is off.".to_owned()
+        };
         let update_description = self.update_about_description();
         let (update_pill_label, update_pill_color) = self.update_about_pill();
         let update_status = self.update_coordinator.status().clone();
@@ -8830,6 +8868,65 @@ impl AppState {
                                 ),
                         ),
                     ),
+            )
+            .child(
+                settings_panel("PHONE TRANSFER")
+                    .child(
+                        settings_row(
+                            "Receive from iPhone",
+                            "Accepts clips from a Shortcut on the same Wi-Fi. Off by default.",
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    segment_button(
+                                        "settings-phone-receive-on",
+                                        "On",
+                                        receive_from_iphone,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if !this.settings.receive_from_iphone {
+                                            this.toggle_receive_from_iphone(cx);
+                                        }
+                                    })),
+                                )
+                                .child(
+                                    segment_button(
+                                        "settings-phone-receive-off",
+                                        "Off",
+                                        !receive_from_iphone,
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        if this.settings.receive_from_iphone {
+                                            this.toggle_receive_from_iphone(cx);
+                                        }
+                                    })),
+                                ),
+                        ),
+                    )
+                    .children(receive_from_iphone.then(|| {
+                        settings_row("iPhone Shortcut", phone_status).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    action_button("settings-phone-setup", "Set up", "", false)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_phone_transfer(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    action_button("settings-phone-copy", "Copy link", "", false)
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.copy_phone_link(cx)
+                                        })),
+                                ),
+                        )
+                    })),
             )
             .children(self.has_desktop_settings().then(|| {
                 settings_panel("DESKTOP").child(
@@ -12512,6 +12609,12 @@ impl Render for AppState {
             }
             Some(Overlay::UpdatePrompt) => {
                 root = root.child(overlay_frame(self.render_update_prompt(cx)))
+            }
+            Some(Overlay::PhoneTransfer) => {
+                root = root.child(overlay_frame(self.render_phone_transfer(cx)))
+            }
+            Some(Overlay::ReceivedClip) => {
+                root = root.child(overlay_frame(self.render_received_clip(cx)))
             }
             None => {}
         }
@@ -20446,6 +20549,86 @@ mod tests {
                 assert_eq!(app.update_coordinator.status(), &UpdateStatus::Idle);
                 assert_eq!(app.update_about_pill().0, "Unavailable");
             });
+        });
+    }
+
+    fn phone_fixture() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../lapcraft-media/tests/fixtures/color_bars_320x180_30fps.mp4")
+    }
+
+    fn staged_phone_clip(paths: &AppPaths) -> PathBuf {
+        let incoming = paths.data_dir.join("incoming");
+        fs::create_dir_all(&incoming).unwrap();
+        let clip = incoming.join("phone.mp4");
+        fs::copy(phone_fixture(), &clip).unwrap();
+        clip
+    }
+
+    #[test]
+    fn phone_clip_prompts_for_lap_and_discards_staged_file() {
+        let paths = temp_paths("phone-discard");
+        save_lap(
+            &paths,
+            "lap-phone",
+            "2026-12-20T10:00:00Z",
+            90_000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let clip = staged_phone_clip(&paths);
+        with_app(paths.clone(), |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.refresh_library();
+                    app.library_selected = 0;
+                    app.receive_phone_clip(clip.clone(), window, cx);
+                    assert_eq!(app.overlay, Some(Overlay::ReceivedClip));
+                    assert!(clip.is_file());
+                });
+            });
+            simulate_keys(cx, "escape");
+            let overlay = entity.read_with(cx, |app, _| app.overlay);
+            assert_eq!(overlay, None);
+        });
+        assert!(!clip.exists());
+    }
+
+    #[test]
+    fn phone_clip_attach_starts_import_and_cleans_staging_after_source_prepared() {
+        let paths = temp_paths("phone-attach");
+        save_lap(
+            &paths,
+            "lap-phone",
+            "2026-12-20T10:00:00Z",
+            90_000,
+            "Suzuka Circuit",
+            vec![sample_at(0, 10.0), sample_at(1000, 20.0)],
+        );
+        let clip = staged_phone_clip(&paths);
+        with_app(paths.clone(), |entity, cx| {
+            cx.update(|window, cx| {
+                entity.update(cx, |app, cx| {
+                    app.refresh_library();
+                    app.library_selected = 0;
+                    app.receive_phone_clip(clip.clone(), window, cx);
+                    app.attach_received_clip("lap-phone", window, cx);
+                    assert_eq!(app.overlay, None);
+                    assert_eq!(
+                        app.replay_screen
+                            .as_ref()
+                            .map(|screen| screen.lap_id.as_str()),
+                        Some("lap-phone")
+                    );
+                    assert!(app.replay_job.is_some());
+                });
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while clip.exists() && Instant::now() < deadline {
+                drive_app(&entity, cx);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!clip.exists());
         });
     }
 }

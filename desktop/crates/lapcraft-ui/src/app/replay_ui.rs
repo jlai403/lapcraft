@@ -603,6 +603,7 @@ impl AppState {
                     );
                 }
                 self.replay_images.clear();
+                self.finish_received_clip_import();
             }
             ReplayEvent::SyncProgress {
                 lap_id,
@@ -714,6 +715,7 @@ impl AppState {
             }
             ReplayEvent::Failed { lap_id, message } => {
                 self.replay_job = None;
+                self.finish_received_clip_import();
                 if let Some(screen) = self.replay_screen.as_mut()
                     && screen.lap_id == lap_id
                 {
@@ -725,6 +727,7 @@ impl AppState {
             }
             ReplayEvent::Cancelled { lap_id } => {
                 self.replay_job = None;
+                self.finish_received_clip_import();
                 if let Some(screen) = self.replay_screen.as_mut()
                     && screen.lap_id == lap_id
                 {
