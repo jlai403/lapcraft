@@ -785,7 +785,7 @@ body {{ margin: 0; padding: 24px; font: 16px/1.5 -apple-system, BlinkMacSystemFo
 main {{ max-width: 560px; margin: 0 auto; }}
 h1 {{ font-size: 24px; margin: 0 0 8px; }}
 p, li {{ color: #444; }}
-input {{ width: 100%; box-sizing: border-box; padding: 12px; font: 14px ui-monospace, Menlo, monospace; border: 1px solid #ccc; border-radius: 8px; background: #fff; }}
+textarea {{ width: 100%; box-sizing: border-box; padding: 12px; font: 14px ui-monospace, Menlo, monospace; border: 1px solid #ccc; border-radius: 8px; background: #fff; resize: none; word-break: break-all; }}
 button {{ margin-top: 10px; padding: 12px 18px; font: 600 16px -apple-system, BlinkMacSystemFont, sans-serif; color: #04130d; background: #34d399; border: 0; border-radius: 8px; }}
 section {{ margin-top: 28px; }}
 code {{ font: 14px ui-monospace, Menlo, monospace; }}
@@ -795,7 +795,7 @@ code {{ font: 14px ui-monospace, Menlo, monospace; }}
 <main>
 <h1>Send clips to LapCraft</h1>
 <p>Copy this link and paste it into the Shortcut on this iPhone. Keep this phone and the computer on the same Wi-Fi.</p>
-<input id="link" readonly value="{link}">
+<textarea id="link" readonly rows="2">{link}</textarea>
 <button onclick="copyLink()">Copy link</button>
 <p id="status" aria-live="polite"></p>
 <section>
