@@ -75,7 +75,7 @@ Integration tests against the local API harness:
 cd api && bun install --frozen-lockfile
 cd ..
 ./tools/with-test-api.sh bash -c 'cd android && ANDROID_HOME=/opt/android-sdk ./gradlew :community:test'
-./tools/with-test-api.sh cargo test --manifest-path desktop/Cargo.toml -p lapcraft-app --test community_real_api
+./tools/with-test-api.sh cargo test --manifest-path desktop/Cargo.toml -p lapcraft-app --test community_conformance
 ```
 
 Wait on CI with `gh pr checks <n> --watch --interval 30` or `gh run watch <id> --exit-status`; do not poll with `sleep`.
