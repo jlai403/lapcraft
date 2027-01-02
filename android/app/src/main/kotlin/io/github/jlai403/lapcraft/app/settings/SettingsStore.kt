@@ -140,6 +140,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_SYNC_SETTINGS, true)
         set(value) = prefs.edit().putBoolean(KEY_SYNC_SETTINGS, value).apply()
 
+    var desktopReceiveUrl: String
+        get() = prefs.getString(KEY_DESKTOP_RECEIVE_URL, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_DESKTOP_RECEIVE_URL, value).apply()
+
     var autoPublish: Boolean
         get() = prefs.getBoolean(KEY_AUTO_PUBLISH, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_PUBLISH, value).apply()
@@ -198,6 +202,7 @@ class SettingsStore(context: Context) {
         const val KEY_CURRENT_BRAKE_BALANCE = "current_brake_balance"
         const val KEY_ACCOUNT_EMAIL = "account_email"
         const val KEY_SYNC_SETTINGS = "sync_settings"
+        const val KEY_DESKTOP_RECEIVE_URL = "desktop_receive_url"
         const val KEY_AUTO_PUBLISH = "auto_publish"
         const val KEY_AUTO_PUBLISH_PROMPT_SHOWN = "auto_publish_prompt_shown"
         const val KEY_AUTO_PUBLISH_PROMPT_PENDING = "auto_publish_prompt_pending"
