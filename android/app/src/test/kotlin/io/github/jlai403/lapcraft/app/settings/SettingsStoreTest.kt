@@ -92,6 +92,21 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `desktop receive link persists`() {
+        val store = SettingsStore(context)
+        store.desktopReceiveUrl = ""
+
+        assertEquals("", store.desktopReceiveUrl)
+
+        store.desktopReceiveUrl = "http://192.168.1.20:47321/receive/token"
+
+        assertEquals(
+            "http://192.168.1.20:47321/receive/token",
+            SettingsStore(context).desktopReceiveUrl,
+        )
+    }
+
+    @Test
     fun `internal marker defaults to the build type and persists once set`() {
         val store = SettingsStore(context)
 

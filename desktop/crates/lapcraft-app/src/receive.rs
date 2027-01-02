@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
@@ -40,9 +41,11 @@ impl ReceiveConfig {
         Self {
             data_dir,
             bind_addr: SocketAddr::from(([0, 0, 0, 0], RECEIVE_PORT)),
-            advertised_host: local_ipv4()
-                .map(|ip| ip.to_string())
-                .unwrap_or_else(|| "127.0.0.1".to_owned()),
+            advertised_host: stable_mdns_host().unwrap_or_else(|| {
+                local_ipv4()
+                    .map(|ip| ip.to_string())
+                    .unwrap_or_else(|| "127.0.0.1".to_owned())
+            }),
             token,
             max_bytes: MAX_CLIP_BYTES,
         }
@@ -293,6 +296,43 @@ pub fn local_ipv4() -> Option<Ipv4Addr> {
         }
         _ => None,
     }
+}
+
+fn stable_mdns_host() -> Option<String> {
+    let raw = if cfg!(target_os = "macos") {
+        let output = Command::new("scutil")
+            .args(["--get", "LocalHostName"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8(output.stdout).ok()?
+    } else if cfg!(target_os = "linux") {
+        if !Path::new("/run/avahi-daemon/pid").exists() {
+            return None;
+        }
+        fs::read_to_string("/etc/hostname").ok()?
+    } else {
+        return None;
+    };
+    mdns_host_from(&raw)
+}
+
+fn mdns_host_from(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    let label = trimmed.strip_suffix(".local").unwrap_or(trimmed);
+    if label.is_empty()
+        || label.len() > 63
+        || label.starts_with('-')
+        || label.ends_with('-')
+        || !label
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    {
+        return None;
+    }
+    Some(format!("{label}.local"))
 }
 
 fn sweep_incoming(data_dir: &Path, max_age: Duration) -> io::Result<()> {
@@ -804,18 +844,26 @@ code {{ font: 14px ui-monospace, Menlo, monospace; }}
 <body>
 <main>
 <h1>Send clips to LapCraft</h1>
-<p>Copy this link and paste it into the Shortcut on this iPhone. Keep this phone and the computer on the same Wi-Fi.</p>
+<p>Copy this link and keep this phone and the computer on the same Wi-Fi. Use it with the iPhone Shortcut or with Send to computer on Android.</p>
 <textarea id="link" readonly rows="2">{link}</textarea>
 <button onclick="copyLink()">Copy link</button>
 <p id="status" aria-live="polite"></p>
 <section>
-<h2>Create the Shortcut once</h2>
+<h2>iPhone Shortcut</h2>
 <ol>
 <li>Open Shortcuts and create a new shortcut.</li>
 <li>Open Details and turn on <strong>Show in Share Sheet</strong>. Allow Media and Files.</li>
 <li>Add <strong>Get Contents of URL</strong>. Paste the link above.</li>
 <li>Set Method to <strong>PUT</strong> and Request Body to <strong>File</strong>, using Shortcut Input.</li>
 <li>Name it <strong>Send to LapCraft</strong>.</li>
+</ol>
+</section>
+<section>
+<h2>Android</h2>
+<ol>
+<li>Share a clip to <strong>LapCraft</strong>.</li>
+<li>Tap <strong>Send</strong> in the <strong>Send to computer</strong> row above the laps.</li>
+<li>Paste the link above and tap <strong>Send</strong>.</li>
 </ol>
 </section>
 </main>
@@ -1001,6 +1049,22 @@ mod tests {
         assert!(entries.is_empty());
         assert!(!runtime.snapshot().uploading);
         runtime.stop();
+    }
+
+    #[test]
+    fn mdns_host_uses_stable_local_hostname() {
+        assert_eq!(
+            mdns_host_from("MacBook-Pro\n"),
+            Some("MacBook-Pro.local".to_owned())
+        );
+        assert_eq!(
+            mdns_host_from("lapcraft-box.local"),
+            Some("lapcraft-box.local".to_owned())
+        );
+        assert_eq!(mdns_host_from(""), None);
+        assert_eq!(mdns_host_from("my laptop"), None);
+        assert_eq!(mdns_host_from("host.example.com"), None);
+        assert_eq!(mdns_host_from("-bad"), None);
     }
 
     #[test]

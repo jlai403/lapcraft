@@ -51,7 +51,7 @@ impl AppState {
 
     pub(super) fn copy_phone_link(&mut self, cx: &mut Context<Self>) {
         let Some(token) = self.receive_token.clone() else {
-            self.set_notice("Set up iPhone first", NoticeKind::Error);
+            self.set_notice("Set up phone first", NoticeKind::Error);
             cx.notify();
             return;
         };
@@ -61,7 +61,7 @@ impl AppState {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(url));
-        self.set_notice("Shortcut link copied", NoticeKind::Success);
+        self.set_notice("Phone link copied", NoticeKind::Success);
         cx.notify();
     }
 
@@ -84,7 +84,10 @@ impl AppState {
             cx.notify();
             return;
         }
-        self.set_notice("New link ready. Update your Shortcut.", NoticeKind::Success);
+        self.set_notice(
+            "New link ready. Update the link on your phone.",
+            NoticeKind::Success,
+        );
         cx.notify();
     }
 
@@ -110,7 +113,7 @@ impl AppState {
                 cx.notify();
             }
             Some(_) => {
-                self.set_notice("Clip received from iPhone", NoticeKind::Success);
+                self.set_notice("Clip received from phone", NoticeKind::Success);
                 cx.notify();
             }
         }
@@ -166,11 +169,11 @@ impl AppState {
                 div()
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(18.))
-                    .child("Set up iPhone"),
+                    .child("Set up phone"),
             );
         if !self.settings.receive_from_iphone || !snapshot.running || receive_url.is_none() {
             let message = snapshot.error.unwrap_or_else(|| {
-                "Turn on Receive from iPhone in Settings to show its link.".to_owned()
+                "Turn on Receive from phone in Settings to show its link.".to_owned()
             });
             panel = panel
                 .child(
@@ -194,7 +197,7 @@ impl AppState {
                     .text_size(px(13.))
                     .line_height(px(20.))
                     .text_color(rgb(theme::MUTED))
-                    .child("Scan the code with Camera to open the setup page on your iPhone, or copy the shortcut link. Both devices need the same Wi-Fi."),
+                    .child("Scan the code with Camera to open the setup page on your phone, or copy the phone link. Both devices need the same Wi-Fi."),
             )
             .child(
                 div()
@@ -214,7 +217,7 @@ impl AppState {
                                     .text_size(px(11.))
                                     .font_family(theme::MONO)
                                     .text_color(rgb(theme::MUTED_DIM))
-                                    .child("SHORTCUT LINK"),
+                                    .child("PHONE LINK"),
                             )
                             .child(
                                 div()
@@ -253,17 +256,27 @@ impl AppState {
                     .flex()
                     .flex_col()
                     .gap(px(5.))
+                    .child(phone_section_label("IPHONE SHORTCUT"))
                     .child(phone_step("1. Open Shortcuts and create a new shortcut."))
                     .child(phone_step(
                         "2. Open Details and turn on Show in Share Sheet. Allow Media and Files.",
                     ))
                     .child(phone_step(
-                        "3. Add Get Contents of URL, paste the shortcut link and set Method to PUT.",
+                        "3. Add Get Contents of URL, paste the phone link and set Method to PUT.",
                     ))
                     .child(phone_step(
                         "4. Set Request Body to File and choose Shortcut Input.",
                     ))
                     .child(phone_step("5. Name the shortcut Send to LapCraft."))
+                    .child(
+                        div()
+                            .pt(px(6.))
+                            .child(phone_section_label("ANDROID")),
+                    )
+                    .child(phone_step(
+                        "1. Share a clip to LapCraft, then tap Send above the laps.",
+                    ))
+                    .child(phone_step("2. Paste the phone link and tap Send."))
                     .child(
                         div()
                             .pt(px(4.))
@@ -305,7 +318,7 @@ impl AppState {
                 div()
                     .text_size(px(13.))
                     .text_color(rgb(theme::MUTED))
-                    .child("Clip received from iPhone. Pick the lap it belongs to."),
+                    .child("Clip received from phone. Pick the lap it belongs to."),
             );
         if laps.is_empty() {
             panel = panel.child(
@@ -420,6 +433,14 @@ fn received_lap_details(lap: &LapSummary) -> String {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+fn phone_section_label(text: &'static str) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_family(theme::MONO)
+        .text_color(rgb(theme::MUTED_DIM))
+        .child(text)
 }
 
 fn phone_step(text: &'static str) -> Div {
