@@ -119,7 +119,7 @@ class ImportPickScreenTest {
         compose.onNodeWithTag("desktop-send-open").performClick()
         compose.onNodeWithTag("desktop-link").performTextInput("http://192.168.1.20:47321/pair/token")
         compose.onNodeWithTag("desktop-send-confirm").performClick()
-        compose.onNodeWithText("Paste the Shortcut link from the computer.").assertExists()
+        compose.onNodeWithText("Paste the receiver link from the computer.").assertExists()
         assertEquals("", SettingsStore(context).desktopReceiveUrl)
     }
 

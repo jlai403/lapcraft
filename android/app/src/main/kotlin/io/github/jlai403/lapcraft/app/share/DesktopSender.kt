@@ -25,7 +25,7 @@ object DesktopSender {
 
     fun send(context: Context, uri: Uri, rawLink: String): Result<Unit> {
         val link = normalizeLink(rawLink)
-            ?: return Result.failure(IllegalArgumentException("Paste the Shortcut link from the computer."))
+            ?: return Result.failure(IllegalArgumentException("Paste the receiver link from the computer."))
         val temp = File(context.cacheDir, "desktop-send-${System.nanoTime()}.mp4")
         return try {
             if (!ReplayStore.copy(context, uri, temp)) {
@@ -82,7 +82,7 @@ object DesktopSender {
         } else {
             "The computer rejected the clip."
         }
-        401, 404 -> "The desktop link is not valid. Copy a new link from Set up iPhone."
+        401, 404 -> "The desktop link is not valid. Copy a new link from Set up phone."
         403 -> "The computer only accepts clips from the same Wi-Fi."
         411 -> "The computer could not read the clip length."
         413 -> "The computer rejected the clip because it is too large."

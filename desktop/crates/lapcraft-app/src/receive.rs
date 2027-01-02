@@ -804,18 +804,26 @@ code {{ font: 14px ui-monospace, Menlo, monospace; }}
 <body>
 <main>
 <h1>Send clips to LapCraft</h1>
-<p>Copy this link and paste it into the Shortcut on this iPhone. Keep this phone and the computer on the same Wi-Fi.</p>
+<p>Copy this link and keep this phone and the computer on the same Wi-Fi. Use it with the iPhone Shortcut or with Send to computer on Android.</p>
 <textarea id="link" readonly rows="2">{link}</textarea>
 <button onclick="copyLink()">Copy link</button>
 <p id="status" aria-live="polite"></p>
 <section>
-<h2>Create the Shortcut once</h2>
+<h2>iPhone Shortcut</h2>
 <ol>
 <li>Open Shortcuts and create a new shortcut.</li>
 <li>Open Details and turn on <strong>Show in Share Sheet</strong>. Allow Media and Files.</li>
 <li>Add <strong>Get Contents of URL</strong>. Paste the link above.</li>
 <li>Set Method to <strong>PUT</strong> and Request Body to <strong>File</strong>, using Shortcut Input.</li>
 <li>Name it <strong>Send to LapCraft</strong>.</li>
+</ol>
+</section>
+<section>
+<h2>Android</h2>
+<ol>
+<li>Share a clip to <strong>LapCraft</strong>.</li>
+<li>Tap <strong>Send</strong> in the <strong>Send to computer</strong> row above the laps.</li>
+<li>Paste the link above and tap <strong>Send</strong>.</li>
 </ol>
 </section>
 </main>

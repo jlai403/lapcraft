@@ -42,7 +42,7 @@ class DesktopSenderTest {
     @Test
     fun `maps desktop errors to plain messages`() {
         assertEquals(
-            "The desktop link is not valid. Copy a new link from Set up iPhone.",
+            "The desktop link is not valid. Copy a new link from Set up phone.",
             DesktopSender.errorMessage(401),
         )
         assertEquals(

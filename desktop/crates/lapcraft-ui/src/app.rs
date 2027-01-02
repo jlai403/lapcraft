@@ -8873,8 +8873,8 @@ impl AppState {
                 settings_panel("PHONE TRANSFER")
                     .child(
                         settings_row(
-                            "Receive from iPhone",
-                            "Accepts clips from a Shortcut on the same Wi-Fi. Off by default.",
+                            "Receive from phone",
+                            "Accepts clips from a linked phone on the same Wi-Fi. Off by default.",
                         )
                         .child(
                             div()
@@ -8908,7 +8908,7 @@ impl AppState {
                         ),
                     )
                     .children(receive_from_iphone.then(|| {
-                        settings_row("iPhone Shortcut", phone_status).child(
+                        settings_row("Phone link", phone_status).child(
                             div()
                                 .flex()
                                 .items_center()

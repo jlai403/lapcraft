@@ -75,7 +75,7 @@ fun ImportPickScreen(
         if (sending) return
         val link = DesktopSender.normalizeLink(receiverLink)
         if (link == null) {
-            sendError = "Paste the Shortcut link from the computer."
+            sendError = "Paste the receiver link from the computer."
             return
         }
         settings.desktopReceiveUrl = link
@@ -233,7 +233,7 @@ fun ImportPickScreen(
                         if (sent) {
                             "Clip sent to the computer. Choose a lap on the computer."
                         } else {
-                            "Paste the desktop Shortcut link from Set up iPhone on the computer. Keep both devices on the same Wi-Fi."
+                            "Paste the desktop link from Set up phone on the computer. Keep both devices on the same Wi-Fi."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
